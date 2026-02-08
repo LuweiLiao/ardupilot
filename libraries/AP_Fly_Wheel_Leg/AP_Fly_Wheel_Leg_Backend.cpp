@@ -7,11 +7,28 @@ extern const AP_HAL::HAL& hal;
 
 // ================= 构造函数 =================
 AP_FlyWheelLeg_Backend::AP_FlyWheelLeg_Backend()
-    : initialised(false)
+    : _ctrl_params(nullptr)
+    , _channel_params(nullptr)
+    , initialised(false)
     , pitch_target(0.0f)
     , yaw_target(0.0f)
 {
     // 参数会在 AP_Param::setup_object_var_info 中初始化
+}
+
+// ================== 参数设置 ==================
+void AP_FlyWheelLeg_Backend::set_params(const AP_Fly_Wheel_Leg_CTRL_Params* ctrl_params,
+                                        const AP_Fly_Wheel_Leg_CHANNEL_Params* channel_params)
+{
+    _ctrl_params    = ctrl_params;
+    _channel_params = channel_params;
+}
+
+// ================== 目标设置 ==================
+void AP_FlyWheelLeg_Backend::set_targets(float pitch_target_rad, float yaw_rate_target_rad_s)
+{
+    pitch_target = pitch_target_rad;
+    yaw_target   = yaw_rate_target_rad_s;
 }
 
 // ================== 初始化 ==================
@@ -48,6 +65,7 @@ float AP_FlyWheelLeg_Backend::clip(float v, float lo, float hi)
 // ================== 转向 PID ==================
 float AP_FlyWheelLeg_Backend::turnPID(float yaw_rate)
 {
+    const float k_turn = (_channel_params != nullptr) ? _channel_params->k_turn.get() : 0.0f;
     return k_turn * (yaw_target - yaw_rate);
 }
 
@@ -55,19 +73,19 @@ float AP_FlyWheelLeg_Backend::turnPID(float yaw_rate)
 float AP_FlyWheelLeg_Backend::get_wheel_velocity(uint8_t encoder_index)
 {
     // 如果未启用编码器，返回 0
-    if (!use_encoder) {
-        return;
+    if (!encoder_enabled()) {
+        return 0.0f;
     }
 
     AP_WheelEncoder* wheel_encoder = AP::wheelencoder();
     if (wheel_encoder == nullptr || !wheel_encoder->healthy(encoder_index)) {
-        return;
+        return 0.0f;
     }
 
     // 获取轮子的线速度 (m/s)，转换为角速度 (rad/s)
     float wheel_radius_m = wheel_encoder->get_wheel_radius(encoder_index);
     if (wheel_radius_m <= 0.0f) {
-        wheel_radius_m = wheel_radius; // 使用配置值作为后备
+        wheel_radius_m = get_wheel_radius(); // 使用配置值作为后备
     }
 
     float linear_vel = wheel_encoder->get_rate(encoder_index);
@@ -78,19 +96,19 @@ float AP_FlyWheelLeg_Backend::get_wheel_velocity(uint8_t encoder_index)
 float AP_FlyWheelLeg_Backend::get_wheel_position(uint8_t encoder_index)
 {
     // 如果未启用编码器，返回 0
-    if (!use_encoder) {
-        return;
+    if (!encoder_enabled()) {
+        return 0.0f;
     }
 
     AP_WheelEncoder* wheel_encoder = AP::wheelencoder();
     if (wheel_encoder == nullptr || !wheel_encoder->healthy(encoder_index)) {
-        return;
+        return 0.0f;
     }
 
     // 获取轮子的线位置 (m)，转换为角位置 (rad)
     float wheel_radius_m = wheel_encoder->get_wheel_radius(encoder_index);
     if (wheel_radius_m <= 0.0f) {
-        wheel_radius_m = wheel_radius; // 使用配置值作为后备
+        wheel_radius_m = get_wheel_radius(); // 使用配置值作为后备
     }
 
     float linear_pos = wheel_encoder->get_distance(encoder_index);
@@ -103,6 +121,11 @@ void AP_FlyWheelLeg_Backend::lqrBalance(float pitch, float pitch_rate,
                                         float left_pos, float right_pos,
                                         float& T_left, float& T_right)
 {
+    const float K_lqr_0 = (_ctrl_params != nullptr) ? _ctrl_params->K_lqr_0.get() : 0.0f;
+    const float K_lqr_1 = (_ctrl_params != nullptr) ? _ctrl_params->K_lqr_1.get() : 0.0f;
+    const float K_lqr_2 = (_ctrl_params != nullptr) ? _ctrl_params->K_lqr_2.get() : 0.0f;
+    const float K_lqr_3 = (_ctrl_params != nullptr) ? _ctrl_params->K_lqr_3.get() : 0.0f;
+    const float torque_max = get_torque_max();
 
     // 左轮扭矩 (LQR 状态反馈)
     T_left = -(K_lqr_0 * (pitch - pitch_target)
@@ -122,12 +145,21 @@ void AP_FlyWheelLeg_Backend::lqrBalance(float pitch, float pitch_rate,
 }
 
 // ================== 扭矩转PWM ==================
-float AP_FlyWheelLeg_Backend::torque_to_pwm(float torque)
+uint16_t AP_FlyWheelLeg_Backend::torque_to_pwm(float torque)
 {
+    const float torque_max = get_torque_max();
+    const uint16_t pwm_min = get_pwm_min();
+    const uint16_t pwm_max = get_pwm_max();
+
     // 将扭矩映射到PWM范围
     // 扭矩范围: [-torque_max, +torque_max] -> PWM范围: [pwm_min, pwm_max]
+    if (torque_max <= 0.0f || pwm_max <= pwm_min) {
+        return FWL_PWM_MIDDLE;
+    }
+
     float normalized = torque / torque_max; // 归一化到 [-1, +1]
-    return pwm_min + (normalized + 1.0f) * 0.5f * (pwm_max - pwm_min);
+    float pwm = pwm_min + (normalized + 1.0f) * 0.5f * (pwm_max - pwm_min);
+    return (uint16_t)clip(pwm, pwm_min, pwm_max);
 }
 
 // ================== 主控制函数 ==================
@@ -175,6 +207,7 @@ void AP_FlyWheelLeg_Backend::update()
     torque_right = T_lqr + T_turn;
 
     // 扭矩限幅
+    const float torque_max = get_torque_max();
     torque_left  = clip(torque_left, -torque_max, torque_max);
     torque_right = clip(torque_right, -torque_max, torque_max);
 
@@ -183,4 +216,48 @@ void AP_FlyWheelLeg_Backend::update()
     // 或者使用自定义的飞轮腿通道函数
     SRV_Channels::set_output_pwm(SRV_Channel::k_motor1, torque_to_pwm(torque_left));
     SRV_Channels::set_output_pwm(SRV_Channel::k_motor2, torque_to_pwm(torque_right));
+}
+
+bool AP_FlyWheelLeg_Backend::encoder_enabled() const
+{
+    if (_channel_params == nullptr) {
+        return false;
+    }
+    return _channel_params->use_encoder.get() > 0.5f;
+}
+
+float AP_FlyWheelLeg_Backend::get_torque_max() const
+{
+    if (_channel_params == nullptr) {
+        return FWL_MAX_TORQUE_Nm;
+    }
+    const float torque_max = _channel_params->torque_max.get();
+    return (torque_max > 0.0f) ? torque_max : FWL_MAX_TORQUE_Nm;
+}
+
+float AP_FlyWheelLeg_Backend::get_wheel_radius() const
+{
+    if (_channel_params == nullptr) {
+        return FWL_WHEEL_RADIUS_M;
+    }
+    const float radius = _channel_params->wheel_radius.get();
+    return (radius > 0.0f) ? radius : FWL_WHEEL_RADIUS_M;
+}
+
+uint16_t AP_FlyWheelLeg_Backend::get_pwm_min() const
+{
+    if (_channel_params == nullptr) {
+        return FWL_PWM_MIN;
+    }
+    const float pwm_min = _channel_params->pwm_min.get();
+    return (pwm_min > 0.0f) ? (uint16_t)pwm_min : FWL_PWM_MIN;
+}
+
+uint16_t AP_FlyWheelLeg_Backend::get_pwm_max() const
+{
+    if (_channel_params == nullptr) {
+        return FWL_PWM_MAX;
+    }
+    const float pwm_max = _channel_params->pwm_max.get();
+    return (pwm_max > 0.0f) ? (uint16_t)pwm_max : FWL_PWM_MAX;
 }

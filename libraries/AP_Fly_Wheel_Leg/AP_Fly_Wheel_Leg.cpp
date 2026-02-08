@@ -29,6 +29,11 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
     // @Description: 遥控器通道映射参数，定义各个功能对应的遥控通道
     AP_SUBGROUPINFO(_channel_params, "CH_", 20, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_CHANNEL_Params),
 
+    // 机构参数组 (30-40)
+    // @Group: SYS_
+    // @Description: 五连杆机构与舵机参数
+    AP_SUBGROUPINFO(_sys_params, "SYS_", 30, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_SYS_Params),
+
     AP_GROUPEND
 };
 
@@ -83,6 +88,10 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors)
         return false;
     }
 
+    // 绑定参数引用
+    _balance_controller->set_params(&_ctrl_params, &_channel_params);
+    _leg_controller.set_params(&_sys_params, &_channel_params);
+
     hal.console->printf("[FlyWheelLeg] Init OK!\n");
     return true;
 }
@@ -114,7 +123,12 @@ void AP_Fly_Wheel_Leg::update()
 
     // 调用平衡控制器进行LQR平衡控制
     // 这会读取IMU数据和轮子编码器，计算输出扭矩，并输出到电机
+    _balance_controller->set_targets(_target_pitch, _target_yaw_rate);
     _balance_controller->update();
+
+    // 五连杆腿控制（使用参数中的高度/抬腿值作为目标）
+    _leg_controller.set_target_height(_channel_params.body_height.get(), _channel_params.left_lift.get());
+    _leg_controller.update();
 
     // 发送自定义MAVLink数据（状态信息）
     send_custom_mavlink_data();

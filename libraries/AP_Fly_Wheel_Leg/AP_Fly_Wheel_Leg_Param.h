@@ -65,6 +65,18 @@ public:
     /* 机身的Y长度 */
     AP_Float FRAME_WIDTH;
 
+    /* 左侧驱动舵机方向 (1 或 -1) */
+    AP_Int8 SERVO_L_DIR;
+
+    /* 右侧驱动舵机方向 (1 或 -1) */
+    AP_Int8 SERVO_R_DIR;
+
+    /* 左侧驱动舵机PWM偏移 (us) */
+    AP_Int16 SERVO_L_OFS;
+
+    /* 右侧驱动舵机PWM偏移 (us) */
+    AP_Int16 SERVO_R_OFS;
+
 };
 
 class AP_Fly_Wheel_Leg_CTRL_Params {

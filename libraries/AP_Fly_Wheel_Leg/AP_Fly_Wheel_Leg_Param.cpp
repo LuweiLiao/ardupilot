@@ -1,11 +1,28 @@
 #include "AP_Fly_Wheel_Leg_Param.h"
 // 参数组定义
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_Params::var_info[] = {
+    AP_GROUPEND
+};
+
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     AP_GROUPINFO("LONG", 1, AP_Fly_Wheel_Leg_SYS_Params, LONG_LEG, 0),
     AP_GROUPINFO("SHORT1", 2, AP_Fly_Wheel_Leg_SYS_Params, SHORT_LEG1, 0),
     AP_GROUPINFO("SHORT2", 3, AP_Fly_Wheel_Leg_SYS_Params, SHORT_LEG2, 0),
     AP_GROUPINFO("FLEN", 4, AP_Fly_Wheel_Leg_SYS_Params, FRAME_LEN, 0),
     AP_GROUPINFO("FWID", 5, AP_Fly_Wheel_Leg_SYS_Params, FRAME_WIDTH, 0),
+    // @Description: 左侧驱动舵机方向 (1 或 -1)
+    // @Values: -1:Reverse, 1:Normal
+    AP_GROUPINFO("S_L_DIR", 6, AP_Fly_Wheel_Leg_SYS_Params, SERVO_L_DIR, 1),
+    // @Description: 右侧驱动舵机方向 (1 或 -1)
+    // @Values: -1:Reverse, 1:Normal
+    AP_GROUPINFO("S_R_DIR", 7, AP_Fly_Wheel_Leg_SYS_Params, SERVO_R_DIR, 1),
+    // @Description: 左侧驱动舵机PWM偏移 (us)
+    // @Units: us
+    AP_GROUPINFO("S_L_OFS", 8, AP_Fly_Wheel_Leg_SYS_Params, SERVO_L_OFS, 0),
+    // @Description: 右侧驱动舵机PWM偏移 (us)
+    // @Units: us
+    AP_GROUPINFO("S_R_OFS", 9, AP_Fly_Wheel_Leg_SYS_Params, SERVO_R_OFS, 0),
+    AP_GROUPEND
 
 };
 
@@ -73,3 +90,23 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("ENC_PPR", 24, AP_Fly_Wheel_Leg_CHANNEL_Params, encoder_ppr, 56),
     AP_GROUPEND
 };
+
+AP_Fly_Wheel_Leg_Params::AP_Fly_Wheel_Leg_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_CHANNEL_Params::AP_Fly_Wheel_Leg_CHANNEL_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_SYS_Params::AP_Fly_Wheel_Leg_SYS_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_CTRL_Params::AP_Fly_Wheel_Leg_CTRL_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}

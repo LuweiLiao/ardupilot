@@ -1,0 +1,43 @@
+#pragma once
+
+#include "AP_Fly_Wheel_Leg_Defines.h"
+#include "AP_Fly_Wheel_Leg_Param.h"
+#include <AP_Math/AP_Math.h>
+#include <SRV_Channel/SRV_Channel.h>
+
+/**
+ * @brief 五连杆腿机构控制（双舵机）
+ *
+ * 该类负责根据目标高度计算两路舵机角度，并输出PWM。
+ * 当前实现提供可运行的框架，真实五连杆逆解可在此替换。
+ */
+class AP_FlyWheelLeg_Leg {
+public:
+    AP_FlyWheelLeg_Leg();
+
+    void set_params(const AP_Fly_Wheel_Leg_SYS_Params* sys_params,
+                    const AP_Fly_Wheel_Leg_CHANNEL_Params* channel_params);
+
+    void set_target_height(float body_height_mm, float lift_mm);
+
+    void update();
+
+private:
+    const AP_Fly_Wheel_Leg_SYS_Params*    _sys_params;
+    const AP_Fly_Wheel_Leg_CHANNEL_Params* _channel_params;
+
+    float _target_height_mm;
+    float _target_lift_mm;
+
+    float _servo_left_deg;
+    float _servo_right_deg;
+
+    void compute_servo_angles();
+    uint16_t angle_to_pwm(float angle_deg, int8_t dir, int16_t offset_us) const;
+
+    SRV_Channel::Aux_servo_function_t servo_function_left() const;
+    SRV_Channel::Aux_servo_function_t servo_function_right() const;
+
+    float get_pwm_min() const;
+    float get_pwm_max() const;
+};

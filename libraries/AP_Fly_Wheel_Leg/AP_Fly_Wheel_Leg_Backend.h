@@ -5,7 +5,7 @@
 #include <AP_AHRS/AP_AHRS_View.h>
 #include <AP_WheelEncoder/AP_WheelEncoder.h>
 #include <SRV_Channel/SRV_Channel.h>
-#include <AP_Param/AP_Param.h>
+#include "AP_Fly_Wheel_Leg_Param.h"
 
 // 飞轮腿参数定义
 #define FWL_MAX_TORQUE_Nm      (10.0f)  // 最大扭矩限制 (Nm)
@@ -33,22 +33,22 @@ public:
      */
     bool init(AP_AHRS_View& ahrs_view);
 
+    // 设置外部参数引用
+    void set_params(const AP_Fly_Wheel_Leg_CTRL_Params* ctrl_params,
+                    const AP_Fly_Wheel_Leg_CHANNEL_Params* channel_params);
+
+    // 设置控制目标
+    void set_targets(float pitch_target_rad, float yaw_rate_target_rad_s);
+
     /**
      * @brief 控制循环：读取传感器 → 计算扭矩 → 输出PWM
      */
     void update();
 
 private:
-    // ====== 控制参数 (可通过参数调整) ======
-    AP_Float K_lqr_0;      // LQR增益 K[0] - 俯仰角误差增益
-    AP_Float K_lqr_1;      // LQR增益 K[1] - 俯仰角速率增益
-    AP_Float K_lqr_2;      // LQR增益 K[2] - 轮子位置增益
-    AP_Float K_lqr_3;      // LQR增益 K[3] - 轮子速度增益
-    AP_Float k_turn;       // 转向比例增益
-    AP_Float torque_max;   // 最大扭矩限制 (Nm)
-    AP_Float wheel_radius; // 轮子半径 (米)
-    AP_Float pwm_min;      // 最小PWM值
-    AP_Float pwm_max;      // 最大PWM值
+    // ====== 参数引用 ======
+    const AP_Fly_Wheel_Leg_CTRL_Params*    _ctrl_params;
+    const AP_Fly_Wheel_Leg_CHANNEL_Params* _channel_params;
 
     // ====== 内部状态变量 ======
     float pitch_target;   // 目标俯仰角 (弧度)
@@ -65,10 +65,6 @@ private:
     float right_wheel_vel;// 右轮角速度 (弧度/秒)
     float left_wheel_pos; // 左轮位置 (弧度)
     float right_wheel_pos;// 右轮位置 (弧度)
-
-    // ====== 编码器配置 ======
-    AP_Int16 encoder_ppr; // 每转脉冲数 (M3508: 14线霍尔 = 56 PPR)
-    AP_Int8 use_encoder;     // 是否使用编码器反馈
 
     // ====== 无编码器时的估计值 ======
     float est_left_wheel_vel;   // 估计的左轮速度
@@ -94,9 +90,13 @@ private:
                     float left_pos, float right_pos,
                     float& T_left, float& T_right);
 
-    float torque_to_pwm(float torque);
+    uint16_t torque_to_pwm(float torque);
     float get_wheel_velocity(uint8_t encoder_index);
     float get_wheel_position(uint8_t encoder_index);
 
-    static const struct AP_Param::GroupInfo var_info[];
+    bool encoder_enabled() const;
+    float get_torque_max() const;
+    float get_wheel_radius() const;
+    uint16_t get_pwm_min() const;
+    uint16_t get_pwm_max() const;
 };

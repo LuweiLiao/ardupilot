@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AP_Fly_Wheel_Leg_Backend.h"
+#include "AP_Fly_Wheel_Leg_Leg.h"
 #include "AP_Fly_Wheel_Leg_Param.h"
 #include <AP_AHRS/AP_AHRS_View.h>
 #include <AP_HAL/AP_HAL_Boards.h>
@@ -71,10 +72,14 @@ private:
     // 参数组
     AP_Fly_Wheel_Leg_CTRL_Params    _ctrl_params; // LQR控制参数
     AP_Fly_Wheel_Leg_CHANNEL_Params _channel_params; // 通道配置
+    AP_Fly_Wheel_Leg_SYS_Params     _sys_params; // 机构参数
 
     // 遥控输入处理
     void read_radio_input();
 
     // 平衡控制器访问
     AP_FlyWheelLeg_Backend& get_balance_controller() { return *_balance_controller; }
+
+    // 五连杆腿控制
+    AP_FlyWheelLeg_Leg _leg_controller;
 };
