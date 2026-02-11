@@ -52,6 +52,8 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _balance_controller(nullptr) // 平衡控制器指针初始化
     , _target_pitch(0.0f)     // 目标俯仰角（默认0，保持竖直）
     , _target_yaw_rate(0.0f)   // 目标偏航角速率（默认0，不转向）
+    , _body_height_cmd_mm(0.0f)
+    , _lift_cmd_mm(0.0f)
 {
     // 从参数表中加载默认值到成员变量
     AP_Param::setup_object_defaults(this, var_info);
@@ -91,6 +93,8 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors)
     // 绑定参数引用
     _balance_controller->set_params(&_ctrl_params, &_channel_params);
     _leg_controller.set_params(&_sys_params, &_channel_params);
+    _body_height_cmd_mm = MAX(0.0f, _channel_params.body_height.get());
+    _lift_cmd_mm = MAX(0.0f, _channel_params.left_lift.get());
 
     hal.console->printf("[FlyWheelLeg] Init OK!\n");
     return true;
@@ -127,7 +131,7 @@ void AP_Fly_Wheel_Leg::update()
     _balance_controller->update();
 
     // 五连杆腿控制（使用参数中的高度/抬腿值作为目标）
-    _leg_controller.set_target_height(_channel_params.body_height.get(), _channel_params.left_lift.get());
+    _leg_controller.set_target_height(_body_height_cmd_mm, _lift_cmd_mm);
     _leg_controller.update();
 
     // 发送自定义MAVLink数据（状态信息）
@@ -160,43 +164,55 @@ void AP_Fly_Wheel_Leg::read_radio_input()
         // 故障保护响应：立即清零所有控制指令，确保机器人安全停止
         _target_pitch    = 0.0f; // 清零俯仰目标
         _target_yaw_rate = 0.0f; // 清零偏航目标
+        _body_height_cmd_mm = MAX(0.0f, _channel_params.body_height.get());
+        _lift_cmd_mm = 0.0f;
         return;                        // 直接返回，不处理后续输入
     }
 
+    auto read_channel_norm = [&](int8_t channel) -> float {
+        if (channel <= 0) {
+            return 0.0f;
+        }
+        int16_t pwm = hal.rcin->read(channel - 1);
+        if (pwm <= 0) {
+            pwm = 1500;
+        }
+        if (pwm > 1450 && pwm < 1550) {
+            pwm = 1500;
+        }
+        const float norm = ((float)pwm - 1500.0f) / 500.0f;
+        return constrain_float(norm, -1.0f, 1.0f);
+    };
+
     ////////////////////////////////////////////////////////////////////////////////////
-    // 第二部分：偏航控制输入处理
+    // 第二部分：姿态与偏航输入映射
     ////////////////////////////////////////////////////////////////////////////////////
-    // 读取偏航控制通道的PWM值
-    int16_t yaw_chan = -1;
-    if (_channel_params.yaw_channel > 0) {
-        yaw_chan = hal.rcin->read(_channel_params.yaw_channel - 1);
+    const float throttle_norm = read_channel_norm(_channel_params.throttle_channel.get());
+    float pitch_norm = read_channel_norm(_channel_params.pitch_channel.get());
+    const float yaw_norm = read_channel_norm(_channel_params.yaw_channel.get());
+    const float roll_norm = read_channel_norm(_channel_params.roll_channel.get());
+
+    // 若未配置独立俯仰通道，则用油门通道给平衡器提供前后倾目标
+    if (_channel_params.pitch_channel.get() <= 0) {
+        pitch_norm = throttle_norm;
     }
 
-    // 为未配置的通道设置默认中位值（1500μs表示零输入）
-    if (yaw_chan == -1) {
-        yaw_chan = 1500;
-    }
+    const float pitch_max_deg = MAX(0.0f, _channel_params.throttle_pitch_max.get());
+    const float yaw_max_deg_s = MAX(0.0f, _channel_params.throttle_yaw_max.get());
 
-    // 死区处理：将接近中位的PWM值（1450-1550μs）强制设为中位值
-    if (yaw_chan > 1450 && yaw_chan < 1550) {
-        yaw_chan = 1500;
-    }
-
-    // 将PWM值转换为归一化的偏航角速率控制量（范围：-1.0到+1.0）
-    // 转换公式：(当前PWM - 中位PWM) / PWM半行程
-    float yaw_input = ((float)(yaw_chan) - 1500.0f) / 500.0f;
-    yaw_input = constrain_value(yaw_input, -1.0f, 1.0f);
-
-    // 限制最大偏航角速率（通常为±2-3弧度/秒）
-    _target_yaw_rate = yaw_input * 2.0f;
+    _target_pitch = radians(pitch_norm * pitch_max_deg);
+    _target_yaw_rate = radians(yaw_norm * yaw_max_deg_s);
 
     ////////////////////////////////////////////////////////////////////////////////////
-    // 第三部分：俯仰目标调整（可选功能）
+    // 第三部分：腿高与抬腿输入映射
     ////////////////////////////////////////////////////////////////////////////////////
-    // 通常情况下，俯仰目标固定为0（竖直站立）
-    // 但某些特殊应用可能需要调整目标俯仰角
-    // 如果需要，可以添加类似的处理逻辑
-    // _target_pitch = ...;
+    const float body_base_mm = MAX(0.0f, _channel_params.body_height.get());
+    const float lift_base_mm = MAX(0.0f, _channel_params.left_lift.get());
+    const float body_dyn_mm = fabsf(_channel_params.throttle_x_max.get());
+    const float lift_dyn_mm = fabsf(_channel_params.throttle_roll_max.get());
+
+    _body_height_cmd_mm = MAX(0.0f, body_base_mm + throttle_norm * body_dyn_mm);
+    _lift_cmd_mm = MAX(0.0f, lift_base_mm + roll_norm * lift_dyn_mm);
 }
 
 /**
@@ -212,6 +228,8 @@ void AP_Fly_Wheel_Leg::read_radio_input()
 void AP_Fly_Wheel_Leg::send_custom_mavlink_data()
 {
     static uint32_t _last_custom_send_ms;
+    static const char name_enable[10] = {'F','W','L','_','E','N',0,0,0,0};
+    static const char name_yaw_rate[10] = {'F','W','L','_','Y','A','W','_','R','T'};
 
     // 频率控制：限制发送频率为2Hz，避免通信拥塞
     if (AP_HAL::millis() - _last_custom_send_ms < 500) {
@@ -236,7 +254,7 @@ void AP_Fly_Wheel_Leg::send_custom_mavlink_data()
         mavlink_msg_named_value_int_send(
             chan,                    // MAVLink通道
             time_boot_ms,            // 时间戳
-            "FWL_EN",              // 数据名称标识符（飞轮腿使能状态）
+            name_enable,            // 数据名称标识符（飞轮腿使能状态）
             (int32_t)(_enabled ? 1 : 0) // 使能状态的整数值
         );
 
@@ -244,7 +262,7 @@ void AP_Fly_Wheel_Leg::send_custom_mavlink_data()
         mavlink_msg_named_value_float_send(
             chan,                        // MAVLink通道
             time_boot_ms,                // 时间戳
-            "FWL_YAW_RT",               // 数据名称标识符（目标偏航角速率）
+            name_yaw_rate,               // 数据名称标识符（目标偏航角速率）
             _target_yaw_rate             // 目标偏航角速率（弧度/秒）
         );
     }

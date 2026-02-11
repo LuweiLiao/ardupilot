@@ -16,8 +16,8 @@ enum AP_Fly_Wheel_Leg_GaitType {
 };
 
 // 使用 AP_FLY_WHEEL_LEG_Defines.h 中定义的枚举类型
-typedef AP_Fly_Wheel_Leg_GaitType GaitType;
-typedef AP_Fly_Wheel_Leg_Index    LegIndex;
+typedef AP_Fly_Wheel_Leg_GaitType FlyWheelLeg_GaitType;
+typedef AP_Fly_Wheel_Leg_Index    FlyWheelLeg_LegIndex;
 
 // 统一的常量定义
 #define AP_FLY_WHEEL_LEG_SPEED_HZ_DEFAULT   25.0f // 默认步态频率（Hz）

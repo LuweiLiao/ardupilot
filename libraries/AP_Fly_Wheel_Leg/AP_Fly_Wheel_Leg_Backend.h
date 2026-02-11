@@ -83,11 +83,11 @@ private:
     // ====== 内部函数 ======
     float clip(float v, float lo, float hi);
 
-    float turnPID(float yaw_rate);
+    float turnPID(float yaw_rate_rad_s);
 
-    void lqrBalance(float pitch, float pitch_rate,
-                    float left_vel, float right_vel,
-                    float left_pos, float right_pos,
+    void lqrBalance(float pitch_rad, float pitch_rate_rad_s,
+                    float left_vel_rad_s, float right_vel_rad_s,
+                    float left_pos_rad, float right_pos_rad,
                     float& T_left, float& T_right);
 
     uint16_t torque_to_pwm(float torque);

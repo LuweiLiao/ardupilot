@@ -73,6 +73,7 @@
 #include <AP_Winch/AP_Winch_config.h>
 #include <AP_SurfaceDistance/AP_SurfaceDistance.h>
 #include <AP_QuadRuped/AP_QuadRuped.h>
+#include <AP_Fly_Wheel_Leg/AP_Fly_Wheel_Leg.h>
 
 // Configuration
 #include "defines.h"
@@ -763,7 +764,6 @@ private:
 #if AC_CUSTOMCONTROL_MULTI_ENABLED
     void run_custom_controller() { custom_control.update(); }
 #endif
-
     // avoidance.cpp
     void low_alt_avoidance();
 
@@ -1125,6 +1125,7 @@ public:
     void failsafe_check();      // failsafe.cpp
 
     AP_QuadRuped qrupd;
+    AP_Fly_Wheel_Leg flywheel_leg;
 };
 
 extern Copter copter;

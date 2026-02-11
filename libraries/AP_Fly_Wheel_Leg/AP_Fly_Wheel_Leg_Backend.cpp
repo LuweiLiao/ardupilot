@@ -9,9 +9,10 @@ extern const AP_HAL::HAL& hal;
 AP_FlyWheelLeg_Backend::AP_FlyWheelLeg_Backend()
     : _ctrl_params(nullptr)
     , _channel_params(nullptr)
-    , initialised(false)
     , pitch_target(0.0f)
     , yaw_target(0.0f)
+    , _ahrs_view(nullptr)
+    , initialised(false)
 {
     // 参数会在 AP_Param::setup_object_var_info 中初始化
 }
@@ -63,10 +64,10 @@ float AP_FlyWheelLeg_Backend::clip(float v, float lo, float hi)
 }
 
 // ================== 转向 PID ==================
-float AP_FlyWheelLeg_Backend::turnPID(float yaw_rate)
+float AP_FlyWheelLeg_Backend::turnPID(float yaw_rate_rad_s)
 {
     const float k_turn = (_channel_params != nullptr) ? _channel_params->k_turn.get() : 0.0f;
-    return k_turn * (yaw_target - yaw_rate);
+    return k_turn * (yaw_target - yaw_rate_rad_s);
 }
 
 // ================== 轮子速度获取 ==================
@@ -116,9 +117,9 @@ float AP_FlyWheelLeg_Backend::get_wheel_position(uint8_t encoder_index)
 }
 
 // ================== LQR 平衡控制 ==================
-void AP_FlyWheelLeg_Backend::lqrBalance(float pitch, float pitch_rate,
-                                        float left_vel, float right_vel,
-                                        float left_pos, float right_pos,
+void AP_FlyWheelLeg_Backend::lqrBalance(float pitch_rad, float pitch_rate_rad_s,
+                                        float left_vel_rad_s, float right_vel_rad_s,
+                                        float left_pos_rad, float right_pos_rad,
                                         float& T_left, float& T_right)
 {
     const float K_lqr_0 = (_ctrl_params != nullptr) ? _ctrl_params->K_lqr_0.get() : 0.0f;
@@ -128,16 +129,16 @@ void AP_FlyWheelLeg_Backend::lqrBalance(float pitch, float pitch_rate,
     const float torque_max = get_torque_max();
 
     // 左轮扭矩 (LQR 状态反馈)
-    T_left = -(K_lqr_0 * (pitch - pitch_target)
-               + K_lqr_1 * pitch_rate
-               + K_lqr_2 * left_pos
-               + K_lqr_3 * left_vel);
+    T_left = -(K_lqr_0 * (pitch_rad - pitch_target)
+               + K_lqr_1 * pitch_rate_rad_s
+               + K_lqr_2 * left_pos_rad
+               + K_lqr_3 * left_vel_rad_s);
 
     // 右轮扭矩 (LQR 状态反馈)
-    T_right = -(K_lqr_0 * (pitch - pitch_target)
-                + K_lqr_1 * pitch_rate
-                + K_lqr_2 * right_pos
-                + K_lqr_3 * right_vel);
+    T_right = -(K_lqr_0 * (pitch_rad - pitch_target)
+                + K_lqr_1 * pitch_rate_rad_s
+                + K_lqr_2 * right_pos_rad
+                + K_lqr_3 * right_vel_rad_s);
 
     // 扭矩限幅
     T_left  = clip(T_left, -torque_max, torque_max);
@@ -211,11 +212,10 @@ void AP_FlyWheelLeg_Backend::update()
     torque_left  = clip(torque_left, -torque_max, torque_max);
     torque_right = clip(torque_right, -torque_max, torque_max);
 
-    // ====== 输出PWM到舵机通道 ======
-    // 使用 k_motor1 作为左轮输出，k_motor2 作为右轮输出
-    // 或者使用自定义的飞轮腿通道函数
-    SRV_Channels::set_output_pwm(SRV_Channel::k_motor1, torque_to_pwm(torque_left));
-    SRV_Channels::set_output_pwm(SRV_Channel::k_motor2, torque_to_pwm(torque_right));
+    // ====== 输出PWM到飞轮腿专用通道 ======
+    // 避免占用多旋翼的 k_motor* 通道，防止与主电机混用
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, torque_to_pwm(torque_left));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, torque_to_pwm(torque_right));
 }
 
 bool AP_FlyWheelLeg_Backend::encoder_enabled() const

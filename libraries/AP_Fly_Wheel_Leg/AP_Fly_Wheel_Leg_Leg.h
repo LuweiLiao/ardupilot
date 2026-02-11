@@ -33,6 +33,13 @@ private:
     float _servo_right_deg;
 
     void compute_servo_angles();
+    bool solve_single_side(float base_x_mm,
+                           float foot_x_mm,
+                           float foot_y_mm,
+                           float active_len_mm,
+                           float passive_len_mm,
+                           bool left_side,
+                           float& servo_deg) const;
     uint16_t angle_to_pwm(float angle_deg, int8_t dir, int16_t offset_us) const;
 
     SRV_Channel::Aux_servo_function_t servo_function_left() const;

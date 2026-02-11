@@ -40,24 +40,85 @@ void AP_FlyWheelLeg_Leg::update()
 
 void AP_FlyWheelLeg_Leg::compute_servo_angles()
 {
-    const float long_leg  = _sys_params->LONG_LEG.get();
-    const float short_leg1 = _sys_params->SHORT_LEG1.get();
-    const float short_leg2 = _sys_params->SHORT_LEG2.get();
+    // 优先使用新的五连杆参数，若未配置则回退到旧参数兼容
+    const float base_dist = (_sys_params->BASE_DIST.get() > 1.0f) ? _sys_params->BASE_DIST.get() : _sys_params->FRAME_WIDTH.get();
+    float act_l = _sys_params->ACT_LEN_L.get();
+    float act_r = _sys_params->ACT_LEN_R.get();
+    float pas_l = _sys_params->PAS_LEN_L.get();
+    float pas_r = _sys_params->PAS_LEN_R.get();
 
-    float max_len = long_leg + short_leg1 + short_leg2;
-    if (max_len <= 1.0f) {
-        max_len = 1.0f;
+    if (act_l <= 1.0f) {
+        act_l = _sys_params->LONG_LEG.get();
+    }
+    if (act_r <= 1.0f) {
+        act_r = _sys_params->LONG_LEG.get();
+    }
+    if (pas_l <= 1.0f) {
+        pas_l = _sys_params->SHORT_LEG1.get();
+    }
+    if (pas_r <= 1.0f) {
+        pas_r = _sys_params->SHORT_LEG2.get();
     }
 
-    float height = _target_height_mm + _target_lift_mm;
-    height = constrain_float(height, 0.0f, max_len);
+    // 足端目标点，使用机体中心系：X向右，Y向下
+    const float foot_x = _sys_params->FOOT_X_OFS.get();
+    float foot_y = _target_height_mm + _target_lift_mm;
 
-    // TODO: 使用真实五连杆逆解替换该线性近似
-    const float ratio = height / max_len;
-    const float base_angle = 90.0f - ratio * 60.0f;
+    // 可达高度上界：避免进入不可解区
+    const float max_reach_l = act_l + pas_l;
+    const float max_reach_r = act_r + pas_r;
+    const float max_reach = MAX(max_reach_l, max_reach_r);
+    foot_y = constrain_float(foot_y, 0.0f, MAX(1.0f, max_reach - 1.0f));
 
-    _servo_left_deg = base_angle;
-    _servo_right_deg = base_angle;
+    float left_deg = _servo_left_deg;
+    float right_deg = _servo_right_deg;
+    const bool left_ok = solve_single_side(-0.5f * base_dist, foot_x, foot_y, act_l, pas_l, true, left_deg);
+    const bool right_ok = solve_single_side(0.5f * base_dist, foot_x, foot_y, act_r, pas_r, false, right_deg);
+
+    // 任一侧不可解时保持上一次结果，避免瞬时跳变
+    if (left_ok) {
+        _servo_left_deg = left_deg;
+    }
+    if (right_ok) {
+        _servo_right_deg = right_deg;
+    }
+}
+
+bool AP_FlyWheelLeg_Leg::solve_single_side(float base_x_mm,
+                                           float foot_x_mm,
+                                           float foot_y_mm,
+                                           float active_len_mm,
+                                           float passive_len_mm,
+                                           bool left_side,
+                                           float& servo_deg) const
+{
+    if (active_len_mm <= 1.0f || passive_len_mm <= 1.0f) {
+        return false;
+    }
+
+    const float dx = foot_x_mm - base_x_mm;
+    const float dy = foot_y_mm;
+    float r = sqrtf(dx * dx + dy * dy);
+    if (r < 1e-3f) {
+        r = 1e-3f;
+    }
+
+    // 将目标距离限制到连杆可达区域内，避免 acos 数值错误
+    const float r_min = fabsf(active_len_mm - passive_len_mm) + 1e-3f;
+    const float r_max = active_len_mm + passive_len_mm - 1e-3f;
+    r = constrain_float(r, r_min, r_max);
+
+    const float phi = atan2f(dy, dx);
+    const float c_beta = constrain_float((active_len_mm * active_len_mm + r * r - passive_len_mm * passive_len_mm) /
+                                             (2.0f * active_len_mm * r),
+                                         -1.0f,
+                                         1.0f);
+    const float beta = acosf(c_beta);
+
+    // 左右两侧采用镜像装配，选择相反分支
+    const float theta = left_side ? (phi - beta) : (phi + beta);
+    servo_deg = wrap_180(degrees(theta));
+    return true;
 }
 
 uint16_t AP_FlyWheelLeg_Leg::angle_to_pwm(float angle_deg, int8_t dir, int16_t offset_us) const

@@ -77,6 +77,24 @@ public:
     /* 右侧驱动舵机PWM偏移 (us) */
     AP_Int16 SERVO_R_OFS;
 
+    /* 两个舵机轴中心间距 (mm) */
+    AP_Float BASE_DIST;
+
+    /* 左侧主动连杆长度 (mm) */
+    AP_Float ACT_LEN_L;
+
+    /* 右侧主动连杆长度 (mm) */
+    AP_Float ACT_LEN_R;
+
+    /* 左侧从动连杆长度 (mm) */
+    AP_Float PAS_LEN_L;
+
+    /* 右侧从动连杆长度 (mm) */
+    AP_Float PAS_LEN_R;
+
+    /* 足端X方向偏移 (mm) */
+    AP_Float FOOT_X_OFS;
+
 };
 
 class AP_Fly_Wheel_Leg_CTRL_Params {

@@ -68,6 +68,8 @@ private:
     // 控制目标
     float _target_pitch;      // 目标俯仰角 (弧度)
     float _target_yaw_rate;   // 目标偏航角速率 (弧度/秒)
+    float _body_height_cmd_mm; // 目标腿高 (mm)
+    float _lift_cmd_mm;        // 目标抬腿量 (mm)
 
     // 参数组
     AP_Fly_Wheel_Leg_CTRL_Params    _ctrl_params; // LQR控制参数

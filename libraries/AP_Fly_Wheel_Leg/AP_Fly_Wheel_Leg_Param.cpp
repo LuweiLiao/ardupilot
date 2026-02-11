@@ -22,6 +22,30 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Description: 右侧驱动舵机PWM偏移 (us)
     // @Units: us
     AP_GROUPINFO("S_R_OFS", 9, AP_Fly_Wheel_Leg_SYS_Params, SERVO_R_OFS, 0),
+    // @Description: 两个舵机轴中心间距 (mm)
+    // @Range: 10 400
+    // @Units: mm
+    AP_GROUPINFO("BASE_D", 10, AP_Fly_Wheel_Leg_SYS_Params, BASE_DIST, 80.0f),
+    // @Description: 左侧主动连杆长度 (mm)
+    // @Range: 1 300
+    // @Units: mm
+    AP_GROUPINFO("ACT_L", 11, AP_Fly_Wheel_Leg_SYS_Params, ACT_LEN_L, 55.0f),
+    // @Description: 右侧主动连杆长度 (mm)
+    // @Range: 1 300
+    // @Units: mm
+    AP_GROUPINFO("ACT_R", 12, AP_Fly_Wheel_Leg_SYS_Params, ACT_LEN_R, 55.0f),
+    // @Description: 左侧从动连杆长度 (mm)
+    // @Range: 1 300
+    // @Units: mm
+    AP_GROUPINFO("PAS_L", 13, AP_Fly_Wheel_Leg_SYS_Params, PAS_LEN_L, 90.0f),
+    // @Description: 右侧从动连杆长度 (mm)
+    // @Range: 1 300
+    // @Units: mm
+    AP_GROUPINFO("PAS_R", 14, AP_Fly_Wheel_Leg_SYS_Params, PAS_LEN_R, 90.0f),
+    // @Description: 足端X方向偏移 (mm)，正值向右
+    // @Range: -150 150
+    // @Units: mm
+    AP_GROUPINFO("FOOT_X", 15, AP_Fly_Wheel_Leg_SYS_Params, FOOT_X_OFS, 0.0f),
     AP_GROUPEND
 
 };

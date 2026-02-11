@@ -723,6 +723,11 @@ const AP_Param::Info Copter::var_info[] = {
     // GOBJECT(qrupd, "QRUPD", AP_QuadRuped),
     GOBJECT(qrupd, "QRD_", AP_QuadRuped),
 
+    // 飞轮腿参数组
+    // @Group: FWL_
+    // @Path: ../libraries/AP_Fly_Wheel_Leg/AP_Fly_Wheel_Leg.cpp
+    GOBJECT(flywheel_leg, "FWL_", AP_Fly_Wheel_Leg),
+
     // @Group:
     // @Path: Parameters.cpp
     GOBJECT(g2, "",  ParametersG2),
