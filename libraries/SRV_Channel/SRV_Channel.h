@@ -204,6 +204,8 @@ public:
         k_flywheel_leg_rb      = 170,
         k_flywheel_leg_lf      = 171,
         k_flywheel_leg_lb      = 172,
+        k_flywheel_leg_tire_l  = 173,
+        k_flywheel_leg_tire_r  = 174,
         k_nr_aux_servo_functions ///< This must be the last enum value (only add new values _before_ this one)
     } Aux_servo_function_t;
 

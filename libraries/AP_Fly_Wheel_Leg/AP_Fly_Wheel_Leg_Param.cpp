@@ -69,8 +69,8 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("THR", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_channel, -1),
-    AP_GROUPINFO("HGH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, body_height, -1),
-    AP_GROUPINFO("LIFT", 3, AP_Fly_Wheel_Leg_CHANNEL_Params, left_lift, -1),
+    AP_GROUPINFO("HGH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, body_height, 80.0f),  // 默认机体离地高度80mm，避免foot_y=0导致IK超限
+    AP_GROUPINFO("LIFT", 3, AP_Fly_Wheel_Leg_CHANNEL_Params, left_lift, 0.0f),
 
     AP_GROUPINFO("ROL", 4, AP_Fly_Wheel_Leg_CHANNEL_Params, roll_channel, -1),
     AP_GROUPINFO("PIT", 5, AP_Fly_Wheel_Leg_CHANNEL_Params, pitch_channel, -1),
@@ -97,7 +97,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Description: 轮子半径 (米)
     // @Range: 0.01 0.2
     // @Units: m
-    AP_GROUPINFO("W_RAD", 20, AP_Fly_Wheel_Leg_CHANNEL_Params, wheel_radius, 0.05f),
+    AP_GROUPINFO("W_RAD", 20, AP_Fly_Wheel_Leg_CHANNEL_Params, wheel_radius, 0.0625f),
     // @Description: 最小PWM输出值 (μs)
     // @Range: 900 1100
     // @Units: us
