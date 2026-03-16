@@ -60,6 +60,10 @@ public:
     void set_target_pitch(float pitch) { _target_pitch = pitch; }
     void set_target_yaw_rate(float yaw_rate) { _target_yaw_rate = yaw_rate; }
 
+    // ====== 单关节直接控制接口 ======
+    void set_leg_servo_angle(float angle_deg) { _leg_controller.set_servo_angle(angle_deg); }
+    void set_leg_servo_pwm(uint16_t pwm) { _leg_controller.set_servo_pwm(pwm); }
+
     // 状态查询接口
     float get_target_pitch() const { return _target_pitch; }
     float get_target_yaw_rate() const { return _target_yaw_rate; }

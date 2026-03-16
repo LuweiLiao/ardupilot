@@ -59,6 +59,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
  * @brief 初始化飞轮腿平衡控制器
  *
  * 签名与 system.cpp 调用侧保持一致：flywheel_leg.init(*ahrs_view, *motors)
+ * 【最小实现】仅初始化腿部控制器，跳过平衡控制器
  *
  * @param ahrs   姿态航向参考系统引用
  * @param motors 电机控制接口引用
@@ -70,37 +71,34 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors)
     _ahrs   = &ahrs;
     _motors = &motors;
 
-    // 创建平衡控制器后端实例（仿照 AP_QuadRuped 的 Backend 创建方式）
-    _balance_controller = new AP_Fly_Wheel_Leg_Backend(*this, _state, ahrs, motors);
-    if (_balance_controller == nullptr) {
-        hal.console->printf("[FlyWheelLeg] Failed to create balance controller\n");
-        return false;
-    }
+    // ====== 平衡控制器暂时注释 ======
+    // _balance_controller = new AP_Fly_Wheel_Leg_Backend(*this, _state, ahrs, motors);
+    // if (_balance_controller == nullptr) {
+    //     hal.console->printf("[FlyWheelLeg] Failed to create balance controller\n");
+    //     return false;
+    // }
+    // if (!_balance_controller->init()) {
+    //     hal.console->printf("[FlyWheelLeg] Balance controller init failed\n");
+    //     delete _balance_controller;
+    //     _balance_controller = nullptr;
+    //     return false;
+    // }
+    // _balance_controller->set_params(&_ctrl_params, &_channel_params);
 
-    // 初始化平衡控制器
-    if (!_balance_controller->init()) {
-        hal.console->printf("[FlyWheelLeg] Balance controller init failed\n");
-        delete _balance_controller;
-        _balance_controller = nullptr;
-        return false;
-    }
-
-    // 绑定参数引用
-    _balance_controller->set_params(&_ctrl_params, &_channel_params);
+    // ====== 仅初始化腿部控制器 ======
     _leg_controller.set_params(&_sys_params, &_channel_params);
-    // body_height <= 0 表示 EEPROM 中存的是旧默认值（-1），回退到 80mm 安全高度
-    {
-        const float h = _channel_params.body_height.get();
-        _body_height_cmd_mm = (h > 0.0f) ? h : 80.0f;
-    }
-    _lift_cmd_mm = MAX(0.0f, _channel_params.left_lift.get());
 
-    hal.console->printf("[FlyWheelLeg] Init OK!\n");
+    // 初始化默认角度为 0 度
+    _leg_controller.set_servo_angle(0.0f);
+
+    hal.console->printf("[FlyWheelLeg] Single Joint Direct Control Mode - Init OK!\n");
     return true;
 }
 
 /**
  * @brief 飞轮腿机器人主更新循环
+ *
+ * 【最小实现】单关节舵机直接控制模式
  */
 void AP_Fly_Wheel_Leg::update()
 {
@@ -109,26 +107,22 @@ void AP_Fly_Wheel_Leg::update()
         return;
     }
 
-    // 检查平衡控制器是否已初始化
-    if (_balance_controller == nullptr) {
-        return;
-    }
+    // ====== 以下为平衡控制器相关，暂时注释 ======
+    // // 检查平衡控制器是否已初始化
+    // if (_balance_controller == nullptr) {
+    //     return;
+    // }
+    // // 读取并处理遥控器输入数据
+    // read_radio_input();
+    // // 调用平衡控制器进行LQR平衡控制
+    // _balance_controller->set_targets(_target_pitch, _target_yaw_rate);
+    // _balance_controller->update();
+    // // 发送自定义MAVLink数据（状态信息）
+    // send_custom_mavlink_data();
 
-    // 读取并处理遥控器输入数据
-    read_radio_input();
-
-    // 调用平衡控制器进行LQR平衡控制
-    _balance_controller->set_targets(_target_pitch, _target_yaw_rate);
-    _balance_controller->update();
-
-    // 五连杆腿控制
-    // 未解锁时也保持默认高度悬停（不跟随遥控器的抬腿指令），避免上电瞬间腿部乱动
-    const float lift_cmd = (_motors != nullptr && _motors->armed()) ? _lift_cmd_mm : 0.0f;
-    _leg_controller.set_target_height(_body_height_cmd_mm, lift_cmd);
+    // ====== 单关节直接控制：输出舵机 PWM ======
+    // 外部通过 set_leg_servo_angle() 或 set_leg_servo_pwm() 设置目标值
     _leg_controller.update();
-
-    // 发送自定义MAVLink数据（状态信息）
-    send_custom_mavlink_data();
 }
 
 /**
