@@ -58,71 +58,59 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
 /**
  * @brief 初始化飞轮腿平衡控制器
  *
- * 签名与 system.cpp 调用侧保持一致：flywheel_leg.init(*ahrs_view, *motors)
- * 【最小实现】仅初始化腿部控制器，跳过平衡控制器
- *
  * @param ahrs   姿态航向参考系统引用
  * @param motors 电机控制接口引用
  * @return bool 初始化成功返回 true
  */
 bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors)
 {
-    // 保存硬件接口引用
     _ahrs   = &ahrs;
     _motors = &motors;
 
-    // ====== 平衡控制器暂时注释 ======
-    // _balance_controller = new AP_Fly_Wheel_Leg_Backend(*this, _state, ahrs, motors);
-    // if (_balance_controller == nullptr) {
-    //     hal.console->printf("[FlyWheelLeg] Failed to create balance controller\n");
-    //     return false;
-    // }
-    // if (!_balance_controller->init()) {
-    //     hal.console->printf("[FlyWheelLeg] Balance controller init failed\n");
-    //     delete _balance_controller;
-    //     _balance_controller = nullptr;
-    //     return false;
-    // }
-    // _balance_controller->set_params(&_ctrl_params, &_channel_params);
+    // 初始化 LQR 平衡控制器后端
+    _balance_controller = new AP_Fly_Wheel_Leg_Backend(*this, _state, ahrs, motors);
+    if (_balance_controller == nullptr) {
+        hal.console->printf("[FlyWheelLeg] Failed to create balance controller\n");
+        return false;
+    }
+    if (!_balance_controller->init()) {
+        hal.console->printf("[FlyWheelLeg] Balance controller init failed\n");
+        delete _balance_controller;
+        _balance_controller = nullptr;
+        return false;
+    }
+    _balance_controller->set_params(&_ctrl_params, &_channel_params);
 
-    // ====== 仅初始化腿部控制器 ======
+    // 初始化腿部关节控制器
     _leg_controller.set_params(&_sys_params, &_channel_params);
-
-    // 初始化默认角度为 0 度
     _leg_controller.set_servo_angle(0.0f);
 
-    hal.console->printf("[FlyWheelLeg] Single Joint Direct Control Mode - Init OK!\n");
+    hal.console->printf("[FlyWheelLeg] LQR Balance Controller - Init OK!\n");
     return true;
 }
 
 /**
- * @brief 飞轮腿机器人主更新循环
- *
- * 【最小实现】单关节舵机直接控制模式
+ * @brief 飞轮腿机器人主更新循环（100Hz）
  */
 void AP_Fly_Wheel_Leg::update()
 {
-    // 检查飞轮腿功能是否已启用
     if (!_enabled) {
         return;
     }
 
-    // ====== 以下为平衡控制器相关，暂时注释 ======
-    // // 检查平衡控制器是否已初始化
-    // if (_balance_controller == nullptr) {
-    //     return;
-    // }
-    // // 读取并处理遥控器输入数据
-    // read_radio_input();
-    // // 调用平衡控制器进行LQR平衡控制
-    // _balance_controller->set_targets(_target_pitch, _target_yaw_rate);
-    // _balance_controller->update();
-    // // 发送自定义MAVLink数据（状态信息）
-    // send_custom_mavlink_data();
+    if (_balance_controller == nullptr) {
+        return;
+    }
 
-    // ====== 单关节直接控制：输出舵机 PWM ======
-    // 外部通过 set_leg_servo_angle() 或 set_leg_servo_pwm() 设置目标值
-    _leg_controller.update();
+    // 读取遥控器输入，更新 _target_pitch / _target_yaw_rate
+    read_radio_input();
+
+    // LQR 平衡控制 + 驱动轮 PWM 输出
+    _balance_controller->set_targets(_target_pitch, _target_yaw_rate);
+    _balance_controller->update();
+
+    // 发送自定义 MAVLink 状态数据（2Hz）
+    send_custom_mavlink_data();
 }
 
 /**
@@ -143,11 +131,17 @@ void AP_Fly_Wheel_Leg::read_radio_input()
         return;
     }
 
+    // 使用 RC_Channel::get_radio_in() 而非 hal.rcin->read()
+    // RC_Channel API 能正确处理 MAVProxy 的 rc 覆盖命令
     auto read_channel_norm = [&](int8_t channel) -> float {
         if (channel <= 0) {
             return 0.0f;
         }
-        int16_t pwm = hal.rcin->read(channel - 1);
+        RC_Channel* rc_ch = rc().channel(channel - 1);
+        if (rc_ch == nullptr) {
+            return 0.0f;
+        }
+        int16_t pwm = rc_ch->get_radio_in();
         if (pwm <= 0) {
             pwm = 1500;
         }

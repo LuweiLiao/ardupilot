@@ -100,7 +100,9 @@ private:
     float torque_right; // 右轮扭矩 (Nm)
 
     // ====== 初始化标志 ======
-    bool initialised;
+    bool     initialised;
+    uint32_t _init_ms;          // 初始化时间戳，用于启动稳定延迟
+    uint32_t _last_log_ms;      // 上次日志输出时间
 
     // ====== 关节初始位姿 ======
     // short_leg1: 相对机体；long_leg_outside: 相对 short_leg1；tire: 相对 long_leg_outside
