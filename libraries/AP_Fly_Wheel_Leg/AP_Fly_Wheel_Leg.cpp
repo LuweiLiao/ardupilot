@@ -120,10 +120,14 @@ void AP_Fly_Wheel_Leg::update()
  */
 void AP_Fly_Wheel_Leg::read_radio_input()
 {
+    const float neutral_leg_length_mm = 97.8f;
+
     // 遥控器故障保护检测
     if (rc().in_rc_failsafe()) {
         _leg_height_angle = 0.0f;
         _leg_roll_angle   = 0.0f;
+        _body_height_cmd_mm = neutral_leg_length_mm;
+        _lift_cmd_mm        = 0.0f;
         _target_pitch     = 0.0f;
         _target_yaw_rate  = 0.0f;
         return;
@@ -148,18 +152,24 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     const float pitch_norm    = ((float)input_chan[1] - 1500.0f) / 500.0f;
     const float yaw_norm      = ((float)input_chan[2] - 1500.0f) / 500.0f;
 
-
     // ====== 腿部控制（五连杆 2-DOF）======
-    // 高度角 = 基准角(body_height, 度) + 油门通道(CH8)动态偏移
-    // body_height：地面站可调的基准站立高度角（度），正值 → 腿伸展 → 机体升高
-    // throttle_norm：CH8 摇杆在基准上叠加 ±height_max_deg 的动态调节
-    const float base_height_deg  = _channel_params.body_height.get();
-    const float height_max_deg   = MAX(0.0f, _channel_params.throttle_pitch_max.get());
-    _leg_height_angle = radians(base_height_deg + throttle_norm * height_max_deg);
+    // CH_HGH: 基准腿长(mm)
+    // CH_PIT_MX: 腿长动态调节范围(mm)
+    // CH_LIFT: 静态横滚偏置(mm)
+    // CH_YAW_MX: 横滚偏置动态调节范围(mm)
+    const float base_leg_length_mm = (_channel_params.body_height.get() > 1.0f)
+        ? _channel_params.body_height.get()
+        : neutral_leg_length_mm;
+    const float leg_length_delta_mm = throttle_norm * MAX(0.0f, _channel_params.throttle_pitch_max.get());
+    const float roll_bias_base_mm = _channel_params.left_lift.get();
+    const float roll_bias_delta_mm = yaw_norm * MAX(0.0f, _channel_params.throttle_yaw_max.get());
 
-    // 侧倾角：偏航通道(CH7) → 双腿同向 → 改变机体滚转
-    const float roll_max_deg = MAX(0.0f, _channel_params.throttle_yaw_max.get());
-    _leg_roll_angle = radians(yaw_norm * roll_max_deg);
+    _body_height_cmd_mm = base_leg_length_mm + leg_length_delta_mm;
+    _lift_cmd_mm = roll_bias_base_mm + roll_bias_delta_mm;
+
+    // 保留旧成员，仅用于调试与地面站观测。
+    _leg_height_angle = _body_height_cmd_mm;
+    _leg_roll_angle   = _lift_cmd_mm;
 
     // ====== LQR 平衡目标（轮子，未来使用）======
     // 俯仰目标：俯仰通道(CH6) → LQR 参考角

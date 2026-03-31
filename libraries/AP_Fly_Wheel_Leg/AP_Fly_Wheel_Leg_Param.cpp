@@ -25,24 +25,24 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Description: 两个舵机轴中心间距 (mm)
     // @Range: 10 400
     // @Units: mm
-    AP_GROUPINFO("BASE_D", 10, AP_Fly_Wheel_Leg_SYS_Params, BASE_DIST, 80.0f),
+    AP_GROUPINFO("BASE_D", 10, AP_Fly_Wheel_Leg_SYS_Params, BASE_DIST, 60.8f),
     // @Description: 左侧主动连杆长度 (mm)
     // @Range: 1 300
     // @Units: mm
-    AP_GROUPINFO("ACT_L", 11, AP_Fly_Wheel_Leg_SYS_Params, ACT_LEN_L, 55.0f),
+    AP_GROUPINFO("ACT_L", 11, AP_Fly_Wheel_Leg_SYS_Params, ACT_LEN_L, 120.0f),
     // @Description: 右侧主动连杆长度 (mm)
     // @Range: 1 300
     // @Units: mm
-    AP_GROUPINFO("ACT_R", 12, AP_Fly_Wheel_Leg_SYS_Params, ACT_LEN_R, 55.0f),
+    AP_GROUPINFO("ACT_R", 12, AP_Fly_Wheel_Leg_SYS_Params, ACT_LEN_R, 120.0f),
     // @Description: 左侧从动连杆长度 (mm)
     // @Range: 1 300
     // @Units: mm
-    AP_GROUPINFO("PAS_L", 13, AP_Fly_Wheel_Leg_SYS_Params, PAS_LEN_L, 90.0f),
+    AP_GROUPINFO("PAS_L", 13, AP_Fly_Wheel_Leg_SYS_Params, PAS_LEN_L, 180.0f),
     // @Description: 右侧从动连杆长度 (mm)
     // @Range: 1 300
     // @Units: mm
-    AP_GROUPINFO("PAS_R", 14, AP_Fly_Wheel_Leg_SYS_Params, PAS_LEN_R, 90.0f),
-    // @Description: 足端X方向偏移 (mm)，正值向右
+    AP_GROUPINFO("PAS_R", 14, AP_Fly_Wheel_Leg_SYS_Params, PAS_LEN_R, 180.0f),
+    // @Description: 轮轴中心X方向偏移 (mm)，正值向前
     // @Range: -150 150
     // @Units: mm
     AP_GROUPINFO("FOOT_X", 15, AP_Fly_Wheel_Leg_SYS_Params, FOOT_X_OFS, 0.0f),
@@ -75,7 +75,11 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("THR", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_channel, -1),
-    AP_GROUPINFO("HGH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, body_height, 0.0f),  // 基准站立高度角(度)，正值→腿伸展→机体升高
+    // @Description: 基准腿长(mm)，对应机体到轮轴中心的距离
+    // @Units: mm
+    AP_GROUPINFO("HGH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, body_height, 97.8f),
+    // @Description: 静态横滚偏置(mm)，正值会让右腿更长、左腿更短
+    // @Units: mm
     AP_GROUPINFO("LIFT", 3, AP_Fly_Wheel_Leg_CHANNEL_Params, left_lift, 0.0f),
 
     AP_GROUPINFO("ROL", 4, AP_Fly_Wheel_Leg_CHANNEL_Params, roll_channel, -1),
@@ -90,8 +94,12 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("WAK", 13, AP_Fly_Wheel_Leg_CHANNEL_Params, walk_mode_channel, -1),
 
     AP_GROUPINFO("RLL_MX", 15, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_roll_max, 40),
-    AP_GROUPINFO("PIT_MX", 16, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_pitch_max, 40),
-    AP_GROUPINFO("YAW_MX", 17, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_yaw_max, 20),
+    // @Description: 油门通道对腿长的最大动态调节范围(mm)
+    // @Units: mm
+    AP_GROUPINFO("PIT_MX", 16, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_pitch_max, 25),
+    // @Description: 偏航通道对横滚偏置的最大动态调节范围(mm)
+    // @Units: mm
+    AP_GROUPINFO("YAW_MX", 17, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_yaw_max, 12),
 
     // @Description: 转向控制的比例增益
     // @Range: 0 100

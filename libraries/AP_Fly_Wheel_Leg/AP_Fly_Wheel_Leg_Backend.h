@@ -114,7 +114,7 @@ private:
     Vector3f _tire_joint_rot[FWL_TIRE_JOINT_COUNT];
 
     // ====== 内部函数 ======
-    float clip(float v, float lo, float hi);
+    float clip(float v, float lo, float hi) const;
 
     float turnPID(float yaw_rate_rad_s);
 
@@ -124,8 +124,16 @@ private:
                     float& T_left, float& T_right);
 
     uint16_t torque_to_pwm(float torque);
+    uint16_t leg_angle_to_pwm(float angle_rad, int8_t dir, int16_t offset_us) const;
     float    get_wheel_velocity(uint8_t encoder_index);
     float    get_wheel_position(uint8_t encoder_index);
+
+    bool     solve_leg_angle_from_length(float target_length_m, float foot_x_target_m,
+                                         float active_len_m, float passive_len_m,
+                                         float& angle_rad) const;
+    bool     leg_endpoint_from_angle(float angle_rad, float active_len_m, float passive_len_m,
+                                     float& foot_x_m, float& foot_z_m,
+                                     float& leg_length_m) const;
 
     bool     encoder_enabled() const;
     float    get_torque_max() const;

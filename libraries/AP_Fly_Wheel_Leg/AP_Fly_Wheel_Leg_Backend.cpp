@@ -3,6 +3,16 @@
 
 extern const AP_HAL::HAL& hal;
 
+namespace {
+
+// 与 Gazebo fly_wheel_leg/model.rsdf 保持一致的机构安装参数。
+constexpr float FWL_MODEL_ACTIVE_MOUNT_DEG = 10.52f;
+constexpr float FWL_MODEL_SERVO_SPAN_RAD   = 120.0f / 57.3f; // ArduRotorFlyWheelLeg.cc
+constexpr float FWL_MODEL_ACTIVE_Q_MIN_RAD = -M_PI_2;
+constexpr float FWL_MODEL_ACTIVE_Q_MAX_RAD =  50.0f * M_PI / 180.0f;
+
+} // namespace
+
 
 // ================= 构造函数 =================
 // 仿照 AP_QuadRuped_Backend 的构造签名：frontend / state / ahrs / motors
@@ -48,7 +58,7 @@ bool AP_Fly_Wheel_Leg_Backend::init()
 }
 
 // ================== 限幅函数 ==================
-float AP_Fly_Wheel_Leg_Backend::clip(float v, float lo, float hi)
+float AP_Fly_Wheel_Leg_Backend::clip(float v, float lo, float hi) const
 {
     if (v < lo) {
         return lo;
@@ -153,11 +163,145 @@ uint16_t AP_Fly_Wheel_Leg_Backend::torque_to_pwm(float torque)
     return (uint16_t)clip(pwm, pwm_min, pwm_max);
 }
 
+// ================== 腿关节角转PWM ==================
+uint16_t AP_Fly_Wheel_Leg_Backend::leg_angle_to_pwm(float angle_rad, int8_t dir, int16_t offset_us) const
+{
+    const uint16_t pwm_min = get_pwm_min();
+    const uint16_t pwm_max = get_pwm_max();
+    const float pwm_mid = 0.5f * (float)(pwm_min + pwm_max);
+    const float pwm_half = 0.5f * (float)(pwm_max - pwm_min);
+    const float safe_span = (FWL_MODEL_SERVO_SPAN_RAD > 0.0f) ? FWL_MODEL_SERVO_SPAN_RAD : 1.0f;
+
+    float pwm = pwm_mid + (float)dir * angle_rad / safe_span * pwm_half + (float)offset_us;
+    return (uint16_t)clip(pwm, pwm_min, pwm_max);
+}
+
+// ================== 五连杆前向几何 ==================
+bool AP_Fly_Wheel_Leg_Backend::leg_endpoint_from_angle(float angle_rad,
+                                                       float active_len, float passive_len,
+                                                       float& foot_x_m, float& foot_z_m,
+                                                       float& leg_length_m) const
+{
+    const float centre_offset = MAX(_frontend._sys_params.BASE_DIST.get() * 0.0005f, 0.0f);
+    const float mount_angle = radians(FWL_MODEL_ACTIVE_MOUNT_DEG);
+
+    if (centre_offset <= 0.0f || active_len <= 0.0f || passive_len <= 0.0f) {
+        return false;
+    }
+
+    // 参照参考实现的五连杆定义：两根主动杆绕机体两侧对称安装，
+    // 同一侧前后两关节使用同一命令，但安装方向相反，因此后关节角取反号。
+    const float alpha_front = mount_angle + angle_rad;
+    const float alpha_rear  = (float)M_PI - mount_angle - angle_rad;
+
+    const float rear_x  = -centre_offset + active_len * cosf(alpha_rear);
+    const float rear_z  = active_len * sinf(alpha_rear);
+    const float front_x =  centre_offset + active_len * cosf(alpha_front);
+    const float front_z =  active_len * sinf(alpha_front);
+
+    const float dx = front_x - rear_x;
+    const float dz = front_z - rear_z;
+    const float dist = sqrtf(dx * dx + dz * dz);
+    if (dist < 1.0e-6f || dist > 2.0f * passive_len) {
+        return false;
+    }
+
+    const float mx = 0.5f * (rear_x + front_x);
+    const float mz = 0.5f * (rear_z + front_z);
+    const float half_dist = 0.5f * dist;
+    const float h_sq = passive_len * passive_len - half_dist * half_dist;
+    if (h_sq < 0.0f) {
+        return false;
+    }
+    const float h = sqrtf(MAX(h_sq, 0.0f));
+    const float ux = dx / dist;
+    const float uz = dz / dist;
+
+    const float cand1_x = mx + uz * h;
+    const float cand1_z = mz - ux * h;
+    const float cand2_x = mx - uz * h;
+    const float cand2_z = mz + ux * h;
+
+    // 选择机体下方的交点，对应轮轴中心。
+    if (cand1_z <= cand2_z) {
+        foot_x_m = cand1_x;
+        foot_z_m = cand1_z;
+    } else {
+        foot_x_m = cand2_x;
+        foot_z_m = cand2_z;
+    }
+
+    leg_length_m = sqrtf(foot_x_m * foot_x_m + foot_z_m * foot_z_m);
+    return true;
+}
+
+// ================== 五连杆逆解 ==================
+bool AP_Fly_Wheel_Leg_Backend::solve_leg_angle_from_length(float target_length_m,
+                                                           float foot_x_target_m,
+                                                           float active_len_m,
+                                                           float passive_len_m,
+                                                           float& angle_rad) const
+{
+    float q_lo = FWL_MODEL_ACTIVE_Q_MIN_RAD;
+    float q_hi = FWL_MODEL_ACTIVE_Q_MAX_RAD;
+
+    float x_lo = 0.0f, z_lo = 0.0f, len_lo = 0.0f;
+    float x_hi = 0.0f, z_hi = 0.0f, len_hi = 0.0f;
+    if (!leg_endpoint_from_angle(q_lo, active_len_m, passive_len_m, x_lo, z_lo, len_lo) ||
+        !leg_endpoint_from_angle(q_hi, active_len_m, passive_len_m, x_hi, z_hi, len_hi)) {
+        return false;
+    }
+
+    const float len_min = MIN(len_lo, len_hi);
+    const float len_max = MAX(len_lo, len_hi);
+    const float clamped_length = constrain_float(target_length_m, len_min, len_max);
+
+    for (uint8_t i = 0; i < 32; i++) {
+        const float q_mid = 0.5f * (q_lo + q_hi);
+        float x_mid = 0.0f, z_mid = 0.0f, len_mid = 0.0f;
+        if (!leg_endpoint_from_angle(q_mid, active_len_m, passive_len_m, x_mid, z_mid, len_mid)) {
+            return false;
+        }
+
+        if (len_mid > clamped_length) {
+            q_lo = q_mid;
+        } else {
+            q_hi = q_mid;
+        }
+    }
+
+    // 同一腿长存在前/后两个分支，用 foot_x_target_m 选择更接近的分支。
+    const float q_mag = fabsf(0.5f * (q_lo + q_hi));
+    const float q_candidates[2] = {-q_mag, q_mag};
+
+    float best_q = q_candidates[0];
+    float best_err = 1.0e9f;
+    for (float q_candidate : q_candidates) {
+        float foot_x = 0.0f, foot_z = 0.0f, leg_length = 0.0f;
+        if (!leg_endpoint_from_angle(q_candidate, active_len_m, passive_len_m,
+                                     foot_x, foot_z, leg_length)) {
+            continue;
+        }
+        const float err = fabsf(foot_x - foot_x_target_m);
+        if (err < best_err) {
+            best_err = err;
+            best_q = q_candidate;
+        }
+    }
+
+    angle_rad = best_q;
+    return true;
+}
+
 // ================== 主控制函数 ==================
 //
 // 通道路由（与 model.sdf 中 ArduRotorFlyWheelLeg 插件配置对应）：
 //   motor_start=0   → SERVO1-4  → 螺旋桨电机（由飞控姿态控制器自动输出）
-//   short_leg1_start=4 → SERVO5-6 → 腿关节位置 (k_flywheel_leg_rb / k_flywheel_leg_lb)
+//   short_leg1_start=4 → SERVO5-8 → 腿关节位置
+//                       joint0 -> k_flywheel_leg_rb
+//                       joint1 -> k_flywheel_leg_lb
+//                       joint2 -> k_flywheel_leg_lf
+//                       joint3 -> k_flywheel_leg_rf
 //   tire_start=8    → SERVO9-10 → 驱动轮扭矩 (k_flywheel_leg_tire_l / k_flywheel_leg_tire_r)
 //
 // 允许 LQR 控制轮子的最大 |pitch| 阈值（超过此值认为机器人已倒下）
@@ -171,28 +315,63 @@ void AP_Fly_Wheel_Leg_Backend::update()
         return;
     }
 
-    // ====== 腿部关节控制（五连杆 2-DOF）======
-    //
-    // 插件映射（ArduRotorFlyWheelLeg.cc）：
-    //   joint_angle(rad) = (pwm - 1500) / 500 * 2.094   (± 120°)
-    // 反算：
-    //   pwm = 1500 + angle_rad * 500 / 2.094 ≈ 1500 + rad * 238.8
-    //
-    // 高度角(height)：油门通道(CH8) → 双腿差动(一伸一缩) → 改变机体高度
-    // 侧倾角(roll)：  偏航通道(CH7) → 双腿同向(同伸同缩) → 改变机体滚转
+    // ====== 腿部关节控制（目标腿长 + 横滚偏置）======
+    const float right_active_len_m = MAX(_frontend._sys_params.ACT_LEN_R.get() * 0.001f, 0.0f);
+    const float left_active_len_m  = MAX(_frontend._sys_params.ACT_LEN_L.get() * 0.001f, 0.0f);
+    const float right_passive_len_m = MAX(_frontend._sys_params.PAS_LEN_R.get() * 0.001f, 0.0f);
+    const float left_passive_len_m  = MAX(_frontend._sys_params.PAS_LEN_L.get() * 0.001f, 0.0f);
+    const float foot_x_target_m = _frontend._sys_params.FOOT_X_OFS.get() * 0.001f;
 
-    const float height_angle = _frontend._leg_height_angle;   // 高度角(rad)
-    const float roll_angle   = _frontend._leg_roll_angle;     // 侧倾角(rad)
+    float neutral_foot_x = 0.0f, neutral_foot_z = 0.0f, neutral_len_m = 0.0978115f;
+    const float avg_active_len_m = 0.5f * (right_active_len_m + left_active_len_m);
+    const float avg_passive_len_m = 0.5f * (right_passive_len_m + left_passive_len_m);
+    if (leg_endpoint_from_angle(0.0f, avg_active_len_m, avg_passive_len_m,
+                                neutral_foot_x, neutral_foot_z, neutral_len_m)) {
+        // neutral_len_m 已由模型参数更新
+    }
 
-    const float SCALE_RAD_TO_PWM = 500.0f / 2.094f;   // ≈ 238.8 PWM/rad
-    const float rb_pwm_f = FWL_PWM_MIDDLE + ( height_angle + roll_angle) * SCALE_RAD_TO_PWM;
-    const float lb_pwm_f = FWL_PWM_MIDDLE + (-height_angle + roll_angle) * SCALE_RAD_TO_PWM;
+    const float base_leg_length_m = ((_frontend._body_height_cmd_mm > 1.0f)
+                                     ? (_frontend._body_height_cmd_mm * 0.001f)
+                                     : neutral_len_m);
+    const float roll_bias_m = _frontend._lift_cmd_mm * 0.001f;
 
-    const uint16_t rb_pwm = (uint16_t)clip(rb_pwm_f, FWL_PWM_MIN, FWL_PWM_MAX);
-    const uint16_t lb_pwm = (uint16_t)clip(lb_pwm_f, FWL_PWM_MIN, FWL_PWM_MAX);
+    const float target_right_leg_m = base_leg_length_m + roll_bias_m;
+    const float target_left_leg_m  = base_leg_length_m - roll_bias_m;
+
+    float right_leg_angle_rad = 0.0f;
+    float left_leg_angle_rad  = 0.0f;
+    const bool right_ok = solve_leg_angle_from_length(target_right_leg_m, foot_x_target_m,
+                                                      right_active_len_m, right_passive_len_m,
+                                                      right_leg_angle_rad);
+    const bool left_ok  = solve_leg_angle_from_length(target_left_leg_m, foot_x_target_m,
+                                                      left_active_len_m, left_passive_len_m,
+                                                      left_leg_angle_rad);
+
+    const uint16_t rb_pwm = right_ok
+        ? leg_angle_to_pwm(right_leg_angle_rad,
+                           _frontend._sys_params.SERVO_R_DIR.get(),
+                           _frontend._sys_params.SERVO_R_OFS.get())
+        : FWL_PWM_MIDDLE;
+    const uint16_t rf_pwm = right_ok
+        ? leg_angle_to_pwm(-right_leg_angle_rad,
+                           _frontend._sys_params.SERVO_R_DIR.get(),
+                           _frontend._sys_params.SERVO_R_OFS.get())
+        : FWL_PWM_MIDDLE;
+    const uint16_t lb_pwm = left_ok
+        ? leg_angle_to_pwm(left_leg_angle_rad,
+                           _frontend._sys_params.SERVO_L_DIR.get(),
+                           _frontend._sys_params.SERVO_L_OFS.get())
+        : FWL_PWM_MIDDLE;
+    const uint16_t lf_pwm = left_ok
+        ? leg_angle_to_pwm(-left_leg_angle_rad,
+                           _frontend._sys_params.SERVO_L_DIR.get(),
+                           _frontend._sys_params.SERVO_L_OFS.get())
+        : FWL_PWM_MIDDLE;
 
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, rb_pwm);
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, lb_pwm);
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, lf_pwm);
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, rf_pwm);
 
     // ====== 驱动轮：RC 手动控制（FWL_CH_THR 通道）======
     //
@@ -226,9 +405,12 @@ void AP_Fly_Wheel_Leg_Backend::update()
     const uint32_t now_ms = AP_HAL::millis();
     if (now_ms - _last_log_ms >= 1000U) {
         _last_log_ms = now_ms;
-        hal.console->printf("[FWL] h=%.1fdeg r=%.1fdeg rb=%u lb=%u wh=%.2f tl=%u tr=%u\n",
-                            degrees(height_angle), degrees(roll_angle),
-                            rb_pwm, lb_pwm,
+        hal.console->printf("[FWL] len=%.1fmm roll=%.1fmm qr=%.2f ql=%.2f rb=%u rf=%u lb=%u lf=%u wh=%.2f tl=%u tr=%u\n",
+                            base_leg_length_m * 1000.0f,
+                            roll_bias_m * 1000.0f,
+                            degrees(right_leg_angle_rad),
+                            degrees(left_leg_angle_rad),
+                            rb_pwm, rf_pwm, lb_pwm, lf_pwm,
                             wheel_norm,
                             torque_to_pwm(torque_left), torque_to_pwm(torque_right));
     }

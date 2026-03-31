@@ -3,7 +3,7 @@
 #
 # Gazebo 插件通道映射 (ArduRotorFlyWheelLeg.cc)：
 #   channel 0-3  (SERVO1-4)  : motor_start=0,  motor_num=4      → 四旋翼螺旋桨
-#   channel 4-5  (SERVO5-6)  : short_leg1_start=4, cmd_num=2    → 腿关节位置（右/左）
+#   channel 4-7  (SERVO5-8)  : short_leg1_start=4, cmd_num=4    → 四个主动关节位置
 #   channel 8-9  (SERVO9-10) : tire_start=8,   tire_num=2       → 驱动轮扭矩（左/右）
 
 # ============================================================
@@ -30,8 +30,10 @@ FLTMODE2,0
 # ============================================================
 # Servo 功能分配
 # SERVO1-4  → 电机（由 ArduCopter 姿态控制器自动管理）
-# SERVO5    → k_flywheel_leg_rb (170)：右腿关节位置，对应 short_leg1_joint_0
-# SERVO6    → k_flywheel_leg_lb (172)：左腿关节位置，对应 short_leg1_joint_1
+# SERVO5    → k_flywheel_leg_rb (170)：右后腿主动关节，对应 short_leg1_joint_0
+# SERVO6    → k_flywheel_leg_lb (172)：左后腿主动关节，对应 short_leg1_joint_1
+# SERVO7    → k_flywheel_leg_lf (171)：左前腿主动关节，对应 short_leg1_joint_2
+# SERVO8    → k_flywheel_leg_rf (169)：右前腿主动关节，对应 short_leg1_joint_3
 # SERVO9    → k_flywheel_leg_tire_l (173)：左驱动轮扭矩，对应 tire channel 8
 # SERVO10   → k_flywheel_leg_tire_r (174)：右驱动轮扭矩，对应 tire channel 9
 # ============================================================
@@ -41,6 +43,8 @@ SERVO3_FUNCTION,35
 SERVO4_FUNCTION,36
 SERVO5_FUNCTION,170
 SERVO6_FUNCTION,172
+SERVO7_FUNCTION,171
+SERVO8_FUNCTION,169
 SERVO9_FUNCTION,173
 SERVO10_FUNCTION,174
 
@@ -51,6 +55,12 @@ SERVO5_TRIM,1500
 SERVO6_MIN,1000
 SERVO6_MAX,2000
 SERVO6_TRIM,1500
+SERVO7_MIN,1000
+SERVO7_MAX,2000
+SERVO7_TRIM,1500
+SERVO8_MIN,1000
+SERVO8_MAX,2000
+SERVO8_TRIM,1500
 
 # 驱动轮扭矩 PWM 范围（对应 ±tire_force_max=10 Nm）
 SERVO9_MIN,1000
@@ -77,11 +87,11 @@ FWL_CTL_LQR_K2,0.0
 FWL_CTL_LQR_K3,0.0
 
 # 通道配置
-# CH8(THR) → 腿部高度：双腿差动(一伸一缩) → 改变机体高度；同时也控制轮子前进/后退
-# CH7(YAW) → 腿部滚转：双腿同向(同伸同缩) → 改变机体侧倾
+# CH8(THR) → 基准腿长基础上做动态调节(mm)；同时也控制轮子前进/后退
+# CH7(YAW) → 横滚偏置(mm)，让左右腿产生长度差
 # CH6(PIT) → LQR俯仰目标（未来平衡控制用，当前不驱动腿部）
 FWL_CH_THR,8
-FWL_CH_HGH,0.0
+FWL_CH_HGH,97.8
 FWL_CH_LIFT,0.0
 FWL_CH_ROL,-1
 FWL_CH_PIT,6
@@ -89,8 +99,8 @@ FWL_CH_YAW,7
 FWL_CH_THR_XMX,100.0
 FWL_CH_THR_YMX,100.0
 FWL_CH_RLL_MX,40.0
-FWL_CH_PIT_MX,60.0
-FWL_CH_YAW_MX,30.0
+FWL_CH_PIT_MX,25.0
+FWL_CH_YAW_MX,12.0
 FWL_CH_TURN_K,50.0
 FWL_CH_T_MAX,10.0
 FWL_CH_W_RAD,0.0625
@@ -100,11 +110,11 @@ FWL_CH_ENC_EN,0
 FWL_CH_ENC_PPR,56
 
 # 机构参数（五连杆）
-FWL_SYS_BASE_D,80.0
-FWL_SYS_ACT_L,55.0
-FWL_SYS_ACT_R,55.0
-FWL_SYS_PAS_L,90.0
-FWL_SYS_PAS_R,90.0
+FWL_SYS_BASE_D,60.8
+FWL_SYS_ACT_L,120.0
+FWL_SYS_ACT_R,120.0
+FWL_SYS_PAS_L,180.0
+FWL_SYS_PAS_R,180.0
 FWL_SYS_FOOT_X,0.0
 FWL_SYS_S_L_DIR,1
 FWL_SYS_S_R_DIR,1
