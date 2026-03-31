@@ -95,6 +95,12 @@ public:
     /* 足端X方向偏移 (mm) */
     AP_Float FOOT_X_OFS;
 
+    /* 左轮扭矩方向 (1 或 -1) */
+    AP_Int8 TIRE_L_DIR;
+
+    /* 右轮扭矩方向 (1 或 -1) */
+    AP_Int8 TIRE_R_DIR;
+
 };
 
 class AP_Fly_Wheel_Leg_CTRL_Params {

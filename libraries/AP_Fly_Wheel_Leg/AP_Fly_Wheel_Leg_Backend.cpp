@@ -214,8 +214,10 @@ void AP_Fly_Wheel_Leg_Backend::update()
         }
     }
 
-    torque_left  =  wheel_norm * get_torque_max();
-    torque_right = -wheel_norm * get_torque_max();
+    const int8_t tire_l_dir = _frontend._sys_params.TIRE_L_DIR.get();
+    const int8_t tire_r_dir = _frontend._sys_params.TIRE_R_DIR.get();
+    torque_left  = (float)tire_l_dir * wheel_norm * get_torque_max();
+    torque_right = (float)tire_r_dir * wheel_norm * get_torque_max();
 
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l, torque_to_pwm(torque_left));
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, torque_to_pwm(torque_right));

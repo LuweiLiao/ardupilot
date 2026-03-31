@@ -46,6 +46,12 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Range: -150 150
     // @Units: mm
     AP_GROUPINFO("FOOT_X", 15, AP_Fly_Wheel_Leg_SYS_Params, FOOT_X_OFS, 0.0f),
+    // @Description: 左轮扭矩方向 (1=正常, -1=反向)
+    // @Values: -1:Reverse, 1:Normal
+    AP_GROUPINFO("T_L_DIR", 16, AP_Fly_Wheel_Leg_SYS_Params, TIRE_L_DIR, 1),
+    // @Description: 右轮扭矩方向 (1=正常, -1=反向)
+    // @Values: -1:Reverse, 1:Normal
+    AP_GROUPINFO("T_R_DIR", 17, AP_Fly_Wheel_Leg_SYS_Params, TIRE_R_DIR, -1),
     AP_GROUPEND
 
 };

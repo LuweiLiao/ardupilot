@@ -110,6 +110,9 @@ FWL_SYS_S_L_DIR,1
 FWL_SYS_S_R_DIR,1
 FWL_SYS_S_L_OFS,0
 FWL_SYS_S_R_OFS,0
+# 轮子扭矩方向（左=1正常, 右=-1镜像，使两轮同向前进）
+FWL_SYS_T_L_DIR,1
+FWL_SYS_T_R_DIR,-1
 
 # ============================================================
 # EKF3（使用GPS，适合无重力/零漂移仿真环境）
