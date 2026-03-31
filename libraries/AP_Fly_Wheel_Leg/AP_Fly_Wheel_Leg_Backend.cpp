@@ -10,6 +10,7 @@ constexpr float FWL_MODEL_ACTIVE_MOUNT_DEG = 10.52f;
 constexpr float FWL_MODEL_SERVO_SPAN_RAD   = 120.0f / 57.3f; // ArduRotorFlyWheelLeg.cc
 constexpr float FWL_MODEL_ACTIVE_Q_MIN_RAD = -M_PI_2;
 constexpr float FWL_MODEL_ACTIVE_Q_MAX_RAD =  50.0f * M_PI / 180.0f;
+constexpr float FWL_MODEL_TIRE_FORCE_MAX_NM = 12.5f;         // 峰值扭矩，对齐 model.sdf tire_force_max
 
 } // namespace
 
@@ -76,81 +77,25 @@ float AP_Fly_Wheel_Leg_Backend::turnPID(float yaw_rate_rad_s)
     return k_turn * (yaw_target - yaw_rate_rad_s);
 }
 
-// ================== 轮子速度获取 ==================
-float AP_Fly_Wheel_Leg_Backend::get_wheel_velocity(uint8_t encoder_index)
+// ================== PD 平衡控制 ==================
+void AP_Fly_Wheel_Leg_Backend::pdBalance(float pitch_rad, float pitch_rate_rad_s,
+                                         float& T_left, float& T_right)
 {
-    if (!encoder_enabled()) {
-        return 0.0f;
-    }
-
-    AP_WheelEncoder* wheel_encoder = AP::wheelencoder();
-    if (wheel_encoder == nullptr || !wheel_encoder->healthy(encoder_index)) {
-        return 0.0f;
-    }
-
-    float wheel_radius_m = wheel_encoder->get_wheel_radius(encoder_index);
-    if (wheel_radius_m <= 0.0f) {
-        wheel_radius_m = get_wheel_radius();
-    }
-
-    float linear_vel = wheel_encoder->get_rate(encoder_index);
-    return linear_vel / wheel_radius_m; // 返回角速度 (rad/s)
-}
-
-// ================== 轮子位置获取 ==================
-float AP_Fly_Wheel_Leg_Backend::get_wheel_position(uint8_t encoder_index)
-{
-    if (!encoder_enabled()) {
-        return 0.0f;
-    }
-
-    AP_WheelEncoder* wheel_encoder = AP::wheelencoder();
-    if (wheel_encoder == nullptr || !wheel_encoder->healthy(encoder_index)) {
-        return 0.0f;
-    }
-
-    float wheel_radius_m = wheel_encoder->get_wheel_radius(encoder_index);
-    if (wheel_radius_m <= 0.0f) {
-        wheel_radius_m = get_wheel_radius();
-    }
-
-    float linear_pos = wheel_encoder->get_distance(encoder_index);
-    return linear_pos / wheel_radius_m; // 返回角位置 (rad)
-}
-
-// ================== LQR 平衡控制 ==================
-void AP_Fly_Wheel_Leg_Backend::lqrBalance(float pitch_rad, float pitch_rate_rad_s,
-                                          float left_vel_rad_s, float right_vel_rad_s,
-                                          float left_pos_rad, float right_pos_rad,
-                                          float& T_left, float& T_right)
-{
-    const float K_lqr_0 = (_ctrl_params != nullptr) ? _ctrl_params->K_lqr_0.get() : 0.0f;
-    const float K_lqr_1 = (_ctrl_params != nullptr) ? _ctrl_params->K_lqr_1.get() : 0.0f;
-    const float K_lqr_2 = (_ctrl_params != nullptr) ? _ctrl_params->K_lqr_2.get() : 0.0f;
-    const float K_lqr_3 = (_ctrl_params != nullptr) ? _ctrl_params->K_lqr_3.get() : 0.0f;
+    const float pitch_kp = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->pitch_kp.get()) : 0.0f;
+    const float pitch_kd = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->pitch_kd.get()) : 0.0f;
     const float torque_max = get_torque_max();
+    const float pitch_err = pitch_target - pitch_rad;
+    const float pitch_rate_err = -pitch_rate_rad_s;
+    const float balance_torque = pitch_kp * pitch_err + pitch_kd * pitch_rate_err;
 
-    // 左轮扭矩 (LQR 状态反馈)
-    T_left = -(K_lqr_0 * (pitch_rad - pitch_target)
-               + K_lqr_1 * pitch_rate_rad_s
-               + K_lqr_2 * left_pos_rad
-               + K_lqr_3 * left_vel_rad_s);
-
-    // 右轮扭矩 (LQR 状态反馈)
-    T_right = -(K_lqr_0 * (pitch_rad - pitch_target)
-                + K_lqr_1 * pitch_rate_rad_s
-                + K_lqr_2 * right_pos_rad
-                + K_lqr_3 * right_vel_rad_s);
-
-    // 扭矩限幅
-    T_left  = clip(T_left,  -torque_max, torque_max);
-    T_right = clip(T_right, -torque_max, torque_max);
+    T_left = clip(balance_torque, -torque_max, torque_max);
+    T_right = T_left;
 }
 
 // ================== 扭矩转PWM ==================
 uint16_t AP_Fly_Wheel_Leg_Backend::torque_to_pwm(float torque)
 {
-    const float    torque_max = get_torque_max();
+    const float    torque_max = FWL_MODEL_TIRE_FORCE_MAX_NM;
     const uint16_t pwm_min   = get_pwm_min();
     const uint16_t pwm_max   = get_pwm_max();
 
@@ -158,7 +103,7 @@ uint16_t AP_Fly_Wheel_Leg_Backend::torque_to_pwm(float torque)
         return FWL_PWM_MIDDLE;
     }
 
-    float normalized = torque / torque_max;                            // 归一化到 [-1, +1]
+    float normalized = clip(torque / torque_max, -1.0f, 1.0f);         // 归一化到 [-1, +1]
     float pwm        = pwm_min + (normalized + 1.0f) * 0.5f * (pwm_max - pwm_min);
     return (uint16_t)clip(pwm, pwm_min, pwm_max);
 }
@@ -304,11 +249,6 @@ bool AP_Fly_Wheel_Leg_Backend::solve_leg_angle_from_length(float target_length_m
 //                       joint3 -> k_flywheel_leg_rf
 //   tire_start=8    → SERVO9-10 → 驱动轮扭矩 (k_flywheel_leg_tire_l / k_flywheel_leg_tire_r)
 //
-// 允许 LQR 控制轮子的最大 |pitch| 阈值（超过此值认为机器人已倒下）
-#define FWL_PITCH_LIMIT_RAD  (0.8727f)   // 50°
-// 解锁后等待模型稳定的时间（ms）
-#define FWL_STARTUP_SETTLE_MS (3000U)
-
 void AP_Fly_Wheel_Leg_Backend::update()
 {
     if (!initialised) {
@@ -373,90 +313,43 @@ void AP_Fly_Wheel_Leg_Backend::update()
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, lf_pwm);
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, rf_pwm);
 
-    // ====== 驱动轮：RC 手动控制（FWL_CH_THR 通道）======
-    //
-    // 通道中立（1500）→ 零扭矩，轮子静止
-    // 通道推前（>1500）→ 正向扭矩，轮子向前
-    // 通道拉后（<1500）→ 负向扭矩，轮子向后
-    // 死区：±50 us（1450~1550 强制归零）
-    float wheel_norm = 0.0f;
-    {
-        const int8_t wheel_ch = (_channel_params != nullptr)
-                                ? (int8_t)_channel_params->throttle_channel.get()
-                                : -1;
-        if (wheel_ch > 0) {
-            int16_t pwm = (int16_t)hal.rcin->read(wheel_ch - 1);
-            if (pwm > 1450 && pwm < 1550) {
-                pwm = 1500;   // 死区归零
-            }
-            wheel_norm = constrain_float((pwm - 1500.0f) / 500.0f, -1.0f, 1.0f);
-        }
-    }
-
-    const int8_t tire_l_dir = _frontend._sys_params.TIRE_L_DIR.get();
-    const int8_t tire_r_dir = _frontend._sys_params.TIRE_R_DIR.get();
-    torque_left  = (float)tire_l_dir * wheel_norm * get_torque_max();
-    torque_right = (float)tire_r_dir * wheel_norm * get_torque_max();
-
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l, torque_to_pwm(torque_left));
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, torque_to_pwm(torque_right));
-
-    // 每秒打印一次调试信息
     const uint32_t now_ms = AP_HAL::millis();
-    if (now_ms - _last_log_ms >= 1000U) {
-        _last_log_ms = now_ms;
-        hal.console->printf("[FWL] len=%.1fmm roll=%.1fmm qr=%.2f ql=%.2f rb=%u rf=%u lb=%u lf=%u wh=%.2f tl=%u tr=%u\n",
-                            base_leg_length_m * 1000.0f,
-                            roll_bias_m * 1000.0f,
-                            degrees(right_leg_angle_rad),
-                            degrees(left_leg_angle_rad),
-                            rb_pwm, rf_pwm, lb_pwm, lf_pwm,
-                            wheel_norm,
-                            torque_to_pwm(torque_left), torque_to_pwm(torque_right));
-    }
 
-    // ====== 以下为预留 LQR 控制块（已注释，关节测试通过后恢复）======
-    /*
+    // ====== 驱动轮：最小倒立摆平衡控制 ======
+    // 当前最小实现固定腿长，只使用俯仰角/俯仰角速度做 PD 平衡。
     const Vector3f& gyro_rad = _ahrs.get_gyro();
     pitch      = _ahrs.pitch;
     pitch_rate = gyro_rad.y;
     yaw_rate   = gyro_rad.z;
 
-    if (fabsf(pitch) > FWL_PITCH_LIMIT_RAD) {
-        output_neutral();
-        return;
-    }
+    float T_left_balance = 0.0f;
+    float T_right_balance = 0.0f;
+    pdBalance(pitch, pitch_rate, T_left_balance, T_right_balance);
 
-    left_wheel_vel  = get_wheel_velocity(0);
-    right_wheel_vel = get_wheel_velocity(1);
-    left_wheel_pos  = get_wheel_position(0);
-    right_wheel_pos = get_wheel_position(1);
-
-    float T_left_balance, T_right_balance;
-    lqrBalance(pitch, pitch_rate,
-               left_wheel_vel, right_wheel_vel,
-               left_wheel_pos, right_wheel_pos,
-               T_left_balance, T_right_balance);
-
-    const float T_lqr  = 0.5f * (T_left_balance + T_right_balance);
-    const float T_turn = turnPID(yaw_rate);
-    torque_left  = clip(T_lqr - T_turn, -get_torque_max(), get_torque_max());
-    torque_right = clip(T_lqr + T_turn, -get_torque_max(), get_torque_max());
+    const int8_t tire_l_dir = _frontend._sys_params.TIRE_L_DIR.get();
+    const int8_t tire_r_dir = _frontend._sys_params.TIRE_R_DIR.get();
+    torque_left  = (float)tire_l_dir * T_left_balance;
+    torque_right = (float)tire_r_dir * T_right_balance;
 
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l, torque_to_pwm(torque_left));
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, torque_to_pwm(torque_right));
-    */
+
+    // 每秒打印一次调试信息
+    if (now_ms - _last_log_ms >= 1000U) {
+        _last_log_ms = now_ms;
+        hal.console->printf("[FWL] len=%.1fmm roll=%.1fmm qr=%.2f ql=%.2f rb=%u rf=%u lb=%u lf=%u pitch=%.2f rate=%.2f tl=%u tr=%u\n",
+                            base_leg_length_m * 1000.0f,
+                            roll_bias_m * 1000.0f,
+                            degrees(right_leg_angle_rad),
+                            degrees(left_leg_angle_rad),
+                            rb_pwm, rf_pwm, lb_pwm, lf_pwm,
+                            degrees(pitch),
+                            degrees(pitch_rate),
+                            torque_to_pwm(torque_left), torque_to_pwm(torque_right));
+    }
 }
 
 // ================== 辅助函数 ==================
-bool AP_Fly_Wheel_Leg_Backend::encoder_enabled() const
-{
-    if (_channel_params == nullptr) {
-        return false;
-    }
-    return _channel_params->use_encoder.get() > 0.5f;
-}
-
 float AP_Fly_Wheel_Leg_Backend::get_torque_max() const
 {
     if (_channel_params == nullptr) {
@@ -464,15 +357,6 @@ float AP_Fly_Wheel_Leg_Backend::get_torque_max() const
     }
     const float torque_max = _channel_params->torque_max.get();
     return (torque_max > 0.0f) ? torque_max : FWL_MAX_TORQUE_Nm;
-}
-
-float AP_Fly_Wheel_Leg_Backend::get_wheel_radius() const
-{
-    if (_channel_params == nullptr) {
-        return FWL_WHEEL_RADIUS_M;
-    }
-    const float radius = _channel_params->wheel_radius.get();
-    return (radius > 0.0f) ? radius : FWL_WHEEL_RADIUS_M;
 }
 
 uint16_t AP_Fly_Wheel_Leg_Backend::get_pwm_min() const

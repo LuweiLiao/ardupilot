@@ -1,5 +1,5 @@
 // 飞轮腿平衡机器人主控制器实现文件
-// 负责管理飞轮腿平衡机器人的整体控制逻辑，包括LQR平衡控制、遥控器输入处理等
+// 负责管理飞轮腿平衡机器人的整体控制逻辑，包括 PD 平衡控制、遥控器输入处理等
 
 #include "AP_Fly_Wheel_Leg.h"
 // 在 .cpp 中 include Backend.h（.h 只做前向声明，避免循环依赖）
@@ -23,7 +23,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
 
     // 控制参数组 (10-20)
     // @Group: CTL_
-    // @Description: LQR平衡控制参数
+    // @Description: PD平衡控制参数
     AP_SUBGROUPINFO(_ctrl_params, "CTL_", 10, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_CTRL_Params),
 
     // 通道参数组 (20-30)
@@ -69,7 +69,7 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors)
     _ahrs   = &ahrs;
     _motors = &motors;
 
-    // 初始化 LQR 平衡控制器后端
+    // 初始化 PD 平衡控制器后端
     _balance_controller = new AP_Fly_Wheel_Leg_Backend(*this, _state, ahrs, motors);
     if (_balance_controller == nullptr) {
         hal.console->printf("[FlyWheelLeg] Failed to create balance controller\n");
@@ -87,7 +87,7 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors)
     _leg_controller.set_params(&_sys_params, &_channel_params);
     _leg_controller.set_servo_angle(0.0f);
 
-    hal.console->printf("[FlyWheelLeg] LQR Balance Controller - Init OK!\n");
+    hal.console->printf("[FlyWheelLeg] PD Balance Controller - Init OK!\n");
     return true;
 }
 
@@ -107,7 +107,7 @@ void AP_Fly_Wheel_Leg::update()
     // 读取遥控器输入，更新 _target_pitch / _target_yaw_rate
     read_radio_input();
 
-    // LQR 平衡控制 + 驱动轮 PWM 输出
+    // PD 平衡控制 + 驱动轮 PWM 输出
     _balance_controller->set_targets(_target_pitch, _target_yaw_rate);
     _balance_controller->update();
 
@@ -135,7 +135,7 @@ void AP_Fly_Wheel_Leg::read_radio_input()
 
     // 读取各通道（hal.rcin 直读，通道号无效时默认 1500）
     // [0]=油门  [1]=俯仰  [2]=偏航  [3]=横滚
-    // [0]=油门(CH8→高度+轮子)  [1]=俯仰(CH6→LQR目标)  [2]=偏航(CH7→滚转)
+    // [0]=油门(CH8→高度)  [1]=俯仰(CH6→PD目标)  [2]=偏航(CH7→滚转)
     uint16_t input_chan[3] = {
         (_channel_params.throttle_channel > 0) ? hal.rcin->read(_channel_params.throttle_channel - 1) : (uint16_t)1500,
         (_channel_params.pitch_channel    > 0) ? hal.rcin->read(_channel_params.pitch_channel    - 1) : (uint16_t)1500,
@@ -171,8 +171,8 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     _leg_height_angle = _body_height_cmd_mm;
     _leg_roll_angle   = _lift_cmd_mm;
 
-    // ====== LQR 平衡目标（轮子，未来使用）======
-    // 俯仰目标：俯仰通道(CH6) → LQR 参考角
+    // ====== PD 平衡目标（轮子）======
+    // 俯仰目标：俯仰通道(CH6) → PD 参考角
     const float pitch_max_deg = MAX(0.0f, _channel_params.throttle_pitch_max.get());
     _target_pitch    = radians(pitch_norm * pitch_max_deg);
     _target_yaw_rate = 0.0f;

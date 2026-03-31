@@ -23,7 +23,7 @@ class AP_Fly_Wheel_Leg_Backend;
  *
  * 负责管理飞轮腿平衡机器人的整体控制逻辑：
  * - 读取遥控器输入
- * - 调用平衡控制器（LQR）
+ * - 调用平衡控制器（PD）
  * - 输出PWM信号到电机
  * - 状态监控和调试
  */
@@ -93,7 +93,7 @@ private:
     float _leg_height_angle;   // 调试缓存：当前基准腿长命令(mm)
     float _leg_roll_angle;     // 调试缓存：当前横滚偏置命令(mm)
 
-    // LQR 平衡控制目标（轮子，未来使用）
+    // PD 平衡控制目标（轮子）
     float _target_pitch;       // 目标俯仰角 (弧度)，来自俯仰通道(CH6)
     float _target_yaw_rate;    // 目标偏航角速率 (弧度/秒)
 
@@ -101,7 +101,7 @@ private:
     float _lift_cmd_mm;        // 横滚偏置 (mm)，正值会让右腿更长
 
     // 参数组
-    AP_Fly_Wheel_Leg_CTRL_Params    _ctrl_params;    // LQR控制参数
+    AP_Fly_Wheel_Leg_CTRL_Params    _ctrl_params;    // PD控制参数
     AP_Fly_Wheel_Leg_CHANNEL_Params _channel_params; // 通道配置
     AP_Fly_Wheel_Leg_SYS_Params     _sys_params;     // 机构参数
 

@@ -62,7 +62,7 @@ SERVO8_MIN,1000
 SERVO8_MAX,2000
 SERVO8_TRIM,1500
 
-# 驱动轮扭矩 PWM 范围（对应 ±tire_force_max=10 Nm）
+# 驱动轮扭矩 PWM 范围（对应 ±tire_force_max=12.5 Nm）
 SERVO9_MIN,1000
 SERVO9_MAX,2000
 SERVO9_TRIM,1500
@@ -75,39 +75,27 @@ SERVO10_TRIM,1500
 # ============================================================
 FWL_ENABLE,1
 
-# LQR 增益（状态：pitch, pitch_rate, wheel_pos, wheel_vel）
-# 无编码器时 wheel_pos/vel=0，退化为 pitch PD 控制
-# 计算依据：tire_force_max=10 Nm；期望在 |pitch|=0.3 rad(~17°) 时输出 50% 最大力矩
-#   K0: 10*0.5/0.3 ≈ 17  → 取 -25（仿真摩擦较小，适当加大）
-#   K1: 阻尼项，约 0.3 rad/s 时提供 30% 力矩  → -10
-#   K2/K3: 编码器未接入时无效（设为 0 避免误差积累）
-FWL_CTL_LQR_K0,-25.0
-FWL_CTL_LQR_K1,-10.0
-FWL_CTL_LQR_K2,0.0
-FWL_CTL_LQR_K3,0.0
+# PD 增益（状态：pitch, pitch_rate）
+# 最小实现先用更保守的增益，优先抑制高频来回抽动。
+FWL_CTL_PD_P,4.0
+FWL_CTL_PD_D,0.8
 
 # 通道配置
-# CH8(THR) → 基准腿长基础上做动态调节(mm)；同时也控制轮子前进/后退
-# CH7(YAW) → 横滚偏置(mm)，让左右腿产生长度差
-# CH6(PIT) → LQR俯仰目标（未来平衡控制用，当前不驱动腿部）
+# 最小平衡实现先固定腿长和横滚偏置，只保留俯仰闭环。
 FWL_CH_THR,8
 FWL_CH_HGH,97.8
 FWL_CH_LIFT,0.0
-FWL_CH_ROL,-1
 FWL_CH_PIT,6
 FWL_CH_YAW,7
-FWL_CH_THR_XMX,100.0
-FWL_CH_THR_YMX,100.0
-FWL_CH_RLL_MX,40.0
-FWL_CH_PIT_MX,25.0
-FWL_CH_YAW_MX,12.0
+FWL_CH_MODE,-1
+FWL_CH_PIT_MX,0.0
+FWL_CH_YAW_MX,0.0
 FWL_CH_TURN_K,50.0
-FWL_CH_T_MAX,10.0
+FWL_CH_T_MAX,3.5
 FWL_CH_W_RAD,0.0625
 FWL_CH_PWM_MIN,1000.0
 FWL_CH_PWM_MAX,2000.0
 FWL_CH_ENC_EN,0
-FWL_CH_ENC_PPR,56
 
 # 机构参数（五连杆）
 FWL_SYS_BASE_D,60.8
@@ -120,9 +108,9 @@ FWL_SYS_S_L_DIR,1
 FWL_SYS_S_R_DIR,1
 FWL_SYS_S_L_OFS,0
 FWL_SYS_S_R_OFS,0
-# 轮子扭矩方向（左=1正常, 右=-1镜像，使两轮同向前进）
-FWL_SYS_T_L_DIR,1
-FWL_SYS_T_R_DIR,-1
+# 轮子扭矩方向（左=-1, 右=1）
+FWL_SYS_T_L_DIR,-1
+FWL_SYS_T_R_DIR,1
 
 # ============================================================
 # EKF3（使用GPS，适合无重力/零漂移仿真环境）

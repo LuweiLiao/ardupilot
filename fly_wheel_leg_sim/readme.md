@@ -54,7 +54,7 @@ cd ~/ardupilot/fly_wheel_leg_sim
 ../Tools/autotest/sim_vehicle.py -v ArduCopter -f gazebo-iris --console --add-param=fly_wheel_leg.param
 ```
 
-## 控制逻辑（当前：腿长 IK + 关节测试）
+## 控制逻辑（当前：腿长 IK + 轮子 PD 平衡）
 
 ```
 100Hz 主循环
@@ -69,26 +69,25 @@ cd ~/ardupilot/fly_wheel_leg_sim
                   ├─ SERVO6 (lb) → 左后腿关节角 → PWM
                   ├─ SERVO7 (lf) → 左前腿关节角 → PWM
                   ├─ SERVO8 (rf) → 右前腿关节角 → PWM
-                  ├─ SERVO9  → 1500（轮子锁定）
-                  └─ SERVO10 → 1500（轮子锁定）
+                  ├─ pitch / pitch_rate → PD 扭矩
+                  ├─ SERVO9  → 左轮扭矩 PWM
+                  └─ SERVO10 → 右轮扭矩 PWM
 ```
 
 ## 遥控通道映射（腿长控制）
 
 | RC通道 | ArduPilot参数 | 功能 | 幅值 |
 |--------|-------------|------|------|
-| CH8 (油门) | `FWL_CH_THR=8`, `FWL_CH_PIT_MX=25` | 在基准腿长上做 ±25 mm 调节 | ±25 mm |
-| CH7 (偏航) | `FWL_CH_YAW=7`, `FWL_CH_YAW_MX=12` | 左右腿长度差动 | ±12 mm |
-| CH6 (俯仰) | `FWL_CH_PIT=6` | LQR 俯仰目标 | 按 `FWL_CH_PIT_MX` |
+| CH8 (油门) | `FWL_CH_THR=8`, `FWL_CH_PIT_MX=0` | 当前最小实现固定腿长 | 0 mm |
+| CH7 (偏航) | `FWL_CH_YAW=7`, `FWL_CH_YAW_MX=0` | 当前最小实现固定左右腿长度差 | 0 mm |
+| CH6 (俯仰) | `FWL_CH_PIT=6` | PD 俯仰目标 | 按 `FWL_CH_PIT_MX` |
 
-## LQR 参数（待关节测试通过后启用）
+## PD 参数
 
 | 参数 | 当前值 | 含义 |
 |---|---|---|
-| FWL_CTL_LQR_K0 | -25.0 | 俯仰角增益 |
-| FWL_CTL_LQR_K1 | -10.0 | 俯仰角速率阻尼 |
-| FWL_CTL_LQR_K2 | 0.0   | 轮子位置增益（无编码器时为0）|
-| FWL_CTL_LQR_K3 | 0.0   | 轮子速度增益（无编码器时为0）|
+| FWL_CTL_PD_P | -8.0 | 俯仰角比例增益 |
+| FWL_CTL_PD_D | -2.0 | 俯仰角速度阻尼增益 |
 
 ## 文件说明
 
