@@ -77,11 +77,11 @@ FWL_CTL_LQR_K2,0.0
 FWL_CTL_LQR_K3,0.0
 
 # 通道配置
-# 避开 CH3（油门）和 CH4（偏航），使用 CH6/CH7 辅助通道
-# SITL 中 CH6/CH7 默认 1500（中立），rc 命令可正常覆盖
-# CH6 → 双腿同向旋转，CH7 → 双腿差动
-FWL_CH_THR,-1
-FWL_CH_HGH,80.0
+# CH8(THR) → 腿部高度：双腿差动(一伸一缩) → 改变机体高度；同时也控制轮子前进/后退
+# CH7(YAW) → 腿部滚转：双腿同向(同伸同缩) → 改变机体侧倾
+# CH6(PIT) → LQR俯仰目标（未来平衡控制用，当前不驱动腿部）
+FWL_CH_THR,8
+FWL_CH_HGH,0.0
 FWL_CH_LIFT,0.0
 FWL_CH_ROL,-1
 FWL_CH_PIT,6

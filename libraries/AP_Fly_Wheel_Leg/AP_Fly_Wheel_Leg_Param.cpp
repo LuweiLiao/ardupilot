@@ -69,7 +69,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("THR", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_channel, -1),
-    AP_GROUPINFO("HGH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, body_height, 80.0f),  // 默认机体离地高度80mm，避免foot_y=0导致IK超限
+    AP_GROUPINFO("HGH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, body_height, 0.0f),  // 基准站立高度角(度)，正值→腿伸展→机体升高
     AP_GROUPINFO("LIFT", 3, AP_Fly_Wheel_Leg_CHANNEL_Params, left_lift, 0.0f),
 
     AP_GROUPINFO("ROL", 4, AP_Fly_Wheel_Leg_CHANNEL_Params, roll_channel, -1),

@@ -89,9 +89,15 @@ private:
     // 使能状态
     AP_Int8 _enabled;
 
-    // 控制目标
-    float _target_pitch;       // 目标俯仰角 (弧度)
+    // 腿部控制目标（五连杆 2-DOF）
+    float _leg_height_angle;   // 高度角(rad)：双腿差动 → 改变机体高度，来自油门通道(CH8)
+    float _leg_roll_angle;     // 侧倾角(rad)：双腿同向 → 改变机体滚转，来自偏航通道(CH7)
+
+    // LQR 平衡控制目标（轮子，未来使用）
+    float _target_pitch;       // 目标俯仰角 (弧度)，来自俯仰通道(CH6)
     float _target_yaw_rate;    // 目标偏航角速率 (弧度/秒)
+
+    // 备用（五连杆 IK 用，当前未启用）
     float _body_height_cmd_mm; // 目标腿高 (mm)
     float _lift_cmd_mm;        // 目标抬腿量 (mm)
 

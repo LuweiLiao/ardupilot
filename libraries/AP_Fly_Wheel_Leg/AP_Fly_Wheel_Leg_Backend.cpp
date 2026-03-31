@@ -171,20 +171,22 @@ void AP_Fly_Wheel_Leg_Backend::update()
         return;
     }
 
-    // ====== 关节位置控制（遥控器 Pitch/Yaw 通道，无需解锁）======
+    // ====== 腿部关节控制（五连杆 2-DOF）======
     //
-    // 插件映射关系（ArduRotorFlyWheelLeg.cc ApplyMotorForces）：
+    // 插件映射（ArduRotorFlyWheelLeg.cc）：
     //   joint_angle(rad) = (pwm - 1500) / 500 * 2.094   (± 120°)
     // 反算：
-    //   pwm = 1500 + joint_angle_rad * 500 / 2.094 ≈ 1500 + rad * 238.8
+    //   pwm = 1500 + angle_rad * 500 / 2.094 ≈ 1500 + rad * 238.8
     //
-    // pitch_target (rad) 由前端 read_radio_input() → set_targets() 传入
-    // Pitch 通道（CH3/FWL_CH_PIT）→ 双腿同向旋转（蹲起）
-    // Yaw   通道（CH4/FWL_CH_YAW）→ 双腿差动旋转（独立测试）
+    // 高度角(height)：油门通道(CH8) → 双腿差动(一伸一缩) → 改变机体高度
+    // 侧倾角(roll)：  偏航通道(CH7) → 双腿同向(同伸同缩) → 改变机体滚转
+
+    const float height_angle = _frontend._leg_height_angle;   // 高度角(rad)
+    const float roll_angle   = _frontend._leg_roll_angle;     // 侧倾角(rad)
 
     const float SCALE_RAD_TO_PWM = 500.0f / 2.094f;   // ≈ 238.8 PWM/rad
-    const float rb_pwm_f = FWL_PWM_MIDDLE + (pitch_target + yaw_target) * SCALE_RAD_TO_PWM;
-    const float lb_pwm_f = FWL_PWM_MIDDLE + (pitch_target - yaw_target) * SCALE_RAD_TO_PWM;
+    const float rb_pwm_f = FWL_PWM_MIDDLE + ( height_angle + roll_angle) * SCALE_RAD_TO_PWM;
+    const float lb_pwm_f = FWL_PWM_MIDDLE + (-height_angle + roll_angle) * SCALE_RAD_TO_PWM;
 
     const uint16_t rb_pwm = (uint16_t)clip(rb_pwm_f, FWL_PWM_MIN, FWL_PWM_MAX);
     const uint16_t lb_pwm = (uint16_t)clip(lb_pwm_f, FWL_PWM_MIN, FWL_PWM_MAX);
@@ -192,16 +194,41 @@ void AP_Fly_Wheel_Leg_Backend::update()
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, rb_pwm);
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, lb_pwm);
 
-    // ====== 驱动轮：锁定（PWM=1500，零扭矩）======
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l, FWL_PWM_MIDDLE);
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, FWL_PWM_MIDDLE);
+    // ====== 驱动轮：RC 手动控制（FWL_CH_THR 通道）======
+    //
+    // 通道中立（1500）→ 零扭矩，轮子静止
+    // 通道推前（>1500）→ 正向扭矩，轮子向前
+    // 通道拉后（<1500）→ 负向扭矩，轮子向后
+    // 死区：±50 us（1450~1550 强制归零）
+    float wheel_norm = 0.0f;
+    {
+        const int8_t wheel_ch = (_channel_params != nullptr)
+                                ? (int8_t)_channel_params->throttle_channel.get()
+                                : -1;
+        if (wheel_ch > 0) {
+            int16_t pwm = (int16_t)hal.rcin->read(wheel_ch - 1);
+            if (pwm > 1450 && pwm < 1550) {
+                pwm = 1500;   // 死区归零
+            }
+            wheel_norm = constrain_float((pwm - 1500.0f) / 500.0f, -1.0f, 1.0f);
+        }
+    }
 
-    // 每秒打印一次调试信息，方便确认控制链路是否正常
+    torque_left  =  wheel_norm * get_torque_max();
+    torque_right = -wheel_norm * get_torque_max();
+
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l, torque_to_pwm(torque_left));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, torque_to_pwm(torque_right));
+
+    // 每秒打印一次调试信息
     const uint32_t now_ms = AP_HAL::millis();
     if (now_ms - _last_log_ms >= 1000U) {
         _last_log_ms = now_ms;
-        hal.console->printf("[FWL] pitch_tgt=%.3f yaw_tgt=%.3f rb_pwm=%u lb_pwm=%u\n",
-                            pitch_target, yaw_target, rb_pwm, lb_pwm);
+        hal.console->printf("[FWL] h=%.1fdeg r=%.1fdeg rb=%u lb=%u wh=%.2f tl=%u tr=%u\n",
+                            degrees(height_angle), degrees(roll_angle),
+                            rb_pwm, lb_pwm,
+                            wheel_norm,
+                            torque_to_pwm(torque_left), torque_to_pwm(torque_right));
     }
 
     // ====== 以下为预留 LQR 控制块（已注释，关节测试通过后恢复）======

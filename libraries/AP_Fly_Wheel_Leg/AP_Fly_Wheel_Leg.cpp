@@ -47,6 +47,8 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _motors(nullptr)
     , _state{}
     , _balance_controller(nullptr)
+    , _leg_height_angle(0.0f)
+    , _leg_roll_angle(0.0f)
     , _target_pitch(0.0f)
     , _target_yaw_rate(0.0f)
     , _body_height_cmd_mm(0.0f)
@@ -120,64 +122,50 @@ void AP_Fly_Wheel_Leg::read_radio_input()
 {
     // 遥控器故障保护检测
     if (rc().in_rc_failsafe()) {
-        _target_pitch    = 0.0f;
-        _target_yaw_rate = 0.0f;
-        // body_height <= 0 表示 EEPROM 中存的是旧默认值，回退到 80mm 安全高度
-        {
-            const float h = _channel_params.body_height.get();
-            _body_height_cmd_mm = (h > 0.0f) ? h : 80.0f;
-        }
-        _lift_cmd_mm = 0.0f;
+        _leg_height_angle = 0.0f;
+        _leg_roll_angle   = 0.0f;
+        _target_pitch     = 0.0f;
+        _target_yaw_rate  = 0.0f;
         return;
     }
 
-    // 使用 RC_Channel::get_radio_in() 而非 hal.rcin->read()
-    // RC_Channel API 能正确处理 MAVProxy 的 rc 覆盖命令
-    auto read_channel_norm = [&](int8_t channel) -> float {
-        if (channel <= 0) {
-            return 0.0f;
-        }
-        RC_Channel* rc_ch = rc().channel(channel - 1);
-        if (rc_ch == nullptr) {
-            return 0.0f;
-        }
-        int16_t pwm = rc_ch->get_radio_in();
-        if (pwm <= 0) {
-            pwm = 1500;
-        }
-        if (pwm > 1450 && pwm < 1550) {
-            pwm = 1500;
-        }
-        const float norm = ((float)pwm - 1500.0f) / 500.0f;
-        return constrain_float(norm, -1.0f, 1.0f);
+    // 读取各通道（hal.rcin 直读，通道号无效时默认 1500）
+    // [0]=油门  [1]=俯仰  [2]=偏航  [3]=横滚
+    // [0]=油门(CH8→高度+轮子)  [1]=俯仰(CH6→LQR目标)  [2]=偏航(CH7→滚转)
+    uint16_t input_chan[3] = {
+        (_channel_params.throttle_channel > 0) ? hal.rcin->read(_channel_params.throttle_channel - 1) : (uint16_t)1500,
+        (_channel_params.pitch_channel    > 0) ? hal.rcin->read(_channel_params.pitch_channel    - 1) : (uint16_t)1500,
+        (_channel_params.yaw_channel      > 0) ? hal.rcin->read(_channel_params.yaw_channel      - 1) : (uint16_t)1500,
     };
 
-    const float throttle_norm = read_channel_norm(_channel_params.throttle_channel.get());
-    float       pitch_norm    = read_channel_norm(_channel_params.pitch_channel.get());
-    const float yaw_norm      = read_channel_norm(_channel_params.yaw_channel.get());
-    const float roll_norm     = read_channel_norm(_channel_params.roll_channel.get());
-
-    // 若未配置独立俯仰通道，用油门通道替代
-    if (_channel_params.pitch_channel.get() <= 0) {
-        pitch_norm = throttle_norm;
+    for (uint8_t i = 0; i < 3; i++) {
+        if (input_chan[i] > 1450 && input_chan[i] < 1550) {
+            input_chan[i] = 1500;
+        }
     }
 
+    const float throttle_norm = ((float)input_chan[0] - 1500.0f) / 500.0f;
+    const float pitch_norm    = ((float)input_chan[1] - 1500.0f) / 500.0f;
+    const float yaw_norm      = ((float)input_chan[2] - 1500.0f) / 500.0f;
+
+
+    // ====== 腿部控制（五连杆 2-DOF）======
+    // 高度角 = 基准角(body_height, 度) + 油门通道(CH8)动态偏移
+    // body_height：地面站可调的基准站立高度角（度），正值 → 腿伸展 → 机体升高
+    // throttle_norm：CH8 摇杆在基准上叠加 ±height_max_deg 的动态调节
+    const float base_height_deg  = _channel_params.body_height.get();
+    const float height_max_deg   = MAX(0.0f, _channel_params.throttle_pitch_max.get());
+    _leg_height_angle = radians(base_height_deg + throttle_norm * height_max_deg);
+
+    // 侧倾角：偏航通道(CH7) → 双腿同向 → 改变机体滚转
+    const float roll_max_deg = MAX(0.0f, _channel_params.throttle_yaw_max.get());
+    _leg_roll_angle = radians(yaw_norm * roll_max_deg);
+
+    // ====== LQR 平衡目标（轮子，未来使用）======
+    // 俯仰目标：俯仰通道(CH6) → LQR 参考角
     const float pitch_max_deg = MAX(0.0f, _channel_params.throttle_pitch_max.get());
-    const float yaw_max_deg_s = MAX(0.0f, _channel_params.throttle_yaw_max.get());
-
     _target_pitch    = radians(pitch_norm * pitch_max_deg);
-    _target_yaw_rate = radians(yaw_norm * yaw_max_deg_s);
-
-    // 腿高与抬腿输入映射
-    // body_height <= 0 表示 EEPROM 旧值，回退到 80mm 安全高度
-    const float h_param      = _channel_params.body_height.get();
-    const float body_base_mm = (h_param > 0.0f) ? h_param : 80.0f;
-    const float lift_base_mm = MAX(0.0f, _channel_params.left_lift.get());
-    const float body_dyn_mm  = fabsf(_channel_params.throttle_x_max.get());
-    const float lift_dyn_mm  = fabsf(_channel_params.throttle_roll_max.get());
-
-    _body_height_cmd_mm = MAX(0.0f, body_base_mm + throttle_norm * body_dyn_mm);
-    _lift_cmd_mm        = MAX(0.0f, lift_base_mm + roll_norm * lift_dyn_mm);
+    _target_yaw_rate = 0.0f;
 }
 
 /**
