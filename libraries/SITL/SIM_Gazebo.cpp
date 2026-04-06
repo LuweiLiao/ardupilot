@@ -120,6 +120,11 @@ void Gazebo::recv_fdm(const struct sitl_input &input)
                         pkt.position_xyz[2]);
     position.xy() += origin.get_distance_NE_double(home);
 
+    sitl->state.wheelEncoderAngle[0] = pkt.wheel_angle[0];
+    sitl->state.wheelEncoderAngle[1] = pkt.wheel_angle[1];
+    sitl->state.wheelEncoderRate[0] = pkt.wheel_rate[0];
+    sitl->state.wheelEncoderRate[1] = pkt.wheel_rate[1];
+
     // auto-adjust to simulation frame rate
     time_now_us += static_cast<uint64_t>(deltat * 1.0e6);
 

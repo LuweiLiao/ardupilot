@@ -65,6 +65,8 @@ struct sitl_fdm {
     double xAccel, yAccel, zAccel;       // m/s/s in body frame
     double rollRate, pitchRate, yawRate; // degrees/s in body frame
     double rollDeg, pitchDeg, yawDeg;    // euler angles, degrees
+    double wheelEncoderAngle[2];         // rad
+    double wheelEncoderRate[2];          // rad/s
     Quaternion quaternion;
     double airspeed; // m/s, EAS
     Vector3f velocity_air_bf; // velocity relative to airmass, body frame, TAS

@@ -20,7 +20,9 @@ public:
     AP_Int8 pitch_channel;
     AP_Int8 yaw_channel;
     AP_Float throttle_pitch_max;
+    AP_Float speed_max;
     AP_Float throttle_yaw_max;
+    AP_Float yaw_rate_max;
 
     AP_Float body_height;
     AP_Float left_lift;
@@ -33,6 +35,26 @@ public:
     AP_Float pwm_min;
     AP_Float pwm_max;
     AP_Float use_encoder;
+};
+
+class AP_Fly_Wheel_Leg_Damiao_Params {
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+
+    AP_Fly_Wheel_Leg_Damiao_Params(void);
+
+    AP_Int8 enable;
+    AP_Int8 left_id;
+    AP_Int8 right_id;
+    AP_Float pos_max;
+    AP_Float vel_max;
+    AP_Float kp_max;
+    AP_Float kd_max;
+    AP_Float torque_max;
+    AP_Float cmd_kp;
+    AP_Float cmd_kd;
+    AP_Float gear_ratio;
+    AP_Int16 feedback_timeout_ms;
 };
 
 class AP_Fly_Wheel_Leg_SYS_Params {
@@ -85,5 +107,10 @@ public:
     AP_Fly_Wheel_Leg_CTRL_Params(void);
 
     AP_Float pitch_kp;
+    AP_Float pitch_ki;
     AP_Float pitch_kd;
+    AP_Float speed_kp;
+    AP_Float speed_ki;
+    AP_Float speed_kd;
+    AP_Float pitch_limit_deg;
 };

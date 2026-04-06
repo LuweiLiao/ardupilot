@@ -23,7 +23,7 @@ class AP_Fly_Wheel_Leg_Backend;
  *
  * 负责管理飞轮腿平衡机器人的整体控制逻辑：
  * - 读取遥控器输入
- * - 调用平衡控制器（PD）
+ * - 调用双环 PID 平衡控制器
  * - 输出PWM信号到电机
  * - 状态监控和调试
  */
@@ -57,7 +57,7 @@ public:
     bool enabled() const { return _enabled; }
 
     // 控制输入接口
-    void set_target_pitch(float pitch) { _target_pitch = pitch; }
+    void set_target_wheel_speed(float wheel_speed) { _target_wheel_speed = wheel_speed; }
     void set_target_yaw_rate(float yaw_rate) { _target_yaw_rate = yaw_rate; }
 
     // ====== 单关节直接控制接口 ======
@@ -65,7 +65,7 @@ public:
     void set_leg_servo_pwm(uint16_t pwm) { _leg_controller.set_servo_pwm(pwm); }
 
     // 状态查询接口
-    float get_target_pitch() const { return _target_pitch; }
+    float get_target_wheel_speed() const { return _target_wheel_speed; }
     float get_target_yaw_rate() const { return _target_yaw_rate; }
 
     // 硬件接口访问（供 Backend 使用）
@@ -90,20 +90,21 @@ private:
     AP_Int8 _enabled;
 
     // 腿部控制目标（五连杆 2-DOF）
-    float _leg_height_angle;   // 调试缓存：当前基准腿长命令(mm)
-    float _leg_roll_angle;     // 调试缓存：当前横滚偏置命令(mm)
+    float _leg_height_angle;   // 调试缓存：当前基准机体高度命令(mm)
+    float _leg_roll_angle;     // 调试缓存：当前横滚高度偏置命令(mm)
 
-    // PD 平衡控制目标（轮子）
-    float _target_pitch;       // 目标俯仰角 (弧度)，来自俯仰通道(CH6)
+    // 双环 PID 平衡控制目标（轮子）
+    float _target_wheel_speed; // 目标轮速 (rad/s)，来自俯仰通道(CH6)
     float _target_yaw_rate;    // 目标偏航角速率 (弧度/秒)
 
-    float _body_height_cmd_mm; // 目标腿长 (mm)
-    float _lift_cmd_mm;        // 横滚偏置 (mm)，正值会让右腿更长
+    float _body_height_cmd_mm; // 目标机体高度 (mm)，定义为轮轴中心到参考原点的z轴投影绝对值
+    float _lift_cmd_mm;        // 横滚高度偏置 (mm)，正值会让右侧更高
 
     // 参数组
-    AP_Fly_Wheel_Leg_CTRL_Params    _ctrl_params;    // PD控制参数
+    AP_Fly_Wheel_Leg_CTRL_Params    _ctrl_params;    // 双环 PID 控制参数
     AP_Fly_Wheel_Leg_CHANNEL_Params _channel_params; // 通道配置
     AP_Fly_Wheel_Leg_SYS_Params     _sys_params;     // 机构参数
+    AP_Fly_Wheel_Leg_Damiao_Params  _damiao_params;  // 达妙 MIT CAN 轮电机参数
 
     // 遥控输入处理
     void read_radio_input();

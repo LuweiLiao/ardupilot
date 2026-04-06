@@ -5,6 +5,7 @@
 #include <AP_Common/AP_Common.h>
 #include "RC_Channel_Copter.h"
 #include <AP_Proximity/AP_Proximity.h>
+#include <AP_WheelEncoder/AP_WheelEncoder.h>
 
 #if MODE_FOLLOW_ENABLED
  # include <AP_Follow/AP_Follow.h>
@@ -566,6 +567,7 @@ public:
 #endif
 
     // wheel encoder and winch
+    AP_WheelEncoder wheel_encoder;
 #if AP_WINCH_ENABLED
     AP_Winch winch;
 #endif

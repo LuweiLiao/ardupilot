@@ -3,7 +3,7 @@
 #
 # Gazebo 插件通道映射 (ArduRotorFlyWheelLeg.cc)：
 #   channel 0-3  (SERVO1-4)  : motor_start=0,  motor_num=4      → 四旋翼螺旋桨
-#   channel 4-7  (SERVO5-8)  : short_leg1_start=4, cmd_num=4    → 四个主动关节位置
+#   channel 4-7  (SERVO5-8)  : active_rod_start=4, cmd_num=4    → 四个主动杆关节位置
 #   channel 8-9  (SERVO9-10) : tire_start=8,   tire_num=2       → 驱动轮扭矩（左/右）
 
 # ============================================================
@@ -30,10 +30,10 @@ FLTMODE2,0
 # ============================================================
 # Servo 功能分配
 # SERVO1-4  → 电机（由 ArduCopter 姿态控制器自动管理）
-# SERVO5    → k_flywheel_leg_rb (170)：右后腿主动关节，对应 short_leg1_joint_0
-# SERVO6    → k_flywheel_leg_lb (172)：左后腿主动关节，对应 short_leg1_joint_1
-# SERVO7    → k_flywheel_leg_lf (171)：左前腿主动关节，对应 short_leg1_joint_2
-# SERVO8    → k_flywheel_leg_rf (169)：右前腿主动关节，对应 short_leg1_joint_3
+# SERVO5    → k_flywheel_leg_rb (170)：右后腿主动杆关节，对应 active_rod_joint_0
+# SERVO6    → k_flywheel_leg_lb (172)：左后腿主动杆关节，对应 active_rod_joint_1
+# SERVO7    → k_flywheel_leg_lf (171)：左前腿主动杆关节，对应 active_rod_joint_2
+# SERVO8    → k_flywheel_leg_rf (169)：右前腿主动杆关节，对应 active_rod_joint_3
 # SERVO9    → k_flywheel_leg_tire_l (173)：左驱动轮扭矩，对应 tire channel 8
 # SERVO10   → k_flywheel_leg_tire_r (174)：右驱动轮扭矩，对应 tire channel 9
 # ============================================================
@@ -75,27 +75,47 @@ SERVO10_TRIM,1500
 # ============================================================
 FWL_ENABLE,1
 
-# PD 增益（状态：pitch, pitch_rate）
-# 最小实现先用更保守的增益，优先抑制高频来回抽动。
+# 双环 PID 增益
+# 内环: pitch -> torque
+# 外环: wheel_speed -> pitch_target
 FWL_CTL_PD_P,4.0
+FWL_CTL_PD_I,0.2
 FWL_CTL_PD_D,0.8
+FWL_CTL_SPD_P,0.5
+FWL_CTL_SPD_I,0.1
+FWL_CTL_SPD_D,0.02
+FWL_CTL_ANG_LIM,10.0
 
 # 通道配置
-# 最小平衡实现先固定腿长和横滚偏置，只保留俯仰闭环。
+# 当前默认配置：
+# CH8(油门) -> 前进/后退目标轮速
+# CH6(俯仰) -> 暂未使用
+# CH7(偏航) -> 差速转向目标
 FWL_CH_THR,8
-FWL_CH_HGH,97.8
+# 基准机体高度，定义为轮轴中心相对机体参考原点的 z 轴投影绝对值
+FWL_CH_HGH,80.0
 FWL_CH_LIFT,0.0
 FWL_CH_PIT,6
 FWL_CH_YAW,7
 FWL_CH_MODE,-1
 FWL_CH_PIT_MX,0.0
+FWL_CH_SPD_MX,4.0
 FWL_CH_YAW_MX,0.0
-FWL_CH_TURN_K,50.0
+FWL_CH_YAWR_MX,1.5
+FWL_CH_TURN_K,0.0
 FWL_CH_T_MAX,3.5
 FWL_CH_W_RAD,0.0625
 FWL_CH_PWM_MIN,1000.0
 FWL_CH_PWM_MAX,2000.0
-FWL_CH_ENC_EN,0
+FWL_CH_ENC_EN,1
+
+# SITL Gazebo 真实轮关节编码器（速度环需要轮速反馈）
+WENC_TYPE,11
+WENC_RADIUS,0.0625
+WENC_POS_Y,-0.143
+WENC2_TYPE,11
+WENC2_RADIUS,0.0625
+WENC2_POS_Y,0.143
 
 # 机构参数（五连杆）
 FWL_SYS_BASE_D,60.8
@@ -108,9 +128,9 @@ FWL_SYS_S_L_DIR,1
 FWL_SYS_S_R_DIR,1
 FWL_SYS_S_L_OFS,0
 FWL_SYS_S_R_OFS,0
-# 轮子扭矩方向（左=-1, 右=1）
-FWL_SYS_T_L_DIR,-1
-FWL_SYS_T_R_DIR,1
+# 轮子扭矩方向（左=1, 右=-1）
+FWL_SYS_T_L_DIR,1
+FWL_SYS_T_R_DIR,-1
 
 # ============================================================
 # EKF3（使用GPS，适合无重力/零漂移仿真环境）

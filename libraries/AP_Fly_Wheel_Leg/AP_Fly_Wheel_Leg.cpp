@@ -1,5 +1,5 @@
 // 飞轮腿平衡机器人主控制器实现文件
-// 负责管理飞轮腿平衡机器人的整体控制逻辑，包括 PD 平衡控制、遥控器输入处理等
+// 负责管理飞轮腿平衡机器人的整体控制逻辑，包括双环 PID 平衡控制、遥控器输入处理等
 
 #include "AP_Fly_Wheel_Leg.h"
 // 在 .cpp 中 include Backend.h（.h 只做前向声明，避免循环依赖）
@@ -23,7 +23,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
 
     // 控制参数组 (10-20)
     // @Group: CTL_
-    // @Description: PD平衡控制参数
+    // @Description: 双环PID平衡控制参数
     AP_SUBGROUPINFO(_ctrl_params, "CTL_", 10, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_CTRL_Params),
 
     // 通道参数组 (20-30)
@@ -35,6 +35,11 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
     // @Group: SYS_
     // @Description: 五连杆机构与舵机参数
     AP_SUBGROUPINFO(_sys_params, "SYS_", 30, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_SYS_Params),
+
+    // 达妙轮电机参数组 (40-50)
+    // @Group: DM_
+    // @Description: 达妙 MIT CAN 轮电机参数
+    AP_SUBGROUPINFO(_damiao_params, "DM_", 40, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_Damiao_Params),
 
     AP_GROUPEND
 };
@@ -49,7 +54,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _balance_controller(nullptr)
     , _leg_height_angle(0.0f)
     , _leg_roll_angle(0.0f)
-    , _target_pitch(0.0f)
+    , _target_wheel_speed(0.0f)
     , _target_yaw_rate(0.0f)
     , _body_height_cmd_mm(0.0f)
     , _lift_cmd_mm(0.0f)
@@ -69,7 +74,7 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors)
     _ahrs   = &ahrs;
     _motors = &motors;
 
-    // 初始化 PD 平衡控制器后端
+    // 初始化双环 PID 平衡控制器后端
     _balance_controller = new AP_Fly_Wheel_Leg_Backend(*this, _state, ahrs, motors);
     if (_balance_controller == nullptr) {
         hal.console->printf("[FlyWheelLeg] Failed to create balance controller\n");
@@ -87,7 +92,7 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors)
     _leg_controller.set_params(&_sys_params, &_channel_params);
     _leg_controller.set_servo_angle(0.0f);
 
-    hal.console->printf("[FlyWheelLeg] PD Balance Controller - Init OK!\n");
+    hal.console->printf("[FlyWheelLeg] Dual PID Balance Controller - Init OK!\n");
     return true;
 }
 
@@ -97,6 +102,9 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors)
 void AP_Fly_Wheel_Leg::update()
 {
     if (!_enabled) {
+        if (_balance_controller != nullptr) {
+            _balance_controller->stop();
+        }
         return;
     }
 
@@ -104,11 +112,11 @@ void AP_Fly_Wheel_Leg::update()
         return;
     }
 
-    // 读取遥控器输入，更新 _target_pitch / _target_yaw_rate
+    // 读取遥控器输入，更新 _target_wheel_speed / _target_yaw_rate
     read_radio_input();
 
-    // PD 平衡控制 + 驱动轮 PWM 输出
-    _balance_controller->set_targets(_target_pitch, _target_yaw_rate);
+    // 双环 PID 平衡控制 + 驱动轮 PWM 输出
+    _balance_controller->set_targets(_target_wheel_speed, _target_yaw_rate);
     _balance_controller->update();
 
     // 发送自定义 MAVLink 状态数据（2Hz）
@@ -120,22 +128,21 @@ void AP_Fly_Wheel_Leg::update()
  */
 void AP_Fly_Wheel_Leg::read_radio_input()
 {
-    const float neutral_leg_length_mm = 97.8f;
+    const float neutral_body_height_mm = 80.0f;
 
     // 遥控器故障保护检测
     if (rc().in_rc_failsafe()) {
         _leg_height_angle = 0.0f;
         _leg_roll_angle   = 0.0f;
-        _body_height_cmd_mm = neutral_leg_length_mm;
+        _body_height_cmd_mm = neutral_body_height_mm;
         _lift_cmd_mm        = 0.0f;
-        _target_pitch     = 0.0f;
+        _target_wheel_speed = 0.0f;
         _target_yaw_rate  = 0.0f;
         return;
     }
 
     // 读取各通道（hal.rcin 直读，通道号无效时默认 1500）
-    // [0]=油门  [1]=俯仰  [2]=偏航  [3]=横滚
-    // [0]=油门(CH8→高度)  [1]=俯仰(CH6→PD目标)  [2]=偏航(CH7→滚转)
+    // [0]=油门(前进/后退目标轮速)  [1]=俯仰(暂未使用)  [2]=偏航(差速转向)
     uint16_t input_chan[3] = {
         (_channel_params.throttle_channel > 0) ? hal.rcin->read(_channel_params.throttle_channel - 1) : (uint16_t)1500,
         (_channel_params.pitch_channel    > 0) ? hal.rcin->read(_channel_params.pitch_channel    - 1) : (uint16_t)1500,
@@ -149,33 +156,38 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     }
 
     const float throttle_norm = ((float)input_chan[0] - 1500.0f) / 500.0f;
-    const float pitch_norm    = ((float)input_chan[1] - 1500.0f) / 500.0f;
     const float yaw_norm      = ((float)input_chan[2] - 1500.0f) / 500.0f;
 
     // ====== 腿部控制（五连杆 2-DOF）======
-    // CH_HGH: 基准腿长(mm)
-    // CH_PIT_MX: 腿长动态调节范围(mm)
-    // CH_LIFT: 静态横滚偏置(mm)
-    // CH_YAW_MX: 横滚偏置动态调节范围(mm)
-    const float base_leg_length_mm = (_channel_params.body_height.get() > 1.0f)
+    // CH_HGH: 基准机体高度(mm)
+    // CH_LIFT: 静态横滚高度偏置(mm)
+    const float base_body_height_mm = (_channel_params.body_height.get() > 1.0f)
         ? _channel_params.body_height.get()
-        : neutral_leg_length_mm;
-    const float leg_length_delta_mm = throttle_norm * MAX(0.0f, _channel_params.throttle_pitch_max.get());
+        : neutral_body_height_mm;
     const float roll_bias_base_mm = _channel_params.left_lift.get();
-    const float roll_bias_delta_mm = yaw_norm * MAX(0.0f, _channel_params.throttle_yaw_max.get());
 
-    _body_height_cmd_mm = base_leg_length_mm + leg_length_delta_mm;
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    // Keep the original Gazebo debugging behavior in SITL so leg pose remains
+    // adjustable while the wheel speed/yaw loops are exercised.
+    const float body_height_delta_mm = throttle_norm * MAX(0.0f, _channel_params.throttle_pitch_max.get());
+    const float roll_bias_delta_mm = yaw_norm * MAX(0.0f, _channel_params.throttle_yaw_max.get());
+    _body_height_cmd_mm = base_body_height_mm + body_height_delta_mm;
     _lift_cmd_mm = roll_bias_base_mm + roll_bias_delta_mm;
+#else
+    _body_height_cmd_mm = base_body_height_mm;
+    _lift_cmd_mm = roll_bias_base_mm;
+#endif
 
     // 保留旧成员，仅用于调试与地面站观测。
     _leg_height_angle = _body_height_cmd_mm;
     _leg_roll_angle   = _lift_cmd_mm;
 
-    // ====== PD 平衡目标（轮子）======
-    // 俯仰目标：俯仰通道(CH6) → PD 参考角
-    const float pitch_max_deg = MAX(0.0f, _channel_params.throttle_pitch_max.get());
-    _target_pitch    = radians(pitch_norm * pitch_max_deg);
-    _target_yaw_rate = 0.0f;
+    // ====== 双环 PID 平衡目标（轮子）======
+    // 油门通道 → 目标轮速，偏航通道 → 目标偏航角速度
+    const float speed_max_rad_s = MAX(0.0f, _channel_params.speed_max.get());
+    const float yaw_rate_max_rad_s = MAX(0.0f, _channel_params.yaw_rate_max.get());
+    _target_wheel_speed = throttle_norm * speed_max_rad_s;
+    _target_yaw_rate = yaw_norm * yaw_rate_max_rad_s;
 }
 
 /**
@@ -184,8 +196,8 @@ void AP_Fly_Wheel_Leg::read_radio_input()
 void AP_Fly_Wheel_Leg::send_custom_mavlink_data()
 {
     static uint32_t _last_custom_send_ms;
-    static const char name_enable[10]   = {'F','W','L','_','E','N',0,0,0,0};
-    static const char name_yaw_rate[10] = {'F','W','L','_','Y','A','W','_','R','T'};
+    static const char name_enable[10]    = {'F','W','L','_','E','N',0,0,0,0};
+    static const char name_speed_tgt[10] = {'F','W','L','_','S','P','D','_','T','G'};
 
     if (AP_HAL::millis() - _last_custom_send_ms < 500) {
         return;
@@ -205,7 +217,7 @@ void AP_Fly_Wheel_Leg::send_custom_mavlink_data()
             (int32_t)(_enabled ? 1 : 0));
 
         mavlink_msg_named_value_float_send(
-            chan, time_boot_ms, name_yaw_rate,
-            _target_yaw_rate);
+            chan, time_boot_ms, name_speed_tgt,
+            _target_wheel_speed);
     }
 }

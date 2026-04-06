@@ -31,6 +31,7 @@ public:
     friend class AP_WheelEncoder_Backend;
     friend class AP_WheelEncoder_Quadrature;
     friend class AP_WheelEncoder_SITL_Quadrature;
+    friend class AP_WheelEncoder_SITL_Gazebo;
 
     AP_WheelEncoder(void);
 
@@ -47,6 +48,7 @@ public:
         WheelEncoder_TYPE_NONE             =   0,
         WheelEncoder_TYPE_QUADRATURE       =   1,
         WheelEncoder_TYPE_SITL_QUADRATURE  =  10,
+        WheelEncoder_TYPE_SITL_GAZEBO      =  11,
     };
 
     // The WheelEncoder_State structure is filled in by the backend driver
