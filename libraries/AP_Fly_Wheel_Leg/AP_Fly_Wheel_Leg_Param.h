@@ -22,7 +22,7 @@ public:
     AP_Float throttle_pitch_max;
     AP_Float speed_max;
     AP_Float throttle_yaw_max;
-    AP_Float yaw_rate_max;
+    AP_Float turn_command_max;
 
     AP_Float body_height;
     AP_Float left_lift;
@@ -31,10 +31,8 @@ public:
 
     AP_Float k_turn;
     AP_Float torque_max;
-    AP_Float wheel_radius;
     AP_Float pwm_min;
     AP_Float pwm_max;
-    AP_Float use_encoder;
 };
 
 class AP_Fly_Wheel_Leg_Damiao_Params {
@@ -53,7 +51,6 @@ public:
     AP_Float torque_max;
     AP_Float cmd_kp;
     AP_Float cmd_kd;
-    AP_Float gear_ratio;
     AP_Int16 feedback_timeout_ms;
 };
 

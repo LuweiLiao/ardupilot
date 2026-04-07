@@ -181,8 +181,7 @@ void Copter::init_ardupilot()
     custom_control.init();
 #endif
 
-    g2.wheel_encoder.init();
-    qrupd.init(*ahrs_view, *motors, rangefinder);
+    // qrupd.init(*ahrs_view, *motors, rangefinder);
     flywheel_leg.init(*ahrs_view, *motors);
 
     // set landed flags

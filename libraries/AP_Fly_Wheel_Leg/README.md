@@ -15,7 +15,6 @@
 -> `read_radio_input()`
 -> `_balance_controller->set_targets(...)`
 -> `_balance_controller->update()`
--> `send_custom_mavlink_data()`
 
 ## 各文件职责
 
@@ -39,7 +38,7 @@
 - `_body_height_cmd_mm`：目标基准机体高度，单位 mm。
 - `_lift_cmd_mm`：左右高度差的偏置量，单位 mm。
 - `_target_wheel_speed`：目标轮速，单位 rad/s。
-- `_target_yaw_rate`：目标偏航角速度，目前这里基本被置为 `0.0f`。
+- `_turn_command`：开环转向指令幅值，来自偏航通道。
 
 ### `AP_Fly_Wheel_Leg_Backend.h/.cpp`
 
@@ -50,7 +49,7 @@
 - 做双环 PID 平衡控制：
   - 外环：轮速误差 -> 目标俯仰角 `pitch_target`
   - 内环：俯仰角误差 -> 左右轮扭矩
-- 做简单转向控制 `turnPID()`。
+- 做简单开环差速转向 `compute_turn_torque()`。
 - 根据五连杆几何，把目标机体高度反解成左右腿主动关节角。
 - 把腿角和轮扭矩都转成 PWM，通过 `SRV_Channels` 输出。
 

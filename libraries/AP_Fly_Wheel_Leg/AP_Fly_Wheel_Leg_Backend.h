@@ -9,7 +9,6 @@
 #include <AP_HAL/AP_HAL.h>
 #include <AP_HAL/AP_HAL_Boards.h>
 #include <AP_Math/AP_Math.h>
-#include <AP_WheelEncoder/AP_WheelEncoder.h>
 #include <SRV_Channel/SRV_Channel.h>
 
 class AP_Fly_Wheel_Leg_DamiaoCAN;
@@ -48,7 +47,7 @@ public:
                     const AP_Fly_Wheel_Leg_CHANNEL_Params* channel_params);
 
     // 设置控制目标
-    void set_targets(float wheel_speed_target_rad_s, float yaw_rate_target_rad_s);
+    void set_targets(float wheel_speed_target_rad_s, float turn_command);
 
     // 停止轮电机输出，用于失能或未解锁状态
     void stop();
@@ -70,7 +69,7 @@ private:
     // ====== 内部状态变量 ======
     float wheel_speed_target; // 目标轮速 (rad/s)
     float pitch_target;       // 速度环输出的目标俯仰角 (弧度)
-    float yaw_target;         // 目标偏航角速率 (弧度/秒)
+    float turn_command;       // 开环转向指令幅值
 
     // ====== AHRS 引用（引用类型，不可为空） ======
     AP_AHRS_View& _ahrs;
@@ -106,7 +105,7 @@ private:
     void  reset_controllers();
     float get_pitch_limit_rad() const;
 
-    float turnPID(float yaw_rate_rad_s);
+    float compute_turn_torque(float yaw_rate_rad_s);
 
     void dualPIDBalance(float pitch_rad, float pitch_rate_rad_s, float yaw_rate_rad_s,
                         float wheel_speed_rad_s, float dt_s,
@@ -126,7 +125,6 @@ private:
     bool     leg_endpoint_from_angle(float angle_rad, float active_len_m, float passive_len_m,
                                      float& foot_x_m, float& foot_z_m,
                                      float& leg_length_m) const;
-    bool     encoder_enabled() const;
     bool     damiao_enabled() const;
     bool     wheel_feedback_healthy(uint8_t index) const;
     float    get_torque_max() const;

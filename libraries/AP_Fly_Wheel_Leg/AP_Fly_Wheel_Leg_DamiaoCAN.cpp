@@ -221,15 +221,14 @@ void AP_Fly_Wheel_Leg_DamiaoCAN::handle_frame(AP_HAL::CANFrame &frame)
     const float pos_max = MAX(0.01f, _params.pos_max.get());
     const float vel_max = MAX(0.01f, _params.vel_max.get());
     const float torque_max = MAX(0.01f, _params.torque_max.get());
-    const float gear_ratio = MAX(1.0f, _params.gear_ratio.get());
 
     const uint32_t pos_u = ((uint32_t)frame.data[1] << 8) | frame.data[2];
     const uint32_t vel_u = ((uint32_t)frame.data[3] << 4) | (frame.data[4] >> 4);
     const uint32_t torque_u = (((uint32_t)frame.data[4] & 0x0F) << 8) | frame.data[5];
 
     WITH_SEMAPHORE(_state_sem);
-    _state[motor_index].position_rad = uint_to_float(pos_u, -pos_max, pos_max, 16) / gear_ratio;
-    _state[motor_index].velocity_rad_s = uint_to_float(vel_u, -vel_max, vel_max, 12) / gear_ratio;
+    _state[motor_index].position_rad = uint_to_float(pos_u, -pos_max, pos_max, 16);
+    _state[motor_index].velocity_rad_s = uint_to_float(vel_u, -vel_max, vel_max, 12);
     _state[motor_index].torque_nm = uint_to_float(torque_u, -torque_max, torque_max, 12);
     _state[motor_index].last_update_ms = AP_HAL::millis();
     _state[motor_index].seen = true;

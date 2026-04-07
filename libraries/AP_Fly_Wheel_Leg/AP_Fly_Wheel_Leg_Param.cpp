@@ -101,17 +101,13 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Description: 转向控制的比例增益
     // @Range: 0 100
     AP_GROUPINFO("TURN_K", 10, AP_Fly_Wheel_Leg_CHANNEL_Params, k_turn, 10.0f),
-    // @Description: 偏航通道对应的最大目标偏航角速度
+    // @Description: 偏航通道对应的最大开环转向指令幅值
     // @Units: rad/s
-    AP_GROUPINFO("YAWR_MX", 16, AP_Fly_Wheel_Leg_CHANNEL_Params, yaw_rate_max, 1.5f),
+    AP_GROUPINFO("TURN_MX", 16, AP_Fly_Wheel_Leg_CHANNEL_Params, turn_command_max, 1.5f),
     // @Description: 最大输出扭矩限制 (Nm)
     // @Range: 1 20
     // @Units: Nm
     AP_GROUPINFO("T_MAX", 11, AP_Fly_Wheel_Leg_CHANNEL_Params, torque_max, 10.0f),
-    // @Description: 轮子半径 (米)
-    // @Range: 0.01 0.2
-    // @Units: m
-    AP_GROUPINFO("W_RAD", 12, AP_Fly_Wheel_Leg_CHANNEL_Params, wheel_radius, 0.0625f),
     // @Description: 最小PWM输出值 (μs)
     // @Range: 900 1100
     // @Units: us
@@ -120,9 +116,6 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Range: 1900 2100
     // @Units: us
     AP_GROUPINFO("PWM_MAX", 14, AP_Fly_Wheel_Leg_CHANNEL_Params, pwm_max, 2000.0f),
-    // @Description: 是否使用轮子编码器反馈 (0=禁用, 1=启用)
-    // @Values: 0:Disabled 1:Enabled
-    AP_GROUPINFO("ENC_EN", 15, AP_Fly_Wheel_Leg_CHANNEL_Params, use_encoder, 1),
     AP_GROUPEND
 };
 
@@ -153,8 +146,6 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_Damiao_Params::var_info[] = {
     AP_GROUPINFO("CMD_KP", 9, AP_Fly_Wheel_Leg_Damiao_Params, cmd_kp, 0.0f),
     // @Description: 发送 MIT 命令时使用的固定 Kd
     AP_GROUPINFO("CMD_KD", 10, AP_Fly_Wheel_Leg_Damiao_Params, cmd_kd, 0.3f),
-    // @Description: 电机输出轴到轮子的减速比；轮速反馈会除以该值
-    AP_GROUPINFO("GEAR", 11, AP_Fly_Wheel_Leg_Damiao_Params, gear_ratio, 1.0f),
     // @Description: 达妙反馈超时时间
     // @Units: ms
     AP_GROUPINFO("FB_TO", 12, AP_Fly_Wheel_Leg_Damiao_Params, feedback_timeout_ms, 100),

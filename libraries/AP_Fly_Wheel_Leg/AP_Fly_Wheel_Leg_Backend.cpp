@@ -46,7 +46,7 @@ AP_Fly_Wheel_Leg_Backend::AP_Fly_Wheel_Leg_Backend(
     , _channel_params(nullptr)
     , wheel_speed_target(0.0f)
     , pitch_target(0.0f)
-    , yaw_target(0.0f)
+    , turn_command(0.0f)
     , _ahrs(ahrs)
     , initialised(false)
     , _speed_i_term(0.0f)
@@ -75,15 +75,15 @@ void AP_Fly_Wheel_Leg_Backend::set_params(const AP_Fly_Wheel_Leg_CTRL_Params*   
 }
 
 // ================== 目标设置 ==================
-void AP_Fly_Wheel_Leg_Backend::set_targets(float wheel_speed_target_rad_s, float yaw_rate_target_rad_s)
+void AP_Fly_Wheel_Leg_Backend::set_targets(float wheel_speed_target_rad_s, float turn_command_in)
 {
     // 目标量定义：
     // wheel_speed_target_rad_s:
     //   机体前进方向的目标轮速，单位 rad/s；正值表示机体前进。
-    // yaw_rate_target_rad_s:
-    //   机体绕机体 z 轴的目标偏航角速度，单位 rad/s；正方向与 AHRS yaw_rate 一致。
+    // turn_command_in:
+    //   开环转向指令幅值，来自偏航通道映射，正负号决定左右差速方向。
     wheel_speed_target = wheel_speed_target_rad_s;
-    yaw_target         = yaw_rate_target_rad_s;
+    turn_command       = turn_command_in;
 }
 
 // ================== 初始化 ==================
@@ -160,22 +160,25 @@ float AP_Fly_Wheel_Leg_Backend::get_pitch_limit_rad() const
     return radians((pitch_limit_deg > 0.0f) ? pitch_limit_deg : 10.0f);
 }
 
-// ================== 转向 PID ==================
-float AP_Fly_Wheel_Leg_Backend::turnPID(float yaw_rate_rad_s)
+// ================== 开环转向 ==================
+float AP_Fly_Wheel_Leg_Backend::compute_turn_torque(float yaw_rate_rad_s)
 {
-    // yaw_rate_rad_s 为机体实测偏航角速度，来自 AHRS gyro.z，单位 rad/s。
+    // 当前阶段先不做偏航角速度闭环。
+    // turn_command 只作为“转向指令幅值”使用，直接通过 k_turn 映射成左右轮差动扭矩。
+    // yaw_rate_rad_s 保留在接口里，便于后续恢复闭环偏航控制时无需改动调用链。
+    (void)yaw_rate_rad_s;
     const float k_turn = (_channel_params != nullptr) ? _channel_params->k_turn.get() : 0.0f;
     if (k_turn <= 0.0f) {
         return 0.0f;
     }
 
-    const float yaw_rate_deadband = radians(1.0f);
-    float yaw_rate_err = yaw_target - yaw_rate_rad_s;
-    if (fabsf(yaw_rate_err) <= yaw_rate_deadband) {
+    const float yaw_cmd_deadband = radians(1.0f);
+    float yaw_cmd = turn_command;
+    if (fabsf(yaw_cmd) <= yaw_cmd_deadband) {
         return 0.0f;
     }
-    yaw_rate_err -= copysignf(yaw_rate_deadband, yaw_rate_err);
-    return k_turn * yaw_rate_err;
+    yaw_cmd -= copysignf(yaw_cmd_deadband, yaw_cmd);
+    return k_turn * yaw_cmd;
 }
 
 // ================== 双环 PID 平衡控制 ==================
@@ -227,7 +230,7 @@ void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_
                                     + _pitch_i_term
                                     - pitch_kd * pitch_rate_rad_s,
                                       -torque_max, torque_max);
-    const float turn_torque = clip(turnPID(yaw_rate_rad_s), -torque_max, torque_max);
+    const float turn_torque = clip(compute_turn_torque(yaw_rate_rad_s), -torque_max, torque_max);
     _balance_torque_cmd = balance_torque;
     _turn_torque_cmd = turn_torque;
 
@@ -254,18 +257,7 @@ float AP_Fly_Wheel_Leg_Backend::get_wheel_velocity(uint8_t encoder_index) const
         }
     }
 #endif
-
-    if (!encoder_enabled()) {
-        return 0.0f;
-    }
-
-    AP_WheelEncoder* wheel_encoder = AP::wheelencoder();
-    if (wheel_encoder == nullptr || !wheel_encoder->healthy(encoder_index)) {
-        return 0.0f;
-    }
-
-    // AP_WheelEncoder::get_rate() already returns angular rate in rad/s.
-    return wheel_encoder->get_rate(encoder_index);
+    return 0.0f;
 }
 
 float AP_Fly_Wheel_Leg_Backend::get_body_wheel_speed() const
@@ -675,15 +667,6 @@ void AP_Fly_Wheel_Leg_Backend::update()
     }
 }
 
-// ================== 辅助函数 ==================
-bool AP_Fly_Wheel_Leg_Backend::encoder_enabled() const
-{
-    if (_channel_params == nullptr) {
-        return false;
-    }
-    return _channel_params->use_encoder.get() > 0.5f;
-}
-
 bool AP_Fly_Wheel_Leg_Backend::damiao_enabled() const
 {
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
@@ -711,12 +694,7 @@ bool AP_Fly_Wheel_Leg_Backend::wheel_feedback_healthy(uint8_t index) const
     }
     return false;
 #endif
-
-    if (!encoder_enabled()) {
-        return false;
-    }
-    AP_WheelEncoder* wheel_encoder = AP::wheelencoder();
-    return wheel_encoder != nullptr && wheel_encoder->healthy(index);
+    return false;
 }
 
 float AP_Fly_Wheel_Leg_Backend::get_torque_max() const

@@ -59,9 +59,6 @@ public:
     AP_AHRS_View& get_ahrs()   { return *_ahrs; }
     AP_Motors&    get_motors() { return *_motors; }
 
-    // 发送自定义MAVLink数据
-    void send_custom_mavlink_data();
-
 private:
     // 硬件接口
     AP_AHRS_View* _ahrs;        // 姿态航向参考系统
@@ -80,8 +77,8 @@ private:
     AP_Float _wheel_test_throttle_param;
 
     // 双环 PID 平衡控制目标（轮子）
-    float _target_wheel_speed; // 目标轮速 (rad/s)，来自俯仰通道(CH6)
-    float _target_yaw_rate;    // 目标偏航角速率 (弧度/秒)
+    float _target_wheel_speed; // 目标轮速 (rad/s)
+    float _turn_command;       // 开环转向指令幅值
     float _wheel_test_throttle_norm; // 轮部测试模式下的直通油门归一化值 [-1,1]
 
     float _body_height_cmd_mm; // 目标机体高度 (mm)，定义为轮轴中心到参考原点的z轴投影绝对值

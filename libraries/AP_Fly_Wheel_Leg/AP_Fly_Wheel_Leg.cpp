@@ -4,8 +4,6 @@
 #include "AP_Fly_Wheel_Leg.h"
 // 在 .cpp 中 include Backend.h（.h 只做前向声明，避免循环依赖）
 #include "AP_Fly_Wheel_Leg_Backend.h"
-#include <GCS_MAVLink/GCS.h>
-#include <GCS_MAVLink/GCS_MAVLink.h>
 #include <AP_Math/AP_Math.h>
 
 /**
@@ -75,7 +73,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _state{}
     , _balance_controller(nullptr)
     , _target_wheel_speed(0.0f)
-    , _target_yaw_rate(0.0f)
+    , _turn_command(0.0f)
     , _wheel_test_throttle_norm(0.0f)
     , _body_height_cmd_mm(0.0f)
     , _lift_cmd_mm(0.0f)
@@ -129,15 +127,13 @@ void AP_Fly_Wheel_Leg::update()
         return;
     }
 
-    // 读取遥控器输入，更新 _target_wheel_speed / _target_yaw_rate
+    // 读取遥控器输入，更新 _target_wheel_speed / _turn_command
     read_radio_input();
 
     // 双环 PID 平衡控制 + 驱动轮 PWM 输出
-    _balance_controller->set_targets(_target_wheel_speed, _target_yaw_rate);
+    _balance_controller->set_targets(_target_wheel_speed, _turn_command);
     _balance_controller->update();
 
-    // 发送自定义 MAVLink 状态数据（2Hz）
-    send_custom_mavlink_data();
 }
 
 /**
@@ -153,7 +149,7 @@ void AP_Fly_Wheel_Leg::read_radio_input()
         _body_height_cmd_mm = neutral_body_height_mm;
         _lift_cmd_mm        = 0.0f;
         _target_wheel_speed = 0.0f;
-        _target_yaw_rate  = 0.0f;
+        _turn_command = 0.0f;
         _wheel_test_throttle_norm = 0.0f;
         return;
     }
@@ -203,47 +199,15 @@ void AP_Fly_Wheel_Leg::read_radio_input()
 #endif
 
     // ====== 双环 PID 平衡目标（轮子）======
-    // 常规模式: 油门通道 → 目标轮速，偏航通道 → 目标偏航角速度
-    // 测试模式: 轮扭矩由 _wheel_test_throttle_norm 直接驱动，此处清零速度/偏航目标
+    // 常规模式: 油门通道 → 目标轮速，偏航通道 → 开环转向指令
+    // 测试模式: 轮扭矩由 _wheel_test_throttle_norm 直接驱动，此处清零速度/转向目标
     if (_wheel_test_mode.get() > 0) {
         _target_wheel_speed = 0.0f;
-        _target_yaw_rate = 0.0f;
+        _turn_command = 0.0f;
     } else {
         const float speed_max_rad_s = MAX(0.0f, _channel_params.speed_max.get());
-        const float yaw_rate_max_rad_s = MAX(0.0f, _channel_params.yaw_rate_max.get());
+        const float turn_command_max = MAX(0.0f, _channel_params.turn_command_max.get());
         _target_wheel_speed = throttle_norm * speed_max_rad_s;
-        _target_yaw_rate = yaw_norm * yaw_rate_max_rad_s;
-    }
-}
-
-/**
- * @brief 发送自定义MAVLink数据（2Hz）
- */
-void AP_Fly_Wheel_Leg::send_custom_mavlink_data()
-{
-    static uint32_t _last_custom_send_ms;
-    static const char name_enable[10]    = {'F','W','L','_','E','N',0,0,0,0};
-    static const char name_speed_tgt[10] = {'F','W','L','_','S','P','D','_','T','G'};
-
-    if (AP_HAL::millis() - _last_custom_send_ms < 500) {
-        return;
-    }
-    _last_custom_send_ms = AP_HAL::millis();
-
-    uint32_t time_boot_ms = AP_HAL::millis();
-
-    for (uint8_t i = 0; i < MAVLINK_COMM_NUM_BUFFERS; i++) {
-        if (!(GCS_MAVLINK::active_channel_mask() & (1U << i))) {
-            continue;
-        }
-        mavlink_channel_t chan = (mavlink_channel_t)(MAVLINK_COMM_0 + i);
-
-        mavlink_msg_named_value_int_send(
-            chan, time_boot_ms, name_enable,
-            (int32_t)(_enabled ? 1 : 0));
-
-        mavlink_msg_named_value_float_send(
-            chan, time_boot_ms, name_speed_tgt,
-            _target_wheel_speed);
+        _turn_command = yaw_norm * turn_command_max;
     }
 }
