@@ -2,7 +2,6 @@
 
 // 不再直接 include Backend.h，改用前向声明，避免循环依赖
 // AP_Fly_Wheel_Leg_Backend.h 会反向 include 本头文件
-#include "AP_Fly_Wheel_Leg_Leg.h"
 #include "AP_Fly_Wheel_Leg_Param.h"
 #include <AP_AHRS/AP_AHRS_View.h>
 #include <AP_HAL/AP_HAL_Boards.h>
@@ -56,18 +55,6 @@ public:
     // 使能状态控制
     bool enabled() const { return _enabled; }
 
-    // 控制输入接口
-    void set_target_wheel_speed(float wheel_speed) { _target_wheel_speed = wheel_speed; }
-    void set_target_yaw_rate(float yaw_rate) { _target_yaw_rate = yaw_rate; }
-
-    // ====== 单关节直接控制接口 ======
-    void set_leg_servo_angle(float angle_deg) { _leg_controller.set_servo_angle(angle_deg); }
-    void set_leg_servo_pwm(uint16_t pwm) { _leg_controller.set_servo_pwm(pwm); }
-
-    // 状态查询接口
-    float get_target_wheel_speed() const { return _target_wheel_speed; }
-    float get_target_yaw_rate() const { return _target_yaw_rate; }
-
     // 硬件接口访问（供 Backend 使用）
     AP_AHRS_View& get_ahrs()   { return *_ahrs; }
     AP_Motors&    get_motors() { return *_motors; }
@@ -88,14 +75,14 @@ private:
 
     // 使能状态
     AP_Int8 _enabled;
-
-    // 腿部控制目标（五连杆 2-DOF）
-    float _leg_height_angle;   // 调试缓存：当前基准机体高度命令(mm)
-    float _leg_roll_angle;     // 调试缓存：当前横滚高度偏置命令(mm)
+    AP_Int8 _wheel_test_mode;
+    AP_Float _wheel_test_torque_max;
+    AP_Float _wheel_test_throttle_param;
 
     // 双环 PID 平衡控制目标（轮子）
     float _target_wheel_speed; // 目标轮速 (rad/s)，来自俯仰通道(CH6)
     float _target_yaw_rate;    // 目标偏航角速率 (弧度/秒)
+    float _wheel_test_throttle_norm; // 轮部测试模式下的直通油门归一化值 [-1,1]
 
     float _body_height_cmd_mm; // 目标机体高度 (mm)，定义为轮轴中心到参考原点的z轴投影绝对值
     float _lift_cmd_mm;        // 横滚高度偏置 (mm)，正值会让右侧更高
@@ -108,7 +95,4 @@ private:
 
     // 遥控输入处理
     void read_radio_input();
-
-    // 五连杆腿控制
-    AP_FlyWheelLeg_Leg _leg_controller;
 };

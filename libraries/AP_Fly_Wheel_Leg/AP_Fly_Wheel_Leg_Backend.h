@@ -20,15 +20,6 @@ class AP_Fly_Wheel_Leg_DamiaoCAN;
 #define FWL_PWM_MIDDLE                   (1500)  // 中间PWM值
 #define FWL_PWM_MAX                      (2000)  // 最大PWM值
 
-// PWM 范围对应的扭矩范围
-#define FWL_TORQUE_MIN                   (-10.0f) // 最小扭矩
-#define FWL_TORQUE_MAX                   (10.0f)  // 最大扭矩
-
-// 关节数量定义（与仿真模型保持一致）
-#define FWL_SHORT_LEG1_JOINT_COUNT       (4)
-#define FWL_LONG_LEG_OUTSIDE_JOINT_COUNT (4)
-#define FWL_TIRE_JOINT_COUNT             (2)
-
 /**
  * @brief 飞轮腿平衡+转向控制器后端类（双环 PID）
  *
@@ -95,7 +86,6 @@ private:
 
     // ====== 初始化标志 ======
     bool     initialised;
-    uint32_t _init_ms;          // 初始化时间戳，用于启动稳定延迟
     uint32_t _last_log_ms;      // 上次日志输出时间
     float    _speed_i_term;     // 外环速度积分项（输出单位：rad）
     float    _pitch_i_term;     // 内环姿态积分项（输出单位：Nm）
@@ -110,15 +100,6 @@ private:
     float    _left_balance_torque_cmd;  // 平衡器输出的左轮扭矩命令 (Nm)
     float    _right_balance_torque_cmd; // 平衡器输出的右轮扭矩命令 (Nm)
     AP_Fly_Wheel_Leg_DamiaoCAN *_damiao_can;
-
-    // ====== 关节初始位姿 ======
-    // 主动杆: 相对机体；从动杆: 相对主动杆；轮子: 相对从动杆
-    Vector3f _active_rod_joint_pos[FWL_SHORT_LEG1_JOINT_COUNT];
-    Vector3f _active_rod_joint_rot[FWL_SHORT_LEG1_JOINT_COUNT];
-    Vector3f _passive_rod_joint_pos[FWL_LONG_LEG_OUTSIDE_JOINT_COUNT];
-    Vector3f _passive_rod_joint_rot[FWL_LONG_LEG_OUTSIDE_JOINT_COUNT];
-    Vector3f _tire_joint_pos[FWL_TIRE_JOINT_COUNT];
-    Vector3f _tire_joint_rot[FWL_TIRE_JOINT_COUNT];
 
     // ====== 内部函数 ======
     float clip(float v, float lo, float hi) const;
@@ -139,9 +120,6 @@ private:
     float    get_wheel_velocity(uint8_t encoder_index) const;
     float    get_body_wheel_speed() const;
 
-    bool     solve_leg_angle_from_length(float target_length_m, float foot_x_target_m,
-                                         float active_len_m, float passive_len_m,
-                                         float& angle_rad) const;
     bool     solve_leg_angle_from_height(float target_height_m, float foot_x_target_m,
                                          float active_len_m, float passive_len_m,
                                          float& angle_rad) const;
@@ -152,7 +130,6 @@ private:
     bool     damiao_enabled() const;
     bool     wheel_feedback_healthy(uint8_t index) const;
     float    get_torque_max() const;
-    float    get_wheel_radius() const;
     uint16_t get_pwm_min() const;
     uint16_t get_pwm_max() const;
 };

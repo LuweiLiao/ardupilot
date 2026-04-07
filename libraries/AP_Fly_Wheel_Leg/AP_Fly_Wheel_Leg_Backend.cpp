@@ -94,15 +94,18 @@ bool AP_Fly_Wheel_Leg_Backend::init()
         _damiao_can = NEW_NOTHROW AP_Fly_Wheel_Leg_DamiaoCAN(_frontend._damiao_params);
         if (_damiao_can != nullptr) {
             _damiao_can->begin();
+            hal.console->printf("[FWL] DamiaoCAN begin en=%d lid=%d rid=%d\n",
+                                (int)_frontend._damiao_params.enable.get(),
+                                (int)_frontend._damiao_params.left_id.get(),
+                                (int)_frontend._damiao_params.right_id.get());
         } else {
             hal.console->printf("[FWL] Failed to allocate Damiao CAN driver\n");
         }
     }
 #endif
     initialised  = true;
-    _init_ms     = AP_HAL::millis();
-    _last_log_ms = _init_ms;
-    _state.last_time_ms = _init_ms;
+    _last_log_ms = AP_HAL::millis();
+    _state.last_time_ms = _last_log_ms;
     reset_controllers();
     return true;
 }
@@ -410,81 +413,6 @@ bool AP_Fly_Wheel_Leg_Backend::leg_endpoint_from_angle(float angle_rad,
     return true;
 }
 
-// ================== 五连杆逆解 ==================
-bool AP_Fly_Wheel_Leg_Backend::solve_leg_angle_from_length(float target_length_m,
-                                                           float foot_x_target_m,
-                                                           float active_len_m,
-                                                           float passive_len_m,
-                                                           float& angle_rad) const
-{
-    // 输入参数：
-    // target_length_m:
-    //   目标腿长，单位 m。这里的腿长是“机体参考原点到轮轴中心”的距离。
-    // foot_x_target_m:
-    //   用于分支选择的目标前后位置，单位 m。它不直接决定长度，只决定同一腿长下选前支还是后支。
-    // active_len_m / passive_len_m:
-    //   主动杆/从动杆长度，单位 m。
-    //
-    // 输出参数：
-    // angle_rad:
-    //   该腿的主动关节命令角，单位 rad。
-    //
-    // 注意：
-    // 同一 target_length_m 可能存在两个几何解（前支/后支），因此本函数先按腿长二分，
-    // 再用 foot_x_target_m 从 ±q 两个候选中选出更接近目标前后位置的分支。
-    float q_lo = FWL_MODEL_ACTIVE_Q_MIN_RAD;
-    float q_hi = FWL_MODEL_ACTIVE_Q_MAX_RAD;
-
-    float x_lo = 0.0f, z_lo = 0.0f, len_lo = 0.0f;
-    float x_hi = 0.0f, z_hi = 0.0f, len_hi = 0.0f;
-    if (!leg_endpoint_from_angle(q_lo, active_len_m, passive_len_m, x_lo, z_lo, len_lo) ||
-        !leg_endpoint_from_angle(q_hi, active_len_m, passive_len_m, x_hi, z_hi, len_hi)) {
-        return false;
-    }
-
-    // 将目标腿长限制在当前几何可达区间内，避免逆解跑到机构不可达区域。
-    const float len_min = MIN(len_lo, len_hi);
-    const float len_max = MAX(len_lo, len_hi);
-    const float clamped_length = constrain_float(target_length_m, len_min, len_max);
-
-    for (uint8_t i = 0; i < 32; i++) {
-        const float q_mid = 0.5f * (q_lo + q_hi);
-        float x_mid = 0.0f, z_mid = 0.0f, len_mid = 0.0f;
-        if (!leg_endpoint_from_angle(q_mid, active_len_m, passive_len_m, x_mid, z_mid, len_mid)) {
-            return false;
-        }
-
-        if (len_mid > clamped_length) {
-            q_lo = q_mid;
-        } else {
-            q_hi = q_mid;
-        }
-    }
-
-    // 同一腿长存在前/后两个分支，用 foot_x_target_m 选择更接近的分支。
-    // 若这里几何参数、零位或 foot_x_target_m 设定与实物不一致，可能在低腿长区域跳支。
-    const float q_mag = fabsf(0.5f * (q_lo + q_hi));
-    const float q_candidates[2] = {-q_mag, q_mag};
-
-    float best_q = q_candidates[0];
-    float best_err = 1.0e9f;
-    for (float q_candidate : q_candidates) {
-        float foot_x = 0.0f, foot_z = 0.0f, leg_length = 0.0f;
-        if (!leg_endpoint_from_angle(q_candidate, active_len_m, passive_len_m,
-                                     foot_x, foot_z, leg_length)) {
-            continue;
-        }
-        const float err = fabsf(foot_x - foot_x_target_m);
-        if (err < best_err) {
-            best_err = err;
-            best_q = q_candidate;
-        }
-    }
-
-    angle_rad = best_q;
-    return true;
-}
-
 bool AP_Fly_Wheel_Leg_Backend::solve_leg_angle_from_height(float target_height_m,
                                                            float foot_x_target_m,
                                                            float active_len_m,
@@ -672,12 +600,27 @@ void AP_Fly_Wheel_Leg_Backend::update()
     pitch_rate = gyro_rad.y;
     yaw_rate   = gyro_rad.z;
     wheel_speed = get_body_wheel_speed();
+    const bool wheel_test_mode = _frontend._wheel_test_mode.get() > 0;
 
     float T_left_balance = 0.0f;
     float T_right_balance = 0.0f;
-    // 仿真调试阶段不做大俯仰角停控，保持控制器持续输出，便于观察闭环行为。
-    dualPIDBalance(pitch, pitch_rate, yaw_rate, wheel_speed, dt_s,
-                   T_left_balance, T_right_balance);
+    if (wheel_test_mode) {
+        const float test_torque_max = MAX(0.1f, _frontend._wheel_test_torque_max.get());
+        const float throttle_norm = constrain_float(_frontend._wheel_test_throttle_norm, -1.0f, 1.0f);
+        T_left_balance = throttle_norm * test_torque_max;
+        T_right_balance = throttle_norm * test_torque_max;
+        wheel_speed_target = 0.0f;
+        pitch_target = 0.0f;
+        _speed_error = 0.0f;
+        _balance_torque_cmd = 0.0f;
+        _turn_torque_cmd = 0.0f;
+        _left_balance_torque_cmd = T_left_balance;
+        _right_balance_torque_cmd = T_right_balance;
+    } else {
+        // 仿真调试阶段不做大俯仰角停控，保持控制器持续输出，便于观察闭环行为。
+        dualPIDBalance(pitch, pitch_rate, yaw_rate, wheel_speed, dt_s,
+                       T_left_balance, T_right_balance);
+    }
 
     // 左右轮方向参数用于统一“正扭矩/正轮速 = 机体前进”的符号约定。
     const int8_t tire_l_dir = _frontend._sys_params.TIRE_L_DIR.get();
@@ -690,13 +633,25 @@ void AP_Fly_Wheel_Leg_Backend::update()
     // simulation without depending on the vehicle arming state.
     motors_armed = true;
 #endif
+    if (wheel_test_mode) {
+        motors_armed = true;
+    }
 
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS
+    bool damiao_initialized = false;
+    bool damiao_tx_ok = false;
+    bool damiao_left_healthy = false;
+    bool damiao_right_healthy = false;
     if (_damiao_can != nullptr) {
+        damiao_initialized = _damiao_can->initialized();
+        damiao_left_healthy = _damiao_can->healthy(0);
+        damiao_right_healthy = _damiao_can->healthy(1);
         if (!motors_armed) {
             _damiao_can->stop();
         } else {
-            _damiao_can->send_torque(torque_left, torque_right);
+            damiao_tx_ok = wheel_test_mode ?
+                _damiao_can->send_torque_openloop(torque_left, torque_right) :
+                _damiao_can->send_torque(torque_left, torque_right);
         }
     } else
 #endif
@@ -705,34 +660,18 @@ void AP_Fly_Wheel_Leg_Backend::update()
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, torque_to_pwm(motors_armed ? torque_right : 0.0f));
     }
 
-    // 每秒打印一次调试信息
+    // 每秒打印一次反馈调试信息：
+    // 仅保留达妙链路状态和左右轮反馈速度，便于现场专注检查反馈链路。
     if (now_ms - _last_log_ms >= 1000U) {
         _last_log_ms = now_ms;
-        hal.console->printf("[FWL] h_cmd=%.1fmm roll_cmd=%.1fmm qr=%.2f ql=%.2f rb=%u rf=%u lb=%u lf=%u pitch=%.2f pitch_t=%.2f rate=%.2f ws=%.2f ws_t=%.2f ws_e=%.2f wl=%.2f wr=%.2f wbl=%.2f wbr=%.2f dl=%d dr=%d tb=%.2f ty=%.2f tbl=%.2f tbr=%.2f tl=%.2f tr=%.2f pwm_l=%u pwm_r=%u\n",
-                            _frontend._body_height_cmd_mm,
-                            _frontend._lift_cmd_mm,
-                            degrees(right_leg_angle_rad),
-                            degrees(left_leg_angle_rad),
-                            rb_pwm, rf_pwm, lb_pwm, lf_pwm,
-                            degrees(pitch),
-                            degrees(pitch_target),
-                            degrees(pitch_rate),
-                            wheel_speed,
-                            wheel_speed_target,
-                            _speed_error,
+        hal.console->printf("[FWL] dm_init=%d dm_tx=%d dm_hl=%d dm_hr=%d wl=%.2f wr=%.2f ws=%.2f\r\n",
+                            (int)damiao_initialized,
+                            (int)damiao_tx_ok,
+                            (int)damiao_left_healthy,
+                            (int)damiao_right_healthy,
                             _left_wheel_speed_raw,
                             _right_wheel_speed_raw,
-                            _left_wheel_speed_body,
-                            _right_wheel_speed_body,
-                            (int)_frontend._sys_params.TIRE_L_DIR.get(),
-                            (int)_frontend._sys_params.TIRE_R_DIR.get(),
-                            _balance_torque_cmd,
-                            _turn_torque_cmd,
-                            _left_balance_torque_cmd,
-                            _right_balance_torque_cmd,
-                            torque_left,
-                            torque_right,
-                            torque_to_pwm(torque_left), torque_to_pwm(torque_right));
+                            wheel_speed);
     }
 }
 
@@ -787,15 +726,6 @@ float AP_Fly_Wheel_Leg_Backend::get_torque_max() const
     }
     const float torque_max = _channel_params->torque_max.get();
     return (torque_max > 0.0f) ? torque_max : FWL_MAX_TORQUE_Nm;
-}
-
-float AP_Fly_Wheel_Leg_Backend::get_wheel_radius() const
-{
-    if (_channel_params == nullptr) {
-        return 0.0625f;
-    }
-    const float radius = _channel_params->wheel_radius.get();
-    return (radius > 0.0f) ? radius : 0.0625f;
 }
 
 uint16_t AP_Fly_Wheel_Leg_Backend::get_pwm_min() const

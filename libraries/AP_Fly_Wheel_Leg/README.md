@@ -58,7 +58,7 @@
 
 - `dualPIDBalance()`：双环 PID 的主体。
 - `update_leg_pose()`：按目标机体高度和横滚偏置算左右腿关节角，再转 PWM。
-- `solve_leg_angle_from_length()`：五连杆逆解。
+- `solve_leg_angle_from_height()`：按目标机体高度做五连杆逆解。
 - `leg_endpoint_from_angle()`：五连杆前向几何。
 - `update()`：整套控制循环总入口。
 
@@ -73,16 +73,6 @@
 - `SYS_`：机构参数和方向参数，例如主动杆长度、从动杆长度、舵机方向、轮子方向、足端前后偏移等。
 
 如果仿真里腿的长度、舵机方向、轮子正反转不对，优先看 `SYS_` 参数。
-
-### `AP_Fly_Wheel_Leg_Leg.h/.cpp`
-
-这个类目前更像一个遗留/调试辅助模块，提供单舵机直接角度控制或直接 PWM 控制。
-
-需要特别记住：
-
-- 主控制流程现在并不依赖 `AP_FlyWheelLeg_Leg::update()`。
-- 当前真正驱动四个腿舵机输出的是 `AP_Fly_Wheel_Leg_Backend::update_leg_pose()`。
-- 也就是说，这个 `Leg` 类现在不是主通路，更像早期调试接口或保留接口。
 
 ## 当前输出通道含义
 

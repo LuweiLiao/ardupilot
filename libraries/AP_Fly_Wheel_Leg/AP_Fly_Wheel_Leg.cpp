@@ -21,6 +21,28 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("ENABLE", 1, AP_Fly_Wheel_Leg, _enabled, 1),
 
+    // @Param: TEST
+    // @DisplayName: 轮部直通测试模式
+    // @Description: 置1后关闭自平衡，固定腿部高度，油门直接映射为左右轮相同扭矩，便于测试达妙CAN链路
+    // @Values: 0:Disabled,1:Enabled
+    // @User: Advanced
+    AP_GROUPINFO("TEST", 2, AP_Fly_Wheel_Leg, _wheel_test_mode, 0),
+
+    // @Param: TEST_TAU
+    // @DisplayName: 轮部测试最大扭矩
+    // @Description: 轮部直通测试模式下，油门满量程对应的单侧电机最大扭矩
+    // @Units: Nm
+    // @Range: 0.1 20
+    // @User: Advanced
+    AP_GROUPINFO("TEST_TAU", 3, AP_Fly_Wheel_Leg, _wheel_test_torque_max, 2.0f),
+
+    // @Param: TEST_THR
+    // @DisplayName: 轮部测试固定油门
+    // @Description: 轮部直通测试模式下，若未配置油门遥控通道，则使用该参数作为固定油门输入，范围为-1到1
+    // @Range: -1 1
+    // @User: Advanced
+    AP_GROUPINFO("TEST_THR", 4, AP_Fly_Wheel_Leg, _wheel_test_throttle_param, 0.0f),
+
     // 控制参数组 (10-20)
     // @Group: CTL_
     // @Description: 双环PID平衡控制参数
@@ -52,10 +74,9 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _motors(nullptr)
     , _state{}
     , _balance_controller(nullptr)
-    , _leg_height_angle(0.0f)
-    , _leg_roll_angle(0.0f)
     , _target_wheel_speed(0.0f)
     , _target_yaw_rate(0.0f)
+    , _wheel_test_throttle_norm(0.0f)
     , _body_height_cmd_mm(0.0f)
     , _lift_cmd_mm(0.0f)
 {
@@ -87,10 +108,6 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors)
         return false;
     }
     _balance_controller->set_params(&_ctrl_params, &_channel_params);
-
-    // 初始化腿部关节控制器
-    _leg_controller.set_params(&_sys_params, &_channel_params);
-    _leg_controller.set_servo_angle(0.0f);
 
     hal.console->printf("[FlyWheelLeg] Dual PID Balance Controller - Init OK!\n");
     return true;
@@ -129,22 +146,23 @@ void AP_Fly_Wheel_Leg::update()
 void AP_Fly_Wheel_Leg::read_radio_input()
 {
     const float neutral_body_height_mm = 80.0f;
+    const bool wheel_test_without_rc = (_wheel_test_mode.get() > 0) && (_channel_params.throttle_channel <= 0);
 
     // 遥控器故障保护检测
-    if (rc().in_rc_failsafe()) {
-        _leg_height_angle = 0.0f;
-        _leg_roll_angle   = 0.0f;
+    if (rc().in_rc_failsafe() && !wheel_test_without_rc) {
         _body_height_cmd_mm = neutral_body_height_mm;
         _lift_cmd_mm        = 0.0f;
         _target_wheel_speed = 0.0f;
         _target_yaw_rate  = 0.0f;
+        _wheel_test_throttle_norm = 0.0f;
         return;
     }
 
     // 读取各通道（hal.rcin 直读，通道号无效时默认 1500）
     // [0]=油门(前进/后退目标轮速)  [1]=俯仰(暂未使用)  [2]=偏航(差速转向)
+    const bool has_throttle_channel = _channel_params.throttle_channel > 0;
     uint16_t input_chan[3] = {
-        (_channel_params.throttle_channel > 0) ? hal.rcin->read(_channel_params.throttle_channel - 1) : (uint16_t)1500,
+        has_throttle_channel ? hal.rcin->read(_channel_params.throttle_channel - 1) : (uint16_t)1500,
         (_channel_params.pitch_channel    > 0) ? hal.rcin->read(_channel_params.pitch_channel    - 1) : (uint16_t)1500,
         (_channel_params.yaw_channel      > 0) ? hal.rcin->read(_channel_params.yaw_channel      - 1) : (uint16_t)1500,
     };
@@ -155,8 +173,14 @@ void AP_Fly_Wheel_Leg::read_radio_input()
         }
     }
 
-    const float throttle_norm = ((float)input_chan[0] - 1500.0f) / 500.0f;
+    float throttle_norm = ((float)input_chan[0] - 1500.0f) / 500.0f;
     const float yaw_norm      = ((float)input_chan[2] - 1500.0f) / 500.0f;
+    throttle_norm = constrain_float(throttle_norm, -1.0f, 1.0f);
+    if (_wheel_test_mode.get() > 0 && !has_throttle_channel) {
+        _wheel_test_throttle_norm = constrain_float(_wheel_test_throttle_param.get(), -1.0f, 1.0f);
+    } else {
+        _wheel_test_throttle_norm = throttle_norm;
+    }
 
     // ====== 腿部控制（五连杆 2-DOF）======
     // CH_HGH: 基准机体高度(mm)
@@ -178,16 +202,18 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     _lift_cmd_mm = roll_bias_base_mm;
 #endif
 
-    // 保留旧成员，仅用于调试与地面站观测。
-    _leg_height_angle = _body_height_cmd_mm;
-    _leg_roll_angle   = _lift_cmd_mm;
-
     // ====== 双环 PID 平衡目标（轮子）======
-    // 油门通道 → 目标轮速，偏航通道 → 目标偏航角速度
-    const float speed_max_rad_s = MAX(0.0f, _channel_params.speed_max.get());
-    const float yaw_rate_max_rad_s = MAX(0.0f, _channel_params.yaw_rate_max.get());
-    _target_wheel_speed = throttle_norm * speed_max_rad_s;
-    _target_yaw_rate = yaw_norm * yaw_rate_max_rad_s;
+    // 常规模式: 油门通道 → 目标轮速，偏航通道 → 目标偏航角速度
+    // 测试模式: 轮扭矩由 _wheel_test_throttle_norm 直接驱动，此处清零速度/偏航目标
+    if (_wheel_test_mode.get() > 0) {
+        _target_wheel_speed = 0.0f;
+        _target_yaw_rate = 0.0f;
+    } else {
+        const float speed_max_rad_s = MAX(0.0f, _channel_params.speed_max.get());
+        const float yaw_rate_max_rad_s = MAX(0.0f, _channel_params.yaw_rate_max.get());
+        _target_wheel_speed = throttle_norm * speed_max_rad_s;
+        _target_yaw_rate = yaw_norm * yaw_rate_max_rad_s;
+    }
 }
 
 /**

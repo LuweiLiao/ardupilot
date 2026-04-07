@@ -23,6 +23,7 @@ public:
     void handle_frame(AP_HAL::CANFrame &frame) override;
 
     bool send_torque(float left_torque_nm, float right_torque_nm);
+    bool send_torque_openloop(float left_torque_nm, float right_torque_nm);
     void stop();
 
     bool healthy(uint8_t motor_index) const;
@@ -40,10 +41,12 @@ private:
     };
 
     uint8_t motor_id(uint8_t motor_index) const;
+    bool ensure_enabled();
     bool send_special(uint8_t motor_id, SpecialCommand cmd);
     bool send_mit_command(uint8_t motor_id, float position_rad, float velocity_rad_s,
                           float kp, float kd, float torque_nm);
     bool send_torque_for_index(uint8_t motor_index, float torque_nm);
+    bool send_torque_for_index_openloop(uint8_t motor_index, float torque_nm);
     static uint32_t float_to_uint(float value, float value_min, float value_max, uint8_t bits);
     static float uint_to_float(uint32_t value, float value_min, float value_max, uint8_t bits);
 

@@ -101,19 +101,48 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque_for_index(uint8_t motor_index, floa
                             constrain_float(torque_nm, -torque_limit, torque_limit));
 }
 
-bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque(float left_torque_nm, float right_torque_nm)
+bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque_for_index_openloop(uint8_t motor_index, float torque_nm)
 {
-    if (!_motors_enabled) {
-        _motors_enabled = send_special(motor_id(0), SpecialCommand::Enable) &&
-                          send_special(motor_id(1), SpecialCommand::Enable);
-        if (!_motors_enabled) {
-            return false;
-        }
-        hal.scheduler->delay_microseconds(2000);
+    const float torque_limit = MAX(0.01f, _params.torque_max.get());
+    return send_mit_command(motor_id(motor_index),
+                            0.0f,
+                            0.0f,
+                            0.0f,
+                            0.0f,
+                            constrain_float(torque_nm, -torque_limit, torque_limit));
+}
+
+bool AP_Fly_Wheel_Leg_DamiaoCAN::ensure_enabled()
+{
+    if (_motors_enabled) {
+        return true;
     }
 
+    _motors_enabled = send_special(motor_id(0), SpecialCommand::Enable) &&
+                      send_special(motor_id(1), SpecialCommand::Enable);
+    if (_motors_enabled) {
+        hal.scheduler->delay_microseconds(2000);
+    }
+    return _motors_enabled;
+}
+
+bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque(float left_torque_nm, float right_torque_nm)
+{
+    if (!ensure_enabled()) {
+        return false;
+    }
     const bool left_ok = send_torque_for_index(0, left_torque_nm);
     const bool right_ok = send_torque_for_index(1, right_torque_nm);
+    return left_ok && right_ok;
+}
+
+bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque_openloop(float left_torque_nm, float right_torque_nm)
+{
+    if (!ensure_enabled()) {
+        return false;
+    }
+    const bool left_ok = send_torque_for_index_openloop(0, left_torque_nm);
+    const bool right_ok = send_torque_for_index_openloop(1, right_torque_nm);
     return left_ok && right_ok;
 }
 
@@ -177,9 +206,10 @@ void AP_Fly_Wheel_Leg_DamiaoCAN::handle_frame(AP_HAL::CANFrame &frame)
     }
 
     const uint16_t frame_id = frame.id & AP_HAL::CANFrame::MaskStdID;
+    const uint8_t feedback_id = frame.data[0] & 0x0F;
     int8_t motor_index = -1;
     for (uint8_t i = 0; i < motor_count; i++) {
-        if (frame_id == motor_id(i) || frame.data[0] == motor_id(i)) {
+        if (frame_id == motor_id(i) || feedback_id == motor_id(i)) {
             motor_index = i;
             break;
         }
