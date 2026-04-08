@@ -7,12 +7,14 @@
 
 extern const AP_HAL::HAL& hal;
 
+// 构造达妙 CAN 驱动对象，保存参数引用并初始化基类 CANSensor 名称。
 AP_Fly_Wheel_Leg_DamiaoCAN::AP_Fly_Wheel_Leg_DamiaoCAN(const AP_Fly_Wheel_Leg_Damiao_Params &params) :
     CANSensor("DamiaoMIT"),
     _params(params)
 {
 }
 
+// 注册 Damiao MIT 协议驱动，使本对象开始接收和发送对应 CAN 报文。
 void AP_Fly_Wheel_Leg_DamiaoCAN::begin()
 {
     if (_started) {
@@ -22,6 +24,7 @@ void AP_Fly_Wheel_Leg_DamiaoCAN::begin()
     register_driver(AP_CAN::Protocol::DamiaoMIT);
 }
 
+// 根据内部左右电机索引返回用户配置的 CAN ID。
 uint8_t AP_Fly_Wheel_Leg_DamiaoCAN::motor_id(uint8_t motor_index) const
 {
     if (motor_index == 0) {
@@ -30,6 +33,7 @@ uint8_t AP_Fly_Wheel_Leg_DamiaoCAN::motor_id(uint8_t motor_index) const
     return MAX(1, (int)_params.right_id.get());
 }
 
+// 发送达妙 MIT 特殊命令帧，用于使能、失能和置零。
 bool AP_Fly_Wheel_Leg_DamiaoCAN::send_special(uint8_t id, SpecialCommand cmd)
 {
     uint8_t payload[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, (uint8_t)cmd};
@@ -37,6 +41,7 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::send_special(uint8_t id, SpecialCommand cmd)
     return write_frame(frame, 10000);
 }
 
+// 将浮点量按 MIT 协议给定量程映射为无符号整数，便于打包进 CAN 报文。
 uint32_t AP_Fly_Wheel_Leg_DamiaoCAN::float_to_uint(float value, float value_min, float value_max, uint8_t bits)
 {
     const float clamped = constrain_float(value, value_min, value_max);
@@ -48,6 +53,7 @@ uint32_t AP_Fly_Wheel_Leg_DamiaoCAN::float_to_uint(float value, float value_min,
     return (uint32_t)lrintf((clamped - value_min) * (float)max_int / span);
 }
 
+// 将 MIT 协议反馈中的无符号整数还原为物理量浮点值。
 float AP_Fly_Wheel_Leg_DamiaoCAN::uint_to_float(uint32_t value, float value_min, float value_max, uint8_t bits)
 {
     const float span = value_max - value_min;
@@ -58,6 +64,7 @@ float AP_Fly_Wheel_Leg_DamiaoCAN::uint_to_float(uint32_t value, float value_min,
     return ((float)value * span / (float)max_int) + value_min;
 }
 
+// 按达妙 MIT 协议格式打包并发送一帧位置/速度/Kp/Kd/力矩复合控制命令。
 bool AP_Fly_Wheel_Leg_DamiaoCAN::send_mit_command(uint8_t id, float position_rad,
                                                   float velocity_rad_s, float kp, float kd,
                                                   float torque_nm)
@@ -88,6 +95,7 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::send_mit_command(uint8_t id, float position_rad
     return write_frame(frame, 10000);
 }
 
+// 向指定索引电机发送闭环力矩命令，位置和速度给零，Kp/Kd 使用参数表中的固定值。
 bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque_for_index(uint8_t motor_index, float torque_nm)
 {
     const float torque_limit = MAX(0.01f, _params.torque_max.get());
@@ -101,6 +109,7 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque_for_index(uint8_t motor_index, floa
                             constrain_float(torque_nm, -torque_limit, torque_limit));
 }
 
+// 向指定索引电机发送开环力矩命令，位置/速度/Kp/Kd 全部置零，仅保留力矩通道。
 bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque_for_index_openloop(uint8_t motor_index, float torque_nm)
 {
     const float torque_limit = MAX(0.01f, _params.torque_max.get());
@@ -112,6 +121,7 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque_for_index_openloop(uint8_t motor_in
                             constrain_float(torque_nm, -torque_limit, torque_limit));
 }
 
+// 确保左右轮电机已经发送过 Enable 命令；未使能时先统一使能一次。
 bool AP_Fly_Wheel_Leg_DamiaoCAN::ensure_enabled()
 {
     if (_motors_enabled) {
@@ -126,6 +136,7 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::ensure_enabled()
     return _motors_enabled;
 }
 
+// 对左右轮同时发送闭环力矩命令，供正常自平衡模式使用。
 bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque(float left_torque_nm, float right_torque_nm)
 {
     if (!ensure_enabled()) {
@@ -136,6 +147,7 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque(float left_torque_nm, float right_t
     return left_ok && right_ok;
 }
 
+// 对左右轮同时发送开环力矩命令，供直通测试模式使用。
 bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque_openloop(float left_torque_nm, float right_torque_nm)
 {
     if (!ensure_enabled()) {
@@ -146,6 +158,7 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::send_torque_openloop(float left_torque_nm, floa
     return left_ok && right_ok;
 }
 
+// 停止电机输出：先发零力矩，再发送 Disable 命令，并清除本地使能状态。
 void AP_Fly_Wheel_Leg_DamiaoCAN::stop()
 {
     if (!_motors_enabled) {
@@ -159,6 +172,7 @@ void AP_Fly_Wheel_Leg_DamiaoCAN::stop()
     _motors_enabled = false;
 }
 
+// 判断指定电机的反馈是否健康，即是否收到过报文且距离最近一次反馈未超时。
 bool AP_Fly_Wheel_Leg_DamiaoCAN::healthy(uint8_t motor_index) const
 {
     if (motor_index >= motor_count) {
@@ -172,6 +186,7 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::healthy(uint8_t motor_index) const
     return AP_HAL::millis() - _state[motor_index].last_update_ms <= timeout_ms;
 }
 
+// 读取指定电机最近一次反馈的转速，单位 rad/s。
 float AP_Fly_Wheel_Leg_DamiaoCAN::get_velocity(uint8_t motor_index) const
 {
     if (motor_index >= motor_count) {
@@ -181,6 +196,7 @@ float AP_Fly_Wheel_Leg_DamiaoCAN::get_velocity(uint8_t motor_index) const
     return _state[motor_index].velocity_rad_s;
 }
 
+// 读取指定电机最近一次反馈的位置，单位 rad。
 float AP_Fly_Wheel_Leg_DamiaoCAN::get_position(uint8_t motor_index) const
 {
     if (motor_index >= motor_count) {
@@ -190,6 +206,7 @@ float AP_Fly_Wheel_Leg_DamiaoCAN::get_position(uint8_t motor_index) const
     return _state[motor_index].position_rad;
 }
 
+// 读取指定电机最近一次反馈的实际力矩，单位 Nm。
 float AP_Fly_Wheel_Leg_DamiaoCAN::get_torque(uint8_t motor_index) const
 {
     if (motor_index >= motor_count) {
@@ -199,6 +216,7 @@ float AP_Fly_Wheel_Leg_DamiaoCAN::get_torque(uint8_t motor_index) const
     return _state[motor_index].torque_nm;
 }
 
+// 处理收到的达妙反馈帧，按 MIT 协议解包位置、速度和力矩并刷新本地状态。
 void AP_Fly_Wheel_Leg_DamiaoCAN::handle_frame(AP_HAL::CANFrame &frame)
 {
     if (frame.dlc < 6 || frame.isExtended() || frame.isErrorFrame() || frame.isRemoteTransmissionRequest()) {
