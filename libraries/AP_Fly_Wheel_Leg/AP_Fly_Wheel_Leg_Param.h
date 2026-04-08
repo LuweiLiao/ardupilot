@@ -44,13 +44,7 @@ public:
     AP_Int8 enable;
     AP_Int8 left_id;
     AP_Int8 right_id;
-    AP_Float pos_max;
     AP_Float vel_max;
-    AP_Float kp_max;
-    AP_Float kd_max;
-    AP_Float torque_max;
-    AP_Float cmd_kp;
-    AP_Float cmd_kd;
     AP_Int16 feedback_timeout_ms;
 };
 

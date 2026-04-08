@@ -120,7 +120,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
 };
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_Damiao_Params::var_info[] = {
-    // @Description: 是否启用达妙 MIT CAN 轮电机驱动
+    // @Description: 是否启用达妙轮电机 CAN 速度协议驱动
     // @Values: 0:Disabled,1:Enabled
     AP_GROUPINFO("EN", 1, AP_Fly_Wheel_Leg_Damiao_Params, enable, 0),
     // @Description: 左轮达妙电机 CAN ID
@@ -129,26 +129,12 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_Damiao_Params::var_info[] = {
     // @Description: 右轮达妙电机 CAN ID
     // @Range: 1 127
     AP_GROUPINFO("R_ID", 3, AP_Fly_Wheel_Leg_Damiao_Params, right_id, 2),
-    // @Description: MIT 协议位置量程绝对值
-    // @Units: rad
-    AP_GROUPINFO("POS_MX", 4, AP_Fly_Wheel_Leg_Damiao_Params, pos_max, 12.5f),
-    // @Description: MIT 协议速度量程绝对值
+    // @Description: 速度协议命令速度绝对值上限
     // @Units: rad/s
-    AP_GROUPINFO("VEL_MX", 5, AP_Fly_Wheel_Leg_Damiao_Params, vel_max, 30.0f),
-    // @Description: MIT 协议 Kp 量程上限
-    AP_GROUPINFO("KP_MX", 6, AP_Fly_Wheel_Leg_Damiao_Params, kp_max, 500.0f),
-    // @Description: MIT 协议 Kd 量程上限
-    AP_GROUPINFO("KD_MX", 7, AP_Fly_Wheel_Leg_Damiao_Params, kd_max, 5.0f),
-    // @Description: MIT 协议扭矩量程绝对值
-    // @Units: Nm
-    AP_GROUPINFO("T_MX", 8, AP_Fly_Wheel_Leg_Damiao_Params, torque_max, 18.0f),
-    // @Description: 发送 MIT 命令时使用的固定 Kp
-    AP_GROUPINFO("CMD_KP", 9, AP_Fly_Wheel_Leg_Damiao_Params, cmd_kp, 0.0f),
-    // @Description: 发送 MIT 命令时使用的固定 Kd
-    AP_GROUPINFO("CMD_KD", 10, AP_Fly_Wheel_Leg_Damiao_Params, cmd_kd, 0.3f),
+    AP_GROUPINFO("VEL_MX", 4, AP_Fly_Wheel_Leg_Damiao_Params, vel_max, 30.0f),
     // @Description: 达妙反馈超时时间
     // @Units: ms
-    AP_GROUPINFO("FB_TO", 12, AP_Fly_Wheel_Leg_Damiao_Params, feedback_timeout_ms, 100),
+    AP_GROUPINFO("FB_TO", 5, AP_Fly_Wheel_Leg_Damiao_Params, feedback_timeout_ms, 100),
     AP_GROUPEND
 };
 

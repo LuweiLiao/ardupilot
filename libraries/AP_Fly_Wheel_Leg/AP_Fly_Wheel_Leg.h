@@ -72,14 +72,12 @@ private:
 
     // 使能状态
     AP_Int8 _enabled;
-    AP_Int8 _wheel_test_mode;
-    AP_Float _wheel_test_torque_max;
-    AP_Float _wheel_test_throttle_param;
+    AP_Int8 _wheel_speed_test_mode;
+    AP_Float _wheel_test_speed_cmd;
 
     // 双环 PID 平衡控制目标（轮子）
     float _target_wheel_speed; // 目标轮速 (rad/s)
     float _turn_command;       // 开环转向指令幅值
-    float _wheel_test_throttle_norm; // 轮部测试模式下的直通油门归一化值 [-1,1]
 
     float _body_height_cmd_mm; // 目标机体高度 (mm)，定义为轮轴中心到参考原点的z轴投影绝对值
     float _lift_cmd_mm;        // 横滚高度偏置 (mm)，正值会让右侧更高
@@ -88,7 +86,7 @@ private:
     AP_Fly_Wheel_Leg_CTRL_Params    _ctrl_params;    // 双环 PID 控制参数
     AP_Fly_Wheel_Leg_CHANNEL_Params _channel_params; // 通道配置
     AP_Fly_Wheel_Leg_SYS_Params     _sys_params;     // 机构参数
-    AP_Fly_Wheel_Leg_Damiao_Params  _damiao_params;  // 达妙 MIT CAN 轮电机参数
+    AP_Fly_Wheel_Leg_Damiao_Params  _damiao_params;  // 达妙 CAN 速度协议轮电机参数
 
     // 遥控输入处理
     void read_radio_input();

@@ -190,7 +190,7 @@
 - 读取油门/俯仰/偏航通道
 - 死区处理
 - 归一化成 `[-1, 1]`
-- 在测试模式下决定 `_wheel_test_throttle_norm`
+- 在速度测试模式下决定 `_wheel_speed_test_input_norm`
 
 ### 5.3 再看腿部目标是怎么生成的
 
@@ -216,11 +216,11 @@
 - 常规模式：
   - 油门映射到 `_target_wheel_speed`
   - 偏航映射到 `_turn_command`
-- 测试模式：
+- 速度测试模式：
   - 不走速度环
   - `_target_wheel_speed = 0`
   - `_turn_command = 0`
-  - 轮扭矩后面直接由 `_wheel_test_throttle_norm` 驱动
+  - 左右轮速度命令后面直接由 `_wheel_speed_test_input_norm` 驱动
 
 看完 `read_radio_input()`，你就知道前端到底给 backend 准备了什么目标量。
 
@@ -242,7 +242,7 @@
 3. `SYS_`
    机构参数和方向参数
 4. `DM_`
-   达妙电机 MIT/CAN 参数
+   达妙电机 CAN 速度协议参数
 
 如果不先看参数定义，后面看到 `pitch_kp`、`TIRE_L_DIR`、`DM_KP_MX` 这一类量会很容易混。
 
@@ -296,7 +296,7 @@
 
 建议按下面顺序读：
 
-1. `compute_turn_torque()`
+1. `compute_turn_speed()`
 2. `dualPIDBalance()`
 3. `get_wheel_velocity()`
 4. `get_body_wheel_speed()`
@@ -308,10 +308,10 @@
 - `AP_Fly_Wheel_Leg_Backend.cpp:240`
 - `AP_Fly_Wheel_Leg_Backend.cpp:260`
 
-### 8.1 `compute_turn_torque()` 看什么
+### 8.1 `compute_turn_speed()` 看什么
 
 当前阶段这部分先按开环差速使用。
-`turn_command` 本质上是偏航通道生成的转向指令幅值，经过 `k_turn` 直接映射成左右轮差动扭矩。
+`turn_command` 本质上是偏航通道生成的转向指令幅值，经过 `k_turn` 直接映射成左右轮差动速度。
 
 也就是说：
 
@@ -325,9 +325,9 @@
 1. 外环：
    `wheel_speed_target - wheel_speed` -> `pitch_target`
 2. 内环：
-   `pitch_target - pitch` -> `balance_torque`
+   `pitch_target - pitch` -> `balance_speed`
 3. 转向通道：
-   `turn_command` 开环映射 -> `turn_torque`
+   `turn_command` 开环映射 -> `turn_speed`
 4. 混合左右轮输出：
    - 左轮：`balance_torque - turn_torque`
    - 右轮：`balance_torque + turn_torque`
@@ -540,9 +540,9 @@
 建议按下面顺序读：
 
 1. `begin()`
-2. `send_mit_command()`
+2. `send_speed_for_index()`
 3. `ensure_enabled()`
-4. `send_torque()` / `send_torque_openloop()`
+4. `send_speed()`
 5. `handle_frame()`
 6. `healthy()` / `get_velocity()`
 
@@ -559,8 +559,8 @@
 
 ### 11.1 命令是怎么发出去的
 
-`send_mit_command()` 负责 MIT 协议打包。
-`send_torque()` 和 `send_torque_openloop()` 负责把左右轮扭矩命令发出去。
+`send_speed_for_index()` 负责按速度协议打包单轮速度命令。
+`send_speed()` 负责把左右轮速度命令发出去。
 
 ### 11.2 电机是怎么使能的
 

@@ -20,26 +20,19 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
     AP_GROUPINFO("ENABLE", 1, AP_Fly_Wheel_Leg, _enabled, 1),
 
     // @Param: TEST
-    // @DisplayName: 轮部直通测试模式
-    // @Description: 置1后关闭自平衡，固定腿部高度，油门直接映射为左右轮相同扭矩，便于测试达妙CAN链路
+    // @DisplayName: 轮部速度测试模式
+    // @Description: 置1后关闭自平衡，固定腿部高度，直接使用 TEST_SPD 作为左右轮测试速度命令，便于测试达妙CAN速度链路
     // @Values: 0:Disabled,1:Enabled
     // @User: Advanced
-    AP_GROUPINFO("TEST", 2, AP_Fly_Wheel_Leg, _wheel_test_mode, 0),
+    AP_GROUPINFO("TEST", 2, AP_Fly_Wheel_Leg, _wheel_speed_test_mode, 0),
 
-    // @Param: TEST_TAU
-    // @DisplayName: 轮部测试最大扭矩
-    // @Description: 轮部直通测试模式下，油门满量程对应的单侧电机最大扭矩
-    // @Units: Nm
-    // @Range: 0.1 20
+    // @Param: TEST_SPD
+    // @DisplayName: 轮部测试速度
+    // @Description: 轮部速度测试模式下直接发送给左右轮的目标速度命令，正负号决定前进或后退
+    // @Units: rad/s
+    // @Range: -30 30
     // @User: Advanced
-    AP_GROUPINFO("TEST_TAU", 3, AP_Fly_Wheel_Leg, _wheel_test_torque_max, 2.0f),
-
-    // @Param: TEST_THR
-    // @DisplayName: 轮部测试固定油门
-    // @Description: 轮部直通测试模式下，若未配置油门遥控通道，则使用该参数作为固定油门输入，范围为-1到1
-    // @Range: -1 1
-    // @User: Advanced
-    AP_GROUPINFO("TEST_THR", 4, AP_Fly_Wheel_Leg, _wheel_test_throttle_param, 0.0f),
+    AP_GROUPINFO("TEST_SPD", 3, AP_Fly_Wheel_Leg, _wheel_test_speed_cmd, 0.0f),
 
     // 控制参数组 (10-20)
     // @Group: CTL_
@@ -58,7 +51,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
 
     // 达妙轮电机参数组 (40-50)
     // @Group: DM_
-    // @Description: 达妙 MIT CAN 轮电机参数
+    // @Description: 达妙 CAN 速度协议轮电机参数
     AP_SUBGROUPINFO(_damiao_params, "DM_", 40, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_Damiao_Params),
 
     AP_GROUPEND
@@ -74,7 +67,6 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _balance_controller(nullptr)
     , _target_wheel_speed(0.0f)
     , _turn_command(0.0f)
-    , _wheel_test_throttle_norm(0.0f)
     , _body_height_cmd_mm(0.0f)
     , _lift_cmd_mm(0.0f)
 {
@@ -142,15 +134,14 @@ void AP_Fly_Wheel_Leg::update()
 void AP_Fly_Wheel_Leg::read_radio_input()
 {
     const float neutral_body_height_mm = 80.0f;
-    const bool wheel_test_without_rc = (_wheel_test_mode.get() > 0) && (_channel_params.throttle_channel <= 0);
+    const bool wheel_speed_test_mode = (_wheel_speed_test_mode.get() > 0);
 
     // 遥控器故障保护检测
-    if (rc().in_rc_failsafe() && !wheel_test_without_rc) {
+    if (rc().in_rc_failsafe() && !wheel_speed_test_mode) {
         _body_height_cmd_mm = neutral_body_height_mm;
         _lift_cmd_mm        = 0.0f;
         _target_wheel_speed = 0.0f;
         _turn_command = 0.0f;
-        _wheel_test_throttle_norm = 0.0f;
         return;
     }
 
@@ -172,11 +163,6 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     float throttle_norm = ((float)input_chan[0] - 1500.0f) / 500.0f;
     const float yaw_norm      = ((float)input_chan[2] - 1500.0f) / 500.0f;
     throttle_norm = constrain_float(throttle_norm, -1.0f, 1.0f);
-    if (_wheel_test_mode.get() > 0 && !has_throttle_channel) {
-        _wheel_test_throttle_norm = constrain_float(_wheel_test_throttle_param.get(), -1.0f, 1.0f);
-    } else {
-        _wheel_test_throttle_norm = throttle_norm;
-    }
 
     // ====== 腿部控制（五连杆 2-DOF）======
     // CH_HGH: 基准机体高度(mm)
@@ -200,8 +186,8 @@ void AP_Fly_Wheel_Leg::read_radio_input()
 
     // ====== 双环 PID 平衡目标（轮子）======
     // 常规模式: 油门通道 → 目标轮速，偏航通道 → 开环转向指令
-    // 测试模式: 轮扭矩由 _wheel_test_throttle_norm 直接驱动，此处清零速度/转向目标
-    if (_wheel_test_mode.get() > 0) {
+    // 速度测试模式: 后端直接用 TEST_SPD 生成轮速命令，此处清零闭环目标
+    if (wheel_speed_test_mode) {
         _target_wheel_speed = 0.0f;
         _turn_command = 0.0f;
     } else {

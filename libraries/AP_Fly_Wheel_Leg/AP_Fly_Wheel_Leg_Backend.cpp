@@ -53,14 +53,14 @@ AP_Fly_Wheel_Leg_Backend::AP_Fly_Wheel_Leg_Backend(
     , _pitch_i_term(0.0f)
     , _last_wheel_speed(0.0f)
     , _speed_error(0.0f)
-    , _balance_torque_cmd(0.0f)
-    , _turn_torque_cmd(0.0f)
+    , _balance_speed_cmd(0.0f)
+    , _turn_speed_cmd(0.0f)
     , _left_wheel_speed_raw(0.0f)
     , _right_wheel_speed_raw(0.0f)
     , _left_wheel_speed_body(0.0f)
     , _right_wheel_speed_body(0.0f)
-    , _left_balance_torque_cmd(0.0f)
-    , _right_balance_torque_cmd(0.0f)
+    , _left_wheel_speed_cmd(0.0f)
+    , _right_wheel_speed_cmd(0.0f)
     , _damiao_can(nullptr)
 {
     // 参数会在 AP_Param::setup_object_var_info 中初始化
@@ -128,14 +128,14 @@ void AP_Fly_Wheel_Leg_Backend::reset_controllers()
     _pitch_i_term = 0.0f;
     _last_wheel_speed = 0.0f;
     _speed_error = 0.0f;
-    _balance_torque_cmd = 0.0f;
-    _turn_torque_cmd = 0.0f;
+    _balance_speed_cmd = 0.0f;
+    _turn_speed_cmd = 0.0f;
     _left_wheel_speed_raw = 0.0f;
     _right_wheel_speed_raw = 0.0f;
     _left_wheel_speed_body = 0.0f;
     _right_wheel_speed_body = 0.0f;
-    _left_balance_torque_cmd = 0.0f;
-    _right_balance_torque_cmd = 0.0f;
+    _left_wheel_speed_cmd = 0.0f;
+    _right_wheel_speed_cmd = 0.0f;
     pitch_target = 0.0f;
 }
 
@@ -161,10 +161,10 @@ float AP_Fly_Wheel_Leg_Backend::get_pitch_limit_rad() const
 }
 
 // ================== 开环转向 ==================
-float AP_Fly_Wheel_Leg_Backend::compute_turn_torque(float yaw_rate_rad_s)
+float AP_Fly_Wheel_Leg_Backend::compute_turn_speed(float yaw_rate_rad_s) const
 {
     // 当前阶段先不做偏航角速度闭环。
-    // turn_command 只作为“转向指令幅值”使用，直接通过 k_turn 映射成左右轮差动扭矩。
+    // turn_command 只作为“转向指令幅值”使用，直接通过 k_turn 映射成左右轮差动速度。
     // yaw_rate_rad_s 保留在接口里，便于后续恢复闭环偏航控制时无需改动调用链。
     (void)yaw_rate_rad_s;
     const float k_turn = (_channel_params != nullptr) ? _channel_params->k_turn.get() : 0.0f;
@@ -184,7 +184,7 @@ float AP_Fly_Wheel_Leg_Backend::compute_turn_torque(float yaw_rate_rad_s)
 // ================== 双环 PID 平衡控制 ==================
 void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_rad_s,
                                               float yaw_rate_rad_s, float wheel_speed_rad_s,
-                                              float dt_s, float& T_left, float& T_right)
+                                              float dt_s, float& left_speed_cmd, float& right_speed_cmd)
 {
     // 姿态/速度量定义：
     // pitch_rad:
@@ -197,16 +197,16 @@ void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_
     //   左右轮速换算到“机体前进方向”后的平均角速度，单位 rad/s。
     // dt_s:
     //   控制周期，单位 s。
-    // T_left / T_right:
-    //   平衡器输出给左右轮的目标扭矩，单位 Nm。
+    // left_speed_cmd / right_speed_cmd:
+    //   平衡器输出给左右轮的目标速度命令，单位 rad/s。
     const float pitch_kp = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->pitch_kp.get()) : 0.0f;
     const float pitch_ki = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->pitch_ki.get()) : 0.0f;
     const float pitch_kd = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->pitch_kd.get()) : 0.0f;
     const float speed_kp = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->speed_kp.get()) : 0.0f;
     const float speed_ki = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->speed_ki.get()) : 0.0f;
     const float speed_kd = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->speed_kd.get()) : 0.0f;
+    const float speed_limit = MAX(0.01f, _frontend._damiao_params.vel_max.get());
     const float pitch_limit_rad = get_pitch_limit_rad();
-    const float torque_max = get_torque_max();
     const float safe_dt = MAX(dt_s, 1.0e-3f);
 
     const float wheel_speed_err = wheel_speed_target - wheel_speed_rad_s;
@@ -224,20 +224,20 @@ void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_
 
     const float pitch_err = pitch_target - pitch_rad;
     _pitch_i_term += pitch_ki * pitch_err * safe_dt;
-    _pitch_i_term = clip(_pitch_i_term, -torque_max, torque_max);
+    _pitch_i_term = clip(_pitch_i_term, -speed_limit, speed_limit);
 
-    const float balance_torque = clip(pitch_kp * pitch_err
-                                    + _pitch_i_term
-                                    - pitch_kd * pitch_rate_rad_s,
-                                      -torque_max, torque_max);
-    const float turn_torque = clip(compute_turn_torque(yaw_rate_rad_s), -torque_max, torque_max);
-    _balance_torque_cmd = balance_torque;
-    _turn_torque_cmd = turn_torque;
+    const float balance_speed = clip(pitch_kp * pitch_err
+                                   + _pitch_i_term
+                                   - pitch_kd * pitch_rate_rad_s,
+                                     -speed_limit, speed_limit);
+    const float turn_speed = clip(compute_turn_speed(yaw_rate_rad_s), -speed_limit, speed_limit);
+    _balance_speed_cmd = balance_speed;
+    _turn_speed_cmd = turn_speed;
 
-    T_left = clip(balance_torque - turn_torque, -torque_max, torque_max);
-    T_right = clip(balance_torque + turn_torque, -torque_max, torque_max);
-    _left_balance_torque_cmd = T_left;
-    _right_balance_torque_cmd = T_right;
+    left_speed_cmd = clip(balance_speed - turn_speed, -speed_limit, speed_limit);
+    right_speed_cmd = clip(balance_speed + turn_speed, -speed_limit, speed_limit);
+    _left_wheel_speed_cmd = left_speed_cmd;
+    _right_wheel_speed_cmd = right_speed_cmd;
 }
 
 float AP_Fly_Wheel_Leg_Backend::get_wheel_velocity(uint8_t encoder_index) const
@@ -291,18 +291,17 @@ float AP_Fly_Wheel_Leg_Backend::get_body_wheel_speed() const
     return (wheel_count > 0) ? (wheel_speed_sum / (float)wheel_count) : 0.0f;
 }
 
-// ================== 扭矩转PWM ==================
-uint16_t AP_Fly_Wheel_Leg_Backend::torque_to_pwm(float torque)
+// ================== 速度命令转PWM ==================
+uint16_t AP_Fly_Wheel_Leg_Backend::speed_to_pwm(float speed_cmd, float speed_limit) const
 {
-    const float    torque_max = FWL_MODEL_TIRE_FORCE_MAX_NM;
     const uint16_t pwm_min   = get_pwm_min();
     const uint16_t pwm_max   = get_pwm_max();
 
-    if (torque_max <= 0.0f || pwm_max <= pwm_min) {
+    if (speed_limit <= 0.0f || pwm_max <= pwm_min) {
         return FWL_PWM_MIDDLE;
     }
 
-    float normalized = clip(torque / torque_max, -1.0f, 1.0f);         // 归一化到 [-1, +1]
+    float normalized = clip(speed_cmd / speed_limit, -1.0f, 1.0f);
     float pwm        = pwm_min + (normalized + 1.0f) * 0.5f * (pwm_max - pwm_min);
     return (uint16_t)clip(pwm, pwm_min, pwm_max);
 }
@@ -560,7 +559,7 @@ void AP_Fly_Wheel_Leg_Backend::update_leg_pose(float& right_leg_angle_rad, float
 //                       joint1 -> k_flywheel_leg_lb
 //                       joint2 -> k_flywheel_leg_lf
 //                       joint3 -> k_flywheel_leg_rf
-//   tire_start=8    → SERVO9-10 → 驱动轮扭矩 (k_flywheel_leg_tire_l / k_flywheel_leg_tire_r)
+//   tire_start=8    → SERVO9-10 → 驱动轮控制输出 (k_flywheel_leg_tire_l / k_flywheel_leg_tire_r)
 //
 void AP_Fly_Wheel_Leg_Backend::update()
 {
@@ -592,33 +591,35 @@ void AP_Fly_Wheel_Leg_Backend::update()
     pitch_rate = gyro_rad.y;
     yaw_rate   = gyro_rad.z;
     wheel_speed = get_body_wheel_speed();
-    const bool wheel_test_mode = _frontend._wheel_test_mode.get() > 0;
+    const bool wheel_speed_test_mode = _frontend._wheel_speed_test_mode.get() > 0;
 
-    float T_left_balance = 0.0f;
-    float T_right_balance = 0.0f;
-    if (wheel_test_mode) {
-        const float test_torque_max = MAX(0.1f, _frontend._wheel_test_torque_max.get());
-        const float throttle_norm = constrain_float(_frontend._wheel_test_throttle_norm, -1.0f, 1.0f);
-        T_left_balance = throttle_norm * test_torque_max;
-        T_right_balance = throttle_norm * test_torque_max;
+    float wheel_speed_cmd_left = 0.0f;
+    float wheel_speed_cmd_right = 0.0f;
+    const float speed_limit = MAX(0.01f, _frontend._damiao_params.vel_max.get());
+    if (wheel_speed_test_mode) {
         wheel_speed_target = 0.0f;
         pitch_target = 0.0f;
         _speed_error = 0.0f;
-        _balance_torque_cmd = 0.0f;
-        _turn_torque_cmd = 0.0f;
-        _left_balance_torque_cmd = T_left_balance;
-        _right_balance_torque_cmd = T_right_balance;
+        _balance_speed_cmd = 0.0f;
+        _turn_speed_cmd = 0.0f;
+        const float test_speed_cmd = constrain_float(_frontend._wheel_test_speed_cmd.get(), -30.0f, 30.0f);
+        _left_wheel_speed_cmd = 0.0f;
+        _right_wheel_speed_cmd = 0.0f;
+        wheel_speed_cmd_left = test_speed_cmd;
+        wheel_speed_cmd_right = test_speed_cmd;
     } else {
         // 仿真调试阶段不做大俯仰角停控，保持控制器持续输出，便于观察闭环行为。
         dualPIDBalance(pitch, pitch_rate, yaw_rate, wheel_speed, dt_s,
-                       T_left_balance, T_right_balance);
+                       wheel_speed_cmd_left, wheel_speed_cmd_right);
     }
 
-    // 左右轮方向参数用于统一“正扭矩/正轮速 = 机体前进”的符号约定。
+    // 左右轮方向参数用于统一“正轮速 = 机体前进”的符号约定。
     const int8_t tire_l_dir = _frontend._sys_params.TIRE_L_DIR.get();
     const int8_t tire_r_dir = _frontend._sys_params.TIRE_R_DIR.get();
-    torque_left  = (float)tire_l_dir * T_left_balance;
-    torque_right = (float)tire_r_dir * T_right_balance;
+    wheel_speed_cmd_left *= (float)tire_l_dir;
+    wheel_speed_cmd_right *= (float)tire_r_dir;
+    _left_wheel_speed_cmd = wheel_speed_cmd_left;
+    _right_wheel_speed_cmd = wheel_speed_cmd_right;
     // 轮部输出门控与无人机 arm 逻辑解耦：
     // 当前阶段只要飞轮腿模块处于工作状态，就允许轮部输出。
     // 后续若加入飞行/地面主模式状态机，再把这个量挂到地面模式使能条件上。
@@ -630,29 +631,39 @@ void AP_Fly_Wheel_Leg_Backend::update()
         if (!wheel_output_enabled) {
             _damiao_can->stop();
         } else {
-            damiao_tx_ok = wheel_test_mode ?
-                _damiao_can->send_torque_openloop(torque_left, torque_right) :
-                _damiao_can->send_torque(torque_left, torque_right);
+            if (!wheel_speed_test_mode) {
+                wheel_speed_cmd_left = constrain_float(wheel_speed_cmd_left, -speed_limit, speed_limit);
+                wheel_speed_cmd_right = constrain_float(wheel_speed_cmd_right, -speed_limit, speed_limit);
+                _left_wheel_speed_cmd = wheel_speed_cmd_left;
+                _right_wheel_speed_cmd = wheel_speed_cmd_right;
+            }
+            damiao_tx_ok = _damiao_can->send_speed(wheel_speed_cmd_left, wheel_speed_cmd_right);
         }
     } else
 #endif
     {
-        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l, torque_to_pwm(wheel_output_enabled ? torque_left : 0.0f));
-        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, torque_to_pwm(wheel_output_enabled ? torque_right : 0.0f));
+        const float left_cmd = wheel_output_enabled ? wheel_speed_cmd_left : 0.0f;
+        const float right_cmd = wheel_output_enabled ? wheel_speed_cmd_right : 0.0f;
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l, speed_to_pwm(left_cmd, speed_limit));
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, speed_to_pwm(right_cmd, speed_limit));
     }
 
     // 每秒打印一次最关键的闭环诊断量，便于判断：
     // 1. 俯仰是否被正确感知
     // 2. 平衡器是否生成了目标俯仰角
-    // 3. 平衡器是否输出了扭矩
+    // 3. 平衡器是否输出了平衡速度修正
     // 4. 达妙链路是否成功发包
     if (now_ms - _last_log_ms >= 1000U) {
         _last_log_ms = now_ms;
-        hal.console->printf("[FWL] dm_tx=%d pitch=%.2f pitch_t=%.2f tb=%.2f\r\n",
+        hal.console->printf("[FWL] dm_tx=%d pitch=%.2f pitch_t=%.2f vb=%.2f vy=%.2f ws=%.2f vcl=%.2f vcr=%.2f\r\n",
                             (int)damiao_tx_ok,
                             degrees(pitch),
                             degrees(pitch_target),
-                            _balance_torque_cmd);
+                            _balance_speed_cmd,
+                            _turn_speed_cmd,
+                            wheel_speed,
+                            wheel_speed_cmd_left,
+                            wheel_speed_cmd_right);
     }
 }
 
@@ -684,15 +695,6 @@ bool AP_Fly_Wheel_Leg_Backend::wheel_feedback_healthy(uint8_t index) const
     return false;
 #endif
     return false;
-}
-
-float AP_Fly_Wheel_Leg_Backend::get_torque_max() const
-{
-    if (_channel_params == nullptr) {
-        return FWL_MAX_TORQUE_Nm;
-    }
-    const float torque_max = _channel_params->torque_max.get();
-    return (torque_max > 0.0f) ? torque_max : FWL_MAX_TORQUE_Nm;
 }
 
 uint16_t AP_Fly_Wheel_Leg_Backend::get_pwm_min() const

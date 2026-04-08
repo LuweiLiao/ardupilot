@@ -14,7 +14,6 @@
 class AP_Fly_Wheel_Leg_DamiaoCAN;
 
 // 飞轮腿参数定义
-#define FWL_MAX_TORQUE_Nm                (10.0f) // 最大扭矩限制 (Nm)
 #define FWL_PWM_MIN                      (1000)  // 最小PWM值
 #define FWL_PWM_MIDDLE                   (1500)  // 中间PWM值
 #define FWL_PWM_MAX                      (2000)  // 最大PWM值
@@ -49,11 +48,11 @@ public:
     // 设置控制目标
     void set_targets(float wheel_speed_target_rad_s, float turn_command);
 
-    // 停止轮电机输出，用于失能或未解锁状态
+    // 停止轮电机输出
     void stop();
 
     /**
-     * @brief 控制循环：读取传感器 → 计算扭矩 → 输出PWM
+     * @brief 控制循环：读取传感器 → 计算平衡输出/测试速度 → 输出到轮电机与舵机
      */
     void update();
 
@@ -79,25 +78,22 @@ private:
     float pitch_rate;      // 当前俯仰角速率 (弧度/秒)
     float yaw_rate;        // 当前偏航角速率 (弧度/秒)
     float wheel_speed;     // 机体前进方向平均轮速 (rad/s)
-    // ====== 控制输出 ======
-    float torque_left;  // 左轮扭矩 (Nm)
-    float torque_right; // 右轮扭矩 (Nm)
 
     // ====== 初始化标志 ======
     bool     initialised;
     uint32_t _last_log_ms;      // 上次日志输出时间
     float    _speed_i_term;     // 外环速度积分项（输出单位：rad）
-    float    _pitch_i_term;     // 内环姿态积分项（输出单位：Nm）
+    float    _pitch_i_term;     // 内环姿态积分项（输出单位：rad/s）
     float    _last_wheel_speed; // 上一次轮速，用于外环微分项
     float    _speed_error;      // 当前速度误差 (rad/s)
-    float    _balance_torque_cmd; // 姿态内环输出扭矩 (Nm)
-    float    _turn_torque_cmd;    // 偏航差动输出扭矩 (Nm)
+    float    _balance_speed_cmd;  // 姿态内环输出的平衡速度修正量 (rad/s)
+    float    _turn_speed_cmd;     // 偏航差速输出的速度修正量 (rad/s)
     float    _left_wheel_speed_raw;   // 左编码器原始轮速 (rad/s)
     float    _right_wheel_speed_raw;  // 右编码器原始轮速 (rad/s)
     float    _left_wheel_speed_body;  // 左轮换算到机体前进方向后的轮速 (rad/s)
     float    _right_wheel_speed_body; // 右轮换算到机体前进方向后的轮速 (rad/s)
-    float    _left_balance_torque_cmd;  // 平衡器输出的左轮扭矩命令 (Nm)
-    float    _right_balance_torque_cmd; // 平衡器输出的右轮扭矩命令 (Nm)
+    float    _left_wheel_speed_cmd;   // 当前下发给左轮的速度命令 (rad/s)
+    float    _right_wheel_speed_cmd;  // 当前下发给右轮的速度命令 (rad/s)
     AP_Fly_Wheel_Leg_DamiaoCAN *_damiao_can;
 
     // ====== 内部函数 ======
@@ -105,16 +101,16 @@ private:
     void  reset_controllers();
     float get_pitch_limit_rad() const;
 
-    float compute_turn_torque(float yaw_rate_rad_s);
+    float compute_turn_speed(float yaw_rate_rad_s) const;
 
     void dualPIDBalance(float pitch_rad, float pitch_rate_rad_s, float yaw_rate_rad_s,
                         float wheel_speed_rad_s, float dt_s,
-                        float& T_left, float& T_right);
+                        float& left_speed_cmd, float& right_speed_cmd);
     void update_leg_pose(float& right_leg_angle_rad, float& left_leg_angle_rad,
                          uint16_t& rb_pwm, uint16_t& rf_pwm,
                          uint16_t& lb_pwm, uint16_t& lf_pwm);
 
-    uint16_t torque_to_pwm(float torque);
+    uint16_t speed_to_pwm(float speed_cmd, float speed_limit) const;
     uint16_t leg_angle_to_pwm(float angle_rad, int8_t dir, int16_t offset_us) const;
     float    get_wheel_velocity(uint8_t encoder_index) const;
     float    get_body_wheel_speed() const;
@@ -127,7 +123,6 @@ private:
                                      float& leg_length_m) const;
     bool     damiao_enabled() const;
     bool     wheel_feedback_healthy(uint8_t index) const;
-    float    get_torque_max() const;
     uint16_t get_pwm_min() const;
     uint16_t get_pwm_max() const;
 };
