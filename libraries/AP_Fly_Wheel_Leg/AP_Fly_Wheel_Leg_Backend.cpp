@@ -619,26 +619,15 @@ void AP_Fly_Wheel_Leg_Backend::update()
     const int8_t tire_r_dir = _frontend._sys_params.TIRE_R_DIR.get();
     torque_left  = (float)tire_l_dir * T_left_balance;
     torque_right = (float)tire_r_dir * T_right_balance;
-    bool motors_armed = _frontend.get_motors().armed();
-#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
-    // Gazebo consumes SRV outputs directly; allow continuous wheel control in
-    // simulation without depending on the vehicle arming state.
-    motors_armed = true;
-#endif
-    if (wheel_test_mode) {
-        motors_armed = true;
-    }
+    // 轮部输出门控与无人机 arm 逻辑解耦：
+    // 当前阶段只要飞轮腿模块处于工作状态，就允许轮部输出。
+    // 后续若加入飞行/地面主模式状态机，再把这个量挂到地面模式使能条件上。
+    const bool wheel_output_enabled = true;
 
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS
-    bool damiao_initialized = false;
     bool damiao_tx_ok = false;
-    bool damiao_left_healthy = false;
-    bool damiao_right_healthy = false;
     if (_damiao_can != nullptr) {
-        damiao_initialized = _damiao_can->initialized();
-        damiao_left_healthy = _damiao_can->healthy(0);
-        damiao_right_healthy = _damiao_can->healthy(1);
-        if (!motors_armed) {
+        if (!wheel_output_enabled) {
             _damiao_can->stop();
         } else {
             damiao_tx_ok = wheel_test_mode ?
@@ -648,22 +637,22 @@ void AP_Fly_Wheel_Leg_Backend::update()
     } else
 #endif
     {
-        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l, torque_to_pwm(motors_armed ? torque_left : 0.0f));
-        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, torque_to_pwm(motors_armed ? torque_right : 0.0f));
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l, torque_to_pwm(wheel_output_enabled ? torque_left : 0.0f));
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, torque_to_pwm(wheel_output_enabled ? torque_right : 0.0f));
     }
 
-    // 每秒打印一次反馈调试信息：
-    // 仅保留达妙链路状态和左右轮反馈速度，便于现场专注检查反馈链路。
+    // 每秒打印一次最关键的闭环诊断量，便于判断：
+    // 1. 俯仰是否被正确感知
+    // 2. 平衡器是否生成了目标俯仰角
+    // 3. 平衡器是否输出了扭矩
+    // 4. 达妙链路是否成功发包
     if (now_ms - _last_log_ms >= 1000U) {
         _last_log_ms = now_ms;
-        hal.console->printf("[FWL] dm_init=%d dm_tx=%d dm_hl=%d dm_hr=%d wl=%.2f wr=%.2f ws=%.2f\r\n",
-                            (int)damiao_initialized,
+        hal.console->printf("[FWL] dm_tx=%d pitch=%.2f pitch_t=%.2f tb=%.2f\r\n",
                             (int)damiao_tx_ok,
-                            (int)damiao_left_healthy,
-                            (int)damiao_right_healthy,
-                            _left_wheel_speed_raw,
-                            _right_wheel_speed_raw,
-                            wheel_speed);
+                            degrees(pitch),
+                            degrees(pitch_target),
+                            _balance_torque_cmd);
     }
 }
 
