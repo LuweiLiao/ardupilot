@@ -202,7 +202,9 @@ void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_
     }
 
     // 外环：目标轮速 -> 目标俯仰角
-    pitch_target = _ctrl_params->speed_pid.update_all(wheel_speed_target, wheel_speed_rad_s, safe_dt);
+    // 这里显式取反号：正的前进速度目标需要对应机体前倾，而 AHRS 的正俯仰角定义为机头上仰。
+    // 因此前进目标速度与目标俯仰角在当前坐标定义下天然反号。
+    pitch_target = -_ctrl_params->speed_pid.update_all(wheel_speed_target, wheel_speed_rad_s, safe_dt);
     pitch_target = constrain_float(pitch_target, -pitch_limit_rad, pitch_limit_rad);
 
     // 内环：目标俯仰角 -> 平衡速度修正
