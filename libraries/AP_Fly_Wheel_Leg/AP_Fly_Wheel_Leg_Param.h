@@ -1,5 +1,6 @@
 #pragma once
 
+#include <AC_PID/AC_PID.h>
 #include <AP_HAL/AP_HAL_Boards.h>
 #include <AP_Param/AP_Param.h>
 
@@ -17,7 +18,6 @@ public:
     AP_Fly_Wheel_Leg_CHANNEL_Params(void);
 
     AP_Int8 throttle_channel;
-    AP_Int8 pitch_channel;
     AP_Int8 yaw_channel;
     AP_Float throttle_pitch_max;
     AP_Float speed_max;
@@ -27,10 +27,7 @@ public:
     AP_Float body_height;
     AP_Float left_lift;
 
-    AP_Int8 mode_channel;
-
     AP_Float k_turn;
-    AP_Float torque_max;
     AP_Float pwm_min;
     AP_Float pwm_max;
 };
@@ -97,11 +94,35 @@ public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_CTRL_Params(void);
 
-    AP_Float pitch_kp;
-    AP_Float pitch_ki;
-    AP_Float pitch_kd;
-    AP_Float speed_kp;
-    AP_Float speed_ki;
-    AP_Float speed_kd;
+    AC_PID speed_pid {
+        AC_PID::Defaults {
+            .p         = 0.5f,
+            .i         = 0.0f,
+            .d         = 0.0f,
+            .ff        = 0.0f,
+            .imax      = radians(10.0f),
+            .filt_T_hz = 10.0f,
+            .filt_E_hz = 10.0f,
+            .filt_D_hz = 10.0f,
+            .srmax     = 0,
+            .srtau     = 1.0f,
+            .dff       = 0.0f }
+    };
+
+    AC_PID pitch_pid {
+        AC_PID::Defaults {
+            .p         = 4.0f,
+            .i         = 0.0f,
+            .d         = 0.8f,
+            .ff        = 0.0f,
+            .imax      = 30.0f,
+            .filt_T_hz = 10.0f,
+            .filt_E_hz = 10.0f,
+            .filt_D_hz = 10.0f,
+            .srmax     = 0,
+            .srtau     = 1.0f,
+            .dff       = 0.0f }
+    };
+
     AP_Float pitch_limit_deg;
 };

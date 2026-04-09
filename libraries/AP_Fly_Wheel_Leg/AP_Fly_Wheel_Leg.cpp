@@ -146,22 +146,21 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     }
 
     // 读取各通道（hal.rcin 直读，通道号无效时默认 1500）
-    // [0]=油门(前进/后退目标轮速)  [1]=俯仰(暂未使用)  [2]=偏航(差速转向)
+    // [0]=油门(前进/后退目标轮速)  [1]=偏航(差速转向)
     const bool has_throttle_channel = _channel_params.throttle_channel > 0;
-    uint16_t input_chan[3] = {
+    uint16_t input_chan[2] = {
         has_throttle_channel ? hal.rcin->read(_channel_params.throttle_channel - 1) : (uint16_t)1500,
-        (_channel_params.pitch_channel    > 0) ? hal.rcin->read(_channel_params.pitch_channel    - 1) : (uint16_t)1500,
-        (_channel_params.yaw_channel      > 0) ? hal.rcin->read(_channel_params.yaw_channel      - 1) : (uint16_t)1500,
+        (_channel_params.yaw_channel > 0) ? hal.rcin->read(_channel_params.yaw_channel - 1) : (uint16_t)1500,
     };
 
-    for (uint8_t i = 0; i < 3; i++) {
+    for (uint8_t i = 0; i < 2; i++) {
         if (input_chan[i] > 1450 && input_chan[i] < 1550) {
             input_chan[i] = 1500;
         }
     }
 
     float throttle_norm = ((float)input_chan[0] - 1500.0f) / 500.0f;
-    const float yaw_norm      = ((float)input_chan[2] - 1500.0f) / 500.0f;
+    const float yaw_norm = ((float)input_chan[1] - 1500.0f) / 500.0f;
     throttle_norm = constrain_float(throttle_norm, -1.0f, 1.0f);
 
     // ====== 腿部控制（五连杆 2-DOF）======

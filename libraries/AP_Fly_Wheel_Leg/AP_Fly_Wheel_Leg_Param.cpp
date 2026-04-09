@@ -52,28 +52,12 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
 };
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
-    // @Description: 内环姿态 PID 的俯仰角比例增益
-    // @Range: 0 100
-    AP_GROUPINFO("PD_P", 1, AP_Fly_Wheel_Leg_CTRL_Params, pitch_kp, 4.0f),
-    // @Description: 内环姿态 PID 的俯仰角积分增益
-    // @Range: 0 50
-    AP_GROUPINFO("PD_I", 2, AP_Fly_Wheel_Leg_CTRL_Params, pitch_ki, 0.0f),
-    // @Description: 内环姿态 PID 的俯仰角速度微分增益
-    // @Range: 0 20
-    AP_GROUPINFO("PD_D", 3, AP_Fly_Wheel_Leg_CTRL_Params, pitch_kd, 0.8f),
-    // @Description: 外环速度 PID 的比例增益
-    // @Range: 0 20
-    AP_GROUPINFO("SPD_P", 4, AP_Fly_Wheel_Leg_CTRL_Params, speed_kp, 0.5f),
-    // @Description: 外环速度 PID 的积分增益
-    // @Range: 0 20
-    AP_GROUPINFO("SPD_I", 5, AP_Fly_Wheel_Leg_CTRL_Params, speed_ki, 0.0f),
-    // @Description: 外环速度 PID 的微分增益
-    // @Range: 0 20
-    AP_GROUPINFO("SPD_D", 6, AP_Fly_Wheel_Leg_CTRL_Params, speed_kd, 0.0f),
+    AP_SUBGROUPINFO(speed_pid, "SPD_", 1, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
+    AP_SUBGROUPINFO(pitch_pid, "PIT_", 2, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
     // @Description: 外环速度环输出的最大俯仰目标角
     // @Range: 1 30
     // @Units: deg
-    AP_GROUPINFO("ANG_LIM", 7, AP_Fly_Wheel_Leg_CTRL_Params, pitch_limit_deg, 10.0f),
+    AP_GROUPINFO("ANG_LIM", 3, AP_Fly_Wheel_Leg_CTRL_Params, pitch_limit_deg, 10.0f),
 
     AP_GROUPEND
 };
@@ -86,9 +70,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Description: 静态横滚高度偏置(mm)，正值会让右侧更高、左侧更低
     // @Units: mm
     AP_GROUPINFO("LIFT", 3, AP_Fly_Wheel_Leg_CHANNEL_Params, left_lift, 0.0f),
-    AP_GROUPINFO("PIT", 4, AP_Fly_Wheel_Leg_CHANNEL_Params, pitch_channel, -1),
     AP_GROUPINFO("YAW", 5, AP_Fly_Wheel_Leg_CHANNEL_Params, yaw_channel, -1),
-    AP_GROUPINFO("MODE", 6, AP_Fly_Wheel_Leg_CHANNEL_Params, mode_channel, -1),
     // @Description: 油门通道对机体高度的最大动态调节范围(mm)
     // @Units: mm
     AP_GROUPINFO("PIT_MX", 7, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_pitch_max, 25),
@@ -104,10 +86,6 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Description: 偏航通道对应的最大开环转向指令幅值
     // @Units: rad/s
     AP_GROUPINFO("TURN_MX", 16, AP_Fly_Wheel_Leg_CHANNEL_Params, turn_command_max, 1.5f),
-    // @Description: 最大输出扭矩限制 (Nm)
-    // @Range: 1 20
-    // @Units: Nm
-    AP_GROUPINFO("T_MAX", 11, AP_Fly_Wheel_Leg_CHANNEL_Params, torque_max, 10.0f),
     // @Description: 最小PWM输出值 (μs)
     // @Range: 900 1100
     // @Units: us

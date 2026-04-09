@@ -42,7 +42,7 @@ public:
     virtual bool init();
 
     // 设置外部参数引用
-    void set_params(const AP_Fly_Wheel_Leg_CTRL_Params*    ctrl_params,
+    void set_params(AP_Fly_Wheel_Leg_CTRL_Params*          ctrl_params,
                     const AP_Fly_Wheel_Leg_CHANNEL_Params* channel_params);
 
     // 设置控制目标
@@ -62,7 +62,7 @@ private:
     AP_Fly_Wheel_Leg::Fly_Wheel_Leg_State& _state;
 
     // ====== 参数引用 ======
-    const AP_Fly_Wheel_Leg_CTRL_Params*    _ctrl_params;
+    AP_Fly_Wheel_Leg_CTRL_Params*          _ctrl_params;
     const AP_Fly_Wheel_Leg_CHANNEL_Params* _channel_params;
 
     // ====== 内部状态变量 ======
@@ -82,9 +82,6 @@ private:
     // ====== 初始化标志 ======
     bool     initialised;
     uint32_t _last_log_ms;      // 上次日志输出时间
-    float    _speed_i_term;     // 外环速度积分项（输出单位：rad）
-    float    _pitch_i_term;     // 内环姿态积分项（输出单位：rad/s）
-    float    _last_wheel_speed; // 上一次轮速，用于外环微分项
     float    _speed_error;      // 当前速度误差 (rad/s)
     float    _balance_speed_cmd;  // 姿态内环输出的平衡速度修正量 (rad/s)
     float    _turn_speed_cmd;     // 偏航差速输出的速度修正量 (rad/s)
@@ -97,7 +94,6 @@ private:
     AP_Fly_Wheel_Leg_DamiaoCAN *_damiao_can;
 
     // ====== 内部函数 ======
-    float clip(float v, float lo, float hi) const;
     void  reset_controllers();
     float get_pitch_limit_rad() const;
 

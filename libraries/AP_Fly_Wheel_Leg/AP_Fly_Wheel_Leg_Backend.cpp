@@ -1,6 +1,7 @@
 #include "AP_Fly_Wheel_Leg_Backend.h"
 #include "AP_Fly_Wheel_Leg_DamiaoCAN.h"
 #include <AP_HAL/AP_HAL.h>
+#include <GCS_MAVLink/GCS.h>
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
 #include <SITL/SITL.h>
@@ -28,7 +29,6 @@ constexpr float FWL_MODEL_ACTIVE_MOUNT_DEG = 10.52f;
 constexpr float FWL_MODEL_SERVO_SPAN_RAD   = 180.0f / 57.3f; // ArduRotorFlyWheelLeg.cc
 constexpr float FWL_MODEL_ACTIVE_Q_MIN_RAD = -M_PI_2;
 constexpr float FWL_MODEL_ACTIVE_Q_MAX_RAD =  50.0f * M_PI / 180.0f;
-constexpr float FWL_MODEL_TIRE_FORCE_MAX_NM = 12.5f;         // 峰值扭矩，对齐 model.sdf tire_force_max
 
 } // namespace
 
@@ -49,9 +49,6 @@ AP_Fly_Wheel_Leg_Backend::AP_Fly_Wheel_Leg_Backend(
     , turn_command(0.0f)
     , _ahrs(ahrs)
     , initialised(false)
-    , _speed_i_term(0.0f)
-    , _pitch_i_term(0.0f)
-    , _last_wheel_speed(0.0f)
     , _speed_error(0.0f)
     , _balance_speed_cmd(0.0f)
     , _turn_speed_cmd(0.0f)
@@ -67,11 +64,12 @@ AP_Fly_Wheel_Leg_Backend::AP_Fly_Wheel_Leg_Backend(
 }
 
 // ================== 参数设置 ==================
-void AP_Fly_Wheel_Leg_Backend::set_params(const AP_Fly_Wheel_Leg_CTRL_Params*    ctrl_params,
+void AP_Fly_Wheel_Leg_Backend::set_params(AP_Fly_Wheel_Leg_CTRL_Params*          ctrl_params,
                                           const AP_Fly_Wheel_Leg_CHANNEL_Params* channel_params)
 {
     _ctrl_params    = ctrl_params;
     _channel_params = channel_params;
+    reset_controllers();
 }
 
 // ================== 目标设置 ==================
@@ -110,23 +108,8 @@ bool AP_Fly_Wheel_Leg_Backend::init()
     return true;
 }
 
-// ================== 限幅函数 ==================
-float AP_Fly_Wheel_Leg_Backend::clip(float v, float lo, float hi) const
-{
-    if (v < lo) {
-        return lo;
-    }
-    if (v > hi) {
-        return hi;
-    }
-    return v;
-}
-
 void AP_Fly_Wheel_Leg_Backend::reset_controllers()
 {
-    _speed_i_term = 0.0f;
-    _pitch_i_term = 0.0f;
-    _last_wheel_speed = 0.0f;
     _speed_error = 0.0f;
     _balance_speed_cmd = 0.0f;
     _turn_speed_cmd = 0.0f;
@@ -137,6 +120,12 @@ void AP_Fly_Wheel_Leg_Backend::reset_controllers()
     _left_wheel_speed_cmd = 0.0f;
     _right_wheel_speed_cmd = 0.0f;
     pitch_target = 0.0f;
+    if (_ctrl_params != nullptr) {
+        _ctrl_params->speed_pid.reset_I();
+        _ctrl_params->speed_pid.reset_filter();
+        _ctrl_params->pitch_pid.reset_I();
+        _ctrl_params->pitch_pid.reset_filter();
+    }
 }
 
 void AP_Fly_Wheel_Leg_Backend::stop()
@@ -199,45 +188,37 @@ void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_
     //   控制周期，单位 s。
     // left_speed_cmd / right_speed_cmd:
     //   平衡器输出给左右轮的目标速度命令，单位 rad/s。
-    const float pitch_kp = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->pitch_kp.get()) : 0.0f;
-    const float pitch_ki = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->pitch_ki.get()) : 0.0f;
-    const float pitch_kd = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->pitch_kd.get()) : 0.0f;
-    const float speed_kp = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->speed_kp.get()) : 0.0f;
-    const float speed_ki = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->speed_ki.get()) : 0.0f;
-    const float speed_kd = (_ctrl_params != nullptr) ? fabsf(_ctrl_params->speed_kd.get()) : 0.0f;
+    (void)pitch_rate_rad_s;
     const float speed_limit = MAX(0.01f, _frontend._damiao_params.vel_max.get());
     const float pitch_limit_rad = get_pitch_limit_rad();
     const float safe_dt = MAX(dt_s, 1.0e-3f);
 
     const float wheel_speed_err = wheel_speed_target - wheel_speed_rad_s;
-    const float wheel_accel = (wheel_speed_rad_s - _last_wheel_speed) / safe_dt;
-    _last_wheel_speed = wheel_speed_rad_s;
     _speed_error = wheel_speed_err;
+    if (_ctrl_params == nullptr) {
+        left_speed_cmd = 0.0f;
+        right_speed_cmd = 0.0f;
+        return;
+    }
 
-    _speed_i_term += speed_ki * wheel_speed_err * safe_dt;
-    _speed_i_term = clip(_speed_i_term, -pitch_limit_rad, pitch_limit_rad);
+    // 外环：目标轮速 -> 目标俯仰角
+    pitch_target = _ctrl_params->speed_pid.update_all(wheel_speed_target, wheel_speed_rad_s, safe_dt);
+    pitch_target = constrain_float(pitch_target, -pitch_limit_rad, pitch_limit_rad);
 
-    pitch_target = speed_kp * wheel_speed_err
-                 + _speed_i_term
-                 - speed_kd * wheel_accel;
-    pitch_target = clip(pitch_target, -pitch_limit_rad, pitch_limit_rad);
-
-    const float pitch_err = pitch_target - pitch_rad;
-    _pitch_i_term += pitch_ki * pitch_err * safe_dt;
-    _pitch_i_term = clip(_pitch_i_term, -speed_limit, speed_limit);
-
-    const float balance_speed = clip(pitch_kp * pitch_err
-                                   + _pitch_i_term
-                                   - pitch_kd * pitch_rate_rad_s,
-                                     -speed_limit, speed_limit);
-    const float turn_speed = clip(compute_turn_speed(yaw_rate_rad_s), -speed_limit, speed_limit);
+    // 内环：目标俯仰角 -> 平衡速度修正
+    const float balance_speed = constrain_float(_ctrl_params->pitch_pid.update_all(pitch_target, pitch_rad, safe_dt),
+                                                -speed_limit, speed_limit);
+    const float turn_speed = constrain_float(compute_turn_speed(yaw_rate_rad_s), -speed_limit, speed_limit);
     _balance_speed_cmd = balance_speed;
     _turn_speed_cmd = turn_speed;
 
-    left_speed_cmd = clip(balance_speed - turn_speed, -speed_limit, speed_limit);
-    right_speed_cmd = clip(balance_speed + turn_speed, -speed_limit, speed_limit);
+    left_speed_cmd = constrain_float(balance_speed - turn_speed, -speed_limit, speed_limit);
+    right_speed_cmd = constrain_float(balance_speed + turn_speed, -speed_limit, speed_limit);
     _left_wheel_speed_cmd = left_speed_cmd;
     _right_wheel_speed_cmd = right_speed_cmd;
+
+    // gcs().send_text(MAV_SEVERITY_NOTICE, "spd=%f", wheel_speed_rad_s);
+
 }
 
 float AP_Fly_Wheel_Leg_Backend::get_wheel_velocity(uint8_t encoder_index) const
@@ -301,9 +282,9 @@ uint16_t AP_Fly_Wheel_Leg_Backend::speed_to_pwm(float speed_cmd, float speed_lim
         return FWL_PWM_MIDDLE;
     }
 
-    float normalized = clip(speed_cmd / speed_limit, -1.0f, 1.0f);
+    float normalized = constrain_float(speed_cmd / speed_limit, -1.0f, 1.0f);
     float pwm        = pwm_min + (normalized + 1.0f) * 0.5f * (pwm_max - pwm_min);
-    return (uint16_t)clip(pwm, pwm_min, pwm_max);
+    return (uint16_t)constrain_float(pwm, pwm_min, pwm_max);
 }
 
 // ================== 腿关节角转PWM ==================
@@ -322,7 +303,7 @@ uint16_t AP_Fly_Wheel_Leg_Backend::leg_angle_to_pwm(float angle_rad, int8_t dir,
     const float safe_span = (FWL_MODEL_SERVO_SPAN_RAD > 0.0f) ? FWL_MODEL_SERVO_SPAN_RAD : 1.0f;
 
     float pwm = pwm_mid + (float)dir * angle_rad / safe_span * pwm_half + (float)offset_us;
-    return (uint16_t)clip(pwm, pwm_min, pwm_max);
+    return (uint16_t)constrain_float(pwm, pwm_min, pwm_max);
 }
 
 // ================== 五连杆前向几何 ==================

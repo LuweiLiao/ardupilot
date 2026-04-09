@@ -187,10 +187,9 @@
 
 这里完成：
 
-- 读取油门/俯仰/偏航通道
+- 读取油门/偏航通道
 - 死区处理
 - 归一化成 `[-1, 1]`
-- 在速度测试模式下决定 `_wheel_speed_test_input_norm`
 
 ### 5.3 再看腿部目标是怎么生成的
 
@@ -220,7 +219,7 @@
   - 不走速度环
   - `_target_wheel_speed = 0`
   - `_turn_command = 0`
-  - 左右轮速度命令后面直接由 `_wheel_speed_test_input_norm` 驱动
+  - 左右轮速度命令后面直接由 `TEST_SPD` 驱动
 
 看完 `read_radio_input()`，你就知道前端到底给 backend 准备了什么目标量。
 
@@ -244,7 +243,7 @@
 4. `DM_`
    达妙电机 CAN 速度协议参数
 
-如果不先看参数定义，后面看到 `pitch_kp`、`TIRE_L_DIR`、`DM_KP_MX` 这一类量会很容易混。
+如果不先看参数定义，后面看到 `CTL_SPD_*`、`CTL_PIT_*`、`TIRE_L_DIR` 这一类量会很容易混。
 
 ## 7. 然后进入后端，先看 backend 的初始化和目标接口
 
