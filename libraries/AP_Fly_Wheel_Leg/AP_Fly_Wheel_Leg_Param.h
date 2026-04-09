@@ -125,4 +125,7 @@ public:
     };
 
     AP_Float pitch_limit_deg;
+
+    AP_Float pitch_kd_rate;
+
 };

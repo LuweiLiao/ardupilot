@@ -8,6 +8,7 @@
 #include <AP_AHRS/AP_AHRS_View.h>
 #include <AP_HAL/AP_HAL.h>
 #include <AP_HAL/AP_HAL_Boards.h>
+#include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
 #include <SRV_Channel/SRV_Channel.h>
 
@@ -82,6 +83,8 @@ private:
     // ====== 初始化标志 ======
     bool     initialised;
     uint32_t _last_log_ms;      // 上次日志输出时间
+    uint64_t _last_stream_log_us; // 上次 FWLD 流式日志输出时间
+    float    _speed_loop_accum_s; // 外环速度环累计周期，达到阈值后再更新一次
     float    _speed_error;      // 当前速度误差 (rad/s)
     float    _balance_speed_cmd;  // 姿态内环输出的平衡速度修正量 (rad/s)
     float    _turn_speed_cmd;     // 偏航差速输出的速度修正量 (rad/s)
@@ -89,8 +92,8 @@ private:
     float    _right_wheel_speed_raw;  // 右编码器原始轮速 (rad/s)
     float    _left_wheel_speed_body;  // 左轮换算到机体前进方向后的轮速 (rad/s)
     float    _right_wheel_speed_body; // 右轮换算到机体前进方向后的轮速 (rad/s)
-    float    _left_wheel_speed_cmd;   // 当前下发给左轮的速度命令 (rad/s)
-    float    _right_wheel_speed_cmd;  // 当前下发给右轮的速度命令 (rad/s)
+    float    _left_wheel_speed_cmd;   // 左轮目标速度，按“机体前进方向为正”统一后的命令 (rad/s)
+    float    _right_wheel_speed_cmd;  // 右轮目标速度，按“机体前进方向为正”统一后的命令 (rad/s)
     AP_Fly_Wheel_Leg_DamiaoCAN *_damiao_can;
 
     // ====== 内部函数 ======
@@ -121,4 +124,5 @@ private:
     bool     wheel_feedback_healthy(uint8_t index) const;
     uint16_t get_pwm_min() const;
     uint16_t get_pwm_max() const;
+    void     write_streaming_log(uint64_t now_us) const;
 };

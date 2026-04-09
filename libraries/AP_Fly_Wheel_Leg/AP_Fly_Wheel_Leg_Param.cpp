@@ -58,6 +58,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Range: 1 30
     // @Units: deg
     AP_GROUPINFO("ANG_LIM", 3, AP_Fly_Wheel_Leg_CTRL_Params, pitch_limit_deg, 10.0f),
+    AP_GROUPINFO("DS", 4, AP_Fly_Wheel_Leg_CTRL_Params, pitch_kd_rate, 0.0f),
 
     AP_GROUPEND
 };

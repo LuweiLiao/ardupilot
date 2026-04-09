@@ -1,6 +1,7 @@
 #include "AP_Fly_Wheel_Leg_Backend.h"
 #include "AP_Fly_Wheel_Leg_DamiaoCAN.h"
 #include <AP_HAL/AP_HAL.h>
+#include <AP_Logger/AP_Logger.h>
 #include <GCS_MAVLink/GCS.h>
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
@@ -29,6 +30,8 @@ constexpr float FWL_MODEL_ACTIVE_MOUNT_DEG = 10.52f;
 constexpr float FWL_MODEL_SERVO_SPAN_RAD   = 180.0f / 57.3f; // ArduRotorFlyWheelLeg.cc
 constexpr float FWL_MODEL_ACTIVE_Q_MIN_RAD = -M_PI_2;
 constexpr float FWL_MODEL_ACTIVE_Q_MAX_RAD =  50.0f * M_PI / 180.0f;
+constexpr float FWL_SPEED_LOOP_PERIOD_S    = 0.02f;          // 速度外环 50Hz，低于姿态内环
+constexpr uint32_t FWL_STREAM_LOG_PERIOD_US = 20000U;        // FWLD 日志 50Hz，便于 MP 绘图
 
 } // namespace
 
@@ -49,6 +52,8 @@ AP_Fly_Wheel_Leg_Backend::AP_Fly_Wheel_Leg_Backend(
     , turn_command(0.0f)
     , _ahrs(ahrs)
     , initialised(false)
+    , _last_stream_log_us(0)
+    , _speed_loop_accum_s(0.0f)
     , _speed_error(0.0f)
     , _balance_speed_cmd(0.0f)
     , _turn_speed_cmd(0.0f)
@@ -103,6 +108,7 @@ bool AP_Fly_Wheel_Leg_Backend::init()
 #endif
     initialised  = true;
     _last_log_ms = AP_HAL::millis();
+    _last_stream_log_us = AP_HAL::micros64();
     _state.last_time_ms = _last_log_ms;
     reset_controllers();
     return true;
@@ -110,6 +116,7 @@ bool AP_Fly_Wheel_Leg_Backend::init()
 
 void AP_Fly_Wheel_Leg_Backend::reset_controllers()
 {
+    _speed_loop_accum_s = 0.0f;
     _speed_error = 0.0f;
     _balance_speed_cmd = 0.0f;
     _turn_speed_cmd = 0.0f;
@@ -188,7 +195,7 @@ void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_
     //   控制周期，单位 s。
     // left_speed_cmd / right_speed_cmd:
     //   平衡器输出给左右轮的目标速度命令，单位 rad/s。
-    (void)pitch_rate_rad_s;
+    // (void)pitch_rate_rad_s;
     const float speed_limit = MAX(0.01f, _frontend._damiao_params.vel_max.get());
     const float pitch_limit_rad = get_pitch_limit_rad();
     const float safe_dt = MAX(dt_s, 1.0e-3f);
@@ -202,22 +209,28 @@ void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_
     }
 
     // 外环：目标轮速 -> 目标俯仰角
-    // 这里显式取反号：正的前进速度目标需要对应机体前倾，而 AHRS 的正俯仰角定义为机头上仰。
-    // 因此前进目标速度与目标俯仰角在当前坐标定义下天然反号。
-    pitch_target = -_ctrl_params->speed_pid.update_all(wheel_speed_target, wheel_speed_rad_s, safe_dt);
-    pitch_target = constrain_float(pitch_target, -pitch_limit_rad, pitch_limit_rad);
+    // 速度环按较低频率更新，姿态环每周期更新，形成明确的串级快慢关系。
+    _speed_loop_accum_s = MIN(_speed_loop_accum_s + safe_dt, 0.1f);
+    if (_speed_loop_accum_s >= FWL_SPEED_LOOP_PERIOD_S) {
+        // 这里显式取反号：正的前进速度目标需要对应机体前倾，而 AHRS 的正俯仰角定义为机头上仰。
+        // 因此前进目标速度与目标俯仰角在当前坐标定义下天然反号。
+        pitch_target = -_ctrl_params->speed_pid.update_all(wheel_speed_target,
+                                                           wheel_speed_rad_s,
+                                                           _speed_loop_accum_s);
+        pitch_target = constrain_float(pitch_target, -pitch_limit_rad, pitch_limit_rad);
+        _speed_loop_accum_s = 0.0f;
+    }
 
     // 内环：目标俯仰角 -> 平衡速度修正
-    const float balance_speed = constrain_float(_ctrl_params->pitch_pid.update_all(pitch_target, pitch_rad, safe_dt),
+    const float balance_speed = constrain_float(_ctrl_params->pitch_pid.update_all(pitch_target, pitch_rad, safe_dt) - pitch_rate_rad_s * _ctrl_params->pitch_kd_rate,
                                                 -speed_limit, speed_limit);
+
     const float turn_speed = constrain_float(compute_turn_speed(yaw_rate_rad_s), -speed_limit, speed_limit);
     _balance_speed_cmd = balance_speed;
     _turn_speed_cmd = turn_speed;
 
     left_speed_cmd = constrain_float(balance_speed - turn_speed, -speed_limit, speed_limit);
     right_speed_cmd = constrain_float(balance_speed + turn_speed, -speed_limit, speed_limit);
-    _left_wheel_speed_cmd = left_speed_cmd;
-    _right_wheel_speed_cmd = right_speed_cmd;
 
     // gcs().send_text(MAV_SEVERITY_NOTICE, "spd=%f", wheel_speed_rad_s);
 
@@ -544,6 +557,48 @@ void AP_Fly_Wheel_Leg_Backend::update_leg_pose(float& right_leg_angle_rad, float
 //                       joint3 -> k_flywheel_leg_rf
 //   tire_start=8    → SERVO9-10 → 驱动轮控制输出 (k_flywheel_leg_tire_l / k_flywheel_leg_tire_r)
 //
+
+// @LoggerMessage: FWLD
+// @Description: FlyWheelLeg wheel command and feedback debug data for balance tuning
+// @Field: TimeUS: Time since system startup
+// @Field: Pitch: Current body pitch angle in degrees
+// @Field: PitchT: Pitch target from the outer speed loop in degrees
+// @Field: CmdL: Left wheel command in rad/s, positive for body forward
+// @Field: CmdR: Right wheel command in rad/s, positive for body forward
+// @Field: FbL: Left wheel feedback in rad/s, positive for body forward
+// @Field: FbR: Right wheel feedback in rad/s, positive for body forward
+void AP_Fly_Wheel_Leg_Backend::write_streaming_log(uint64_t now_us) const
+{
+#if HAL_LOGGING_ENABLED
+    AP::logger().WriteStreaming("FWLD",
+                                "TimeUS,Pitch,PitchT,CmdL,CmdR,FbL,FbR,SpdT,SpdKp,SpdKi,SpdKd,PitKp,PitKi,PitKd,SpdPout,SpdIout,SpdDout,PitPout,PitIout,PitDout",
+                                "Qffffffffffffffffffff",
+                                now_us,
+                                degrees(pitch),
+                                degrees(pitch_target),
+                                _left_wheel_speed_cmd,
+                                _right_wheel_speed_cmd,
+                                _left_wheel_speed_body,
+                                _right_wheel_speed_body,
+                                wheel_speed_target,
+                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.kP().get() : 0.0f,
+                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.kI().get() : 0.0f,
+                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.kD().get() : 0.0f,
+                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.kP().get() : 0.0f,
+                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.kI().get() : 0.0f,
+                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.kD().get() : 0.0f,
+                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.get_p() : 0.0f,
+                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.get_i() : 0.0f,
+                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.get_d() : 0.0f,
+                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.get_p() : 0.0f,
+                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.get_i() : 0.0f,
+                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.get_d() : 0.0f
+                            );
+#else
+    (void)now_us;
+#endif
+}
+
 void AP_Fly_Wheel_Leg_Backend::update()
 {
     if (!initialised) {
@@ -559,6 +614,7 @@ void AP_Fly_Wheel_Leg_Backend::update()
     update_leg_pose(right_leg_angle_rad, left_leg_angle_rad, rb_pwm, rf_pwm, lb_pwm, lf_pwm);
 
     const uint32_t now_ms = AP_HAL::millis();
+    const uint64_t now_us = AP_HAL::micros64();
     float dt_s = 0.01f;
     if (_state.last_time_ms != 0U) {
         dt_s = constrain_float((now_ms - _state.last_time_ms) * 1.0e-3f, 0.001f, 0.05f);
@@ -586,8 +642,6 @@ void AP_Fly_Wheel_Leg_Backend::update()
         _balance_speed_cmd = 0.0f;
         _turn_speed_cmd = 0.0f;
         const float test_speed_cmd = constrain_float(_frontend._wheel_test_speed_cmd.get(), -30.0f, 30.0f);
-        _left_wheel_speed_cmd = 0.0f;
-        _right_wheel_speed_cmd = 0.0f;
         wheel_speed_cmd_left = test_speed_cmd;
         wheel_speed_cmd_right = test_speed_cmd;
     } else {
@@ -596,17 +650,21 @@ void AP_Fly_Wheel_Leg_Backend::update()
                        wheel_speed_cmd_left, wheel_speed_cmd_right);
     }
 
-    // 左右轮方向参数用于统一“正轮速 = 机体前进”的符号约定。
-    const int8_t tire_l_dir = _frontend._sys_params.TIRE_L_DIR.get();
-    const int8_t tire_r_dir = _frontend._sys_params.TIRE_R_DIR.get();
-    wheel_speed_cmd_left *= (float)tire_l_dir;
-    wheel_speed_cmd_right *= (float)tire_r_dir;
+    wheel_speed_cmd_left = constrain_float(wheel_speed_cmd_left, -speed_limit, speed_limit);
+    wheel_speed_cmd_right = constrain_float(wheel_speed_cmd_right, -speed_limit, speed_limit);
     _left_wheel_speed_cmd = wheel_speed_cmd_left;
     _right_wheel_speed_cmd = wheel_speed_cmd_right;
+
     // 轮部输出门控与无人机 arm 逻辑解耦：
     // 当前阶段只要飞轮腿模块处于工作状态，就允许轮部输出。
     // 后续若加入飞行/地面主模式状态机，再把这个量挂到地面模式使能条件上。
     const bool wheel_output_enabled = true;
+
+    // 左右轮方向参数用于统一“正轮速 = 机体前进”的符号约定。
+    const int8_t tire_l_dir = _frontend._sys_params.TIRE_L_DIR.get();
+    const int8_t tire_r_dir = _frontend._sys_params.TIRE_R_DIR.get();
+    const float left_motor_speed_cmd = wheel_output_enabled ? (_left_wheel_speed_cmd * (float)tire_l_dir) : 0.0f;
+    const float right_motor_speed_cmd = wheel_output_enabled ? (_right_wheel_speed_cmd * (float)tire_r_dir) : 0.0f;
 
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS
     bool damiao_tx_ok = false;
@@ -614,21 +672,20 @@ void AP_Fly_Wheel_Leg_Backend::update()
         if (!wheel_output_enabled) {
             _damiao_can->stop();
         } else {
-            if (!wheel_speed_test_mode) {
-                wheel_speed_cmd_left = constrain_float(wheel_speed_cmd_left, -speed_limit, speed_limit);
-                wheel_speed_cmd_right = constrain_float(wheel_speed_cmd_right, -speed_limit, speed_limit);
-                _left_wheel_speed_cmd = wheel_speed_cmd_left;
-                _right_wheel_speed_cmd = wheel_speed_cmd_right;
-            }
-            damiao_tx_ok = _damiao_can->send_speed(wheel_speed_cmd_left, wheel_speed_cmd_right);
+            damiao_tx_ok = _damiao_can->send_speed(left_motor_speed_cmd, right_motor_speed_cmd);
         }
     } else
 #endif
     {
-        const float left_cmd = wheel_output_enabled ? wheel_speed_cmd_left : 0.0f;
-        const float right_cmd = wheel_output_enabled ? wheel_speed_cmd_right : 0.0f;
+        const float left_cmd = left_motor_speed_cmd;
+        const float right_cmd = right_motor_speed_cmd;
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l, speed_to_pwm(left_cmd, speed_limit));
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, speed_to_pwm(right_cmd, speed_limit));
+    }
+
+    if (now_us - _last_stream_log_us >= FWL_STREAM_LOG_PERIOD_US) {
+        _last_stream_log_us = now_us;
+        write_streaming_log(now_us);
     }
 
     // 每秒打印一次最关键的闭环诊断量，便于判断：
@@ -645,8 +702,8 @@ void AP_Fly_Wheel_Leg_Backend::update()
                             _balance_speed_cmd,
                             _turn_speed_cmd,
                             wheel_speed,
-                            wheel_speed_cmd_left,
-                            wheel_speed_cmd_right);
+                            _left_wheel_speed_cmd,
+                            _right_wheel_speed_cmd);
     }
 }
 
