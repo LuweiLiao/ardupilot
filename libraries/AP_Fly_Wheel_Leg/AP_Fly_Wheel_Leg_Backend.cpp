@@ -296,24 +296,25 @@ void AP_Fly_Wheel_Leg_Backend::update_leg_pose(uint16_t& rb_pwm, uint16_t& rf_pw
     const float right_center_pwm = FWL_PWM_MIDDLE + _frontend._sys_params.SERVO_R_OFS.get();
     const float left_center_pwm = FWL_PWM_MIDDLE + _frontend._sys_params.SERVO_L_OFS.get();
 
-    const float base_pwm_cmd = constrain_float(_frontend._leg_base_pwm_cmd_us, pwm_min, pwm_max);
+    const float base_pwm_cmd = constrain_float(_frontend._leg_base_pwm_cmd_us, 1400, 1800);
     // 将用户输入的绝对 PWM 转成相对 1500us 的对称量。
     const float base_signed_pwm = base_pwm_cmd - FWL_PWM_MIDDLE;
     const float right_signed_pwm = base_signed_pwm;
     const float left_signed_pwm = base_signed_pwm;
 
+
     rb_pwm = (uint16_t)constrain_float(right_center_pwm +
                                        _frontend._sys_params.SERVO_R_DIR.get() * right_signed_pwm,
-                                       1400, 1800);
+                                       pwm_min, pwm_max);
     rf_pwm = (uint16_t)constrain_float(right_center_pwm -
                                        _frontend._sys_params.SERVO_R_DIR.get() * right_signed_pwm,
-                                       1400, 1800);
+                                       pwm_min, pwm_max);
     lb_pwm = (uint16_t)constrain_float(left_center_pwm +
                                        _frontend._sys_params.SERVO_L_DIR.get() * left_signed_pwm,
-                                       1400, 1800);
+                                       pwm_min, pwm_max);
     lf_pwm = (uint16_t)constrain_float(left_center_pwm -
                                        _frontend._sys_params.SERVO_L_DIR.get() * left_signed_pwm,
-                                       1400, 1800);
+                                       pwm_min, pwm_max);
 
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, rb_pwm);
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, lb_pwm);
@@ -355,19 +356,7 @@ void AP_Fly_Wheel_Leg_Backend::write_streaming_log(uint64_t now_us) const
                                 _right_wheel_speed_cmd,
                                 _left_wheel_speed_body,
                                 _right_wheel_speed_body,
-                                wheel_speed_target,
-                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.kP().get() : 0.0f,
-                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.kI().get() : 0.0f,
-                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.kD().get() : 0.0f,
-                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.kP().get() : 0.0f,
-                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.kI().get() : 0.0f,
-                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.kD().get() : 0.0f,
-                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.get_p() : 0.0f,
-                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.get_i() : 0.0f,
-                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.get_d() : 0.0f,
-                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.get_p() : 0.0f,
-                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.get_i() : 0.0f,
-                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.get_d() : 0.0f
+                                wheel_speed_target
                             );
 #else
     (void)now_us;
