@@ -79,8 +79,7 @@ private:
     float _target_wheel_speed; // 目标轮速 (rad/s)
     float _turn_command;       // 开环转向指令幅值
 
-    float _body_height_cmd_mm; // 目标机体高度 (mm)，定义为轮轴中心到参考原点的z轴投影绝对值
-    float _lift_cmd_mm;        // 横滚高度偏置 (mm)，正值会让右侧更高
+    float _leg_base_pwm_cmd_us; // 主动杆基准 PWM 命令，1500 为中位，单位 us
 
     // 参数组
     AP_Fly_Wheel_Leg_CTRL_Params    _ctrl_params;    // 双环 PID 控制参数

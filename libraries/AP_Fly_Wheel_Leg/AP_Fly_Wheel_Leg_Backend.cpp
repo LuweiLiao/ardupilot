@@ -12,24 +12,6 @@ extern const AP_HAL::HAL& hal;
 
 namespace {
 
-// 与 Gazebo fly_wheel_leg/model.rsdf 保持一致的机构安装参数。
-//
-// 几何/角度约定：
-// 1. 本文件中的腿部几何在“单条腿的二维平面”内计算。
-// 2. 该二维平面坐标系定义为：
-//    - x: 机体前向为正
-//    - z: 机体下方为负，上方为正
-//    也就是说，正常站立时轮轴中心通常落在 z<0 的区域。
-// 3. angle_rad 表示同侧主动杆的等幅命令角：
-//    - 前主动关节角 alpha_front = mount_angle + angle_rad
-//    - 后主动关节角 alpha_rear  = pi - mount_angle - angle_rad
-//    因此前/后关节在机构上是镜像安装，后续输出到舵机时会出现 +angle / -angle。
-// 4. 这里的安装角、关节极限、舵机跨度都是“模型空间”的定义，必须与 Gazebo/SDF
-//    和实物装配零位保持一致，否则低腿长区域可能选错五连杆分支。
-constexpr float FWL_MODEL_ACTIVE_MOUNT_DEG = 10.52f;
-constexpr float FWL_MODEL_SERVO_SPAN_RAD   = 180.0f / 57.3f; // ArduRotorFlyWheelLeg.cc
-constexpr float FWL_MODEL_ACTIVE_Q_MIN_RAD = -M_PI_2;
-constexpr float FWL_MODEL_ACTIVE_Q_MAX_RAD =  50.0f * M_PI / 180.0f;
 constexpr float FWL_SPEED_LOOP_PERIOD_S    = 0.02f;          // 速度外环 50Hz，低于姿态内环
 constexpr uint32_t FWL_STREAM_LOG_PERIOD_US = 20000U;        // FWLD 日志 50Hz，便于 MP 绘图
 
@@ -229,8 +211,8 @@ void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_
     _balance_speed_cmd = balance_speed;
     _turn_speed_cmd = turn_speed;
 
-    left_speed_cmd = constrain_float(balance_speed - turn_speed, -speed_limit, speed_limit);
-    right_speed_cmd = constrain_float(balance_speed + turn_speed, -speed_limit, speed_limit);
+    left_speed_cmd = constrain_float(balance_speed + turn_speed, -speed_limit, speed_limit);
+    right_speed_cmd = constrain_float(balance_speed - turn_speed, -speed_limit, speed_limit);
 
     // gcs().send_text(MAV_SEVERITY_NOTICE, "spd=%f", wheel_speed_rad_s);
 
@@ -302,243 +284,36 @@ uint16_t AP_Fly_Wheel_Leg_Backend::speed_to_pwm(float speed_cmd, float speed_lim
     return (uint16_t)constrain_float(pwm, pwm_min, pwm_max);
 }
 
-// ================== 腿关节角转PWM ==================
-uint16_t AP_Fly_Wheel_Leg_Backend::leg_angle_to_pwm(float angle_rad, int8_t dir, int16_t offset_us) const
-{
-    // angle_rad:
-    //   逆解得到的主动关节命令角，单位 rad。
-    // dir:
-    //   侧向舵机方向参数，通常为 +1 或 -1，用于修正左右安装反向。
-    // offset_us:
-    //   舵机中位零偏，单位 us，用于修正机械装配零位。
-    const uint16_t pwm_min = get_pwm_min();
-    const uint16_t pwm_max = get_pwm_max();
-    const float pwm_mid = 0.5f * (float)(pwm_min + pwm_max);
-    const float pwm_half = 0.5f * (float)(pwm_max - pwm_min);
-    const float safe_span = (FWL_MODEL_SERVO_SPAN_RAD > 0.0f) ? FWL_MODEL_SERVO_SPAN_RAD : 1.0f;
-
-    float pwm = pwm_mid + (float)dir * angle_rad / safe_span * pwm_half + (float)offset_us;
-    return (uint16_t)constrain_float(pwm, pwm_min, pwm_max);
-}
-
-// ================== 五连杆前向几何 ==================
-bool AP_Fly_Wheel_Leg_Backend::leg_endpoint_from_angle(float angle_rad,
-                                                       float active_len, float passive_len,
-                                                       float& foot_x_m, float& foot_z_m,
-                                                       float& leg_length_m) const
-{
-    // 输入参数：
-    // angle_rad:
-    //   同侧前后主动杆的等幅命令角，单位 rad。
-    // active_len:
-    //   主动杆长度，单位 m。
-    // passive_len:
-    //   从动杆长度，单位 m。
-    //
-    // 输出参数：
-    // foot_x_m / foot_z_m:
-    //   轮轴中心（也可视作足端等效点）在腿部二维平面坐标系中的位置，单位 m。
-    // leg_length_m:
-    //   轮轴中心到机体参考原点的距离，单位 m。
-    //
-    // 坐标系定义：
-    // - 原点：机体中心线附近的腿部几何参考点
-    // - x 正：机体前方
-    // - z 正：机体上方
-    // 因此站立时 foot_z_m 通常为负值。
-    const float centre_offset = MAX(_frontend._sys_params.BASE_DIST.get() * 0.0005f, 0.0f);
-    const float mount_angle = radians(FWL_MODEL_ACTIVE_MOUNT_DEG);
-
-    if (centre_offset <= 0.0f || active_len <= 0.0f || passive_len <= 0.0f) {
-        return false;
-    }
-
-    // 参照参考实现的五连杆定义：两根主动杆绕机体两侧对称安装，
-    // 同一侧前后两关节使用同一命令，但安装方向相反，因此后关节角取反号。
-    const float alpha_front = mount_angle + angle_rad;
-    const float alpha_rear  = (float)M_PI - mount_angle - angle_rad;
-
-    const float rear_x  = -centre_offset + active_len * cosf(alpha_rear);
-    const float rear_z  = active_len * sinf(alpha_rear);
-    const float front_x =  centre_offset + active_len * cosf(alpha_front);
-    const float front_z =  active_len * sinf(alpha_front);
-
-    const float dx = front_x - rear_x;
-    const float dz = front_z - rear_z;
-    const float dist = sqrtf(dx * dx + dz * dz);
-    if (dist < 1.0e-6f || dist > 2.0f * passive_len) {
-        return false;
-    }
-
-    const float mx = 0.5f * (rear_x + front_x);
-    const float mz = 0.5f * (rear_z + front_z);
-    const float half_dist = 0.5f * dist;
-    const float h_sq = passive_len * passive_len - half_dist * half_dist;
-    if (h_sq < 0.0f) {
-        return false;
-    }
-    const float h = sqrtf(MAX(h_sq, 0.0f));
-    const float ux = dx / dist;
-    const float uz = dz / dist;
-
-    const float cand1_x = mx + uz * h;
-    const float cand1_z = mz - ux * h;
-    const float cand2_x = mx - uz * h;
-    const float cand2_z = mz + ux * h;
-
-    // 两圆相交会得到上下两个候选点；这里固定选择机体下方(z 更小)的交点，
-    // 将其作为轮轴中心/足端等效点。
-    if (cand1_z <= cand2_z) {
-        foot_x_m = cand1_x;
-        foot_z_m = cand1_z;
-    } else {
-        foot_x_m = cand2_x;
-        foot_z_m = cand2_z;
-    }
-
-    leg_length_m = sqrtf(foot_x_m * foot_x_m + foot_z_m * foot_z_m);
-    return true;
-}
-
-bool AP_Fly_Wheel_Leg_Backend::solve_leg_angle_from_height(float target_height_m,
-                                                           float foot_x_target_m,
-                                                           float active_len_m,
-                                                           float passive_len_m,
-                                                           float& angle_rad) const
-{
-    // target_height_m:
-    //   目标机体高度，单位 m。定义为轮轴中心相对腿部参考原点的 z 轴投影绝对值，
-    //   即站立时的 -foot_z_m。
-    // foot_x_target_m:
-    //   用于分支选择的目标前后位置，单位 m。
-    float q_lo = FWL_MODEL_ACTIVE_Q_MIN_RAD;
-    float q_hi = FWL_MODEL_ACTIVE_Q_MAX_RAD;
-
-    float x_lo = 0.0f, z_lo = 0.0f, len_lo = 0.0f;
-    float x_hi = 0.0f, z_hi = 0.0f, len_hi = 0.0f;
-    if (!leg_endpoint_from_angle(q_lo, active_len_m, passive_len_m, x_lo, z_lo, len_lo) ||
-        !leg_endpoint_from_angle(q_hi, active_len_m, passive_len_m, x_hi, z_hi, len_hi)) {
-        return false;
-    }
-
-    float height_lo = -z_lo;
-    float height_hi = -z_hi;
-    const float height_min = MIN(height_lo, height_hi);
-    const float height_max = MAX(height_lo, height_hi);
-    const float clamped_height = constrain_float(target_height_m, height_min, height_max);
-
-    for (uint8_t i = 0; i < 32; i++) {
-        const float q_mid = 0.5f * (q_lo + q_hi);
-        float x_mid = 0.0f, z_mid = 0.0f, len_mid = 0.0f;
-        if (!leg_endpoint_from_angle(q_mid, active_len_m, passive_len_m, x_mid, z_mid, len_mid)) {
-            return false;
-        }
-
-        const float height_mid = -z_mid;
-        const bool target_in_lo_mid =
-            (clamped_height >= MIN(height_lo, height_mid)) &&
-            (clamped_height <= MAX(height_lo, height_mid));
-        if (target_in_lo_mid) {
-            q_hi = q_mid;
-            height_hi = height_mid;
-        } else {
-            q_lo = q_mid;
-            height_lo = height_mid;
-        }
-    }
-
-    const float q_mag = fabsf(0.5f * (q_lo + q_hi));
-    const float q_candidates[2] = {-q_mag, q_mag};
-
-    float best_q = q_candidates[0];
-    float best_err = 1.0e9f;
-    for (float q_candidate : q_candidates) {
-        float foot_x = 0.0f, foot_z = 0.0f, leg_length = 0.0f;
-        if (!leg_endpoint_from_angle(q_candidate, active_len_m, passive_len_m,
-                                     foot_x, foot_z, leg_length)) {
-            continue;
-        }
-        const float err = fabsf(foot_x - foot_x_target_m);
-        if (err < best_err) {
-            best_err = err;
-            best_q = q_candidate;
-        }
-    }
-
-    angle_rad = best_q;
-    return true;
-}
-
-void AP_Fly_Wheel_Leg_Backend::update_leg_pose(float& right_leg_angle_rad, float& left_leg_angle_rad,
-                                               uint16_t& rb_pwm, uint16_t& rf_pwm,
+void AP_Fly_Wheel_Leg_Backend::update_leg_pose(uint16_t& rb_pwm, uint16_t& rf_pwm,
                                                uint16_t& lb_pwm, uint16_t& lf_pwm)
 {
-    // 量纲说明：
-    // *_len_m     : 长度，单位 m
-    // *_cmd_mm    : 前端传入的机体高度/横滚高度偏置命令，单位 mm
-    // *_angle_rad : 逆解得到的主动关节角，单位 rad
-    // *_pwm       : 最终输出给飞控 SERVO 功能口的 PWM，单位 us
-    const float right_active_len_m = MAX(_frontend._sys_params.ACT_LEN_R.get() * 0.001f, 0.0f);
-    const float left_active_len_m  = MAX(_frontend._sys_params.ACT_LEN_L.get() * 0.001f, 0.0f);
-    const float right_passive_len_m = MAX(_frontend._sys_params.PAS_LEN_R.get() * 0.001f, 0.0f);
-    const float left_passive_len_m  = MAX(_frontend._sys_params.PAS_LEN_L.get() * 0.001f, 0.0f);
-    // FOOT_X_OFS 定义为轮轴中心在腿平面内的目标前后位置，x>0 表示在机体前方。
-    const float foot_x_target_m = _frontend._sys_params.FOOT_X_OFS.get() * 0.001f;
+    // 直接 PWM 主动杆控制：
+    // 1. 前端输入的是“基准 PWM 命令”和“左右差分 PWM 偏置”，不再经过五连杆逆解。
+    // 2. 1500us 视为主动杆几何中位。
+    // 3. 同侧前后主动杆在机械上镜像安装，因此仍保持后杆 +u、前杆 -u 的对称输出。
+    const uint16_t pwm_min = get_pwm_min();
+    const uint16_t pwm_max = get_pwm_max();
+    const float right_center_pwm = FWL_PWM_MIDDLE + _frontend._sys_params.SERVO_R_OFS.get();
+    const float left_center_pwm = FWL_PWM_MIDDLE + _frontend._sys_params.SERVO_L_OFS.get();
 
-    float neutral_foot_x = 0.0f, neutral_foot_z = -0.0799851f, neutral_len_m = 0.0799851f;
-    const float avg_active_len_m = 0.5f * (right_active_len_m + left_active_len_m);
-    const float avg_passive_len_m = 0.5f * (right_passive_len_m + left_passive_len_m);
-    if (leg_endpoint_from_angle(0.0f, avg_active_len_m, avg_passive_len_m,
-                                neutral_foot_x, neutral_foot_z, neutral_len_m)) {
-        // neutral_foot_z / neutral_len_m updated from current geometry
-    }
-    const float neutral_height_m = -neutral_foot_z;
+    const float base_pwm_cmd = constrain_float(_frontend._leg_base_pwm_cmd_us, pwm_min, pwm_max);
+    // 将用户输入的绝对 PWM 转成相对 1500us 的对称量。
+    const float base_signed_pwm = base_pwm_cmd - FWL_PWM_MIDDLE;
+    const float right_signed_pwm = base_signed_pwm;
+    const float left_signed_pwm = base_signed_pwm;
 
-    // _body_height_cmd_mm:
-    //   前端给出的整体机体高度命令，单位 mm。
-    // _lift_cmd_mm:
-    //   左右腿的差分高度偏置，单位 mm；正值表示右侧更高、左侧更低。
-    const float base_body_height_m = ((_frontend._body_height_cmd_mm > 1.0f)
-                                      ? (_frontend._body_height_cmd_mm * 0.001f)
-                                      : neutral_height_m);
-    const float roll_bias_m = _frontend._lift_cmd_mm * 0.001f;
-
-    // 左右腿目标高度定义：
-    // 右侧 = 基准高度 + 横滚偏置
-    // 左侧 = 基准高度 - 横滚偏置
-    const float target_right_height_m = MAX(base_body_height_m + roll_bias_m, 0.0f);
-    const float target_left_height_m  = MAX(base_body_height_m - roll_bias_m, 0.0f);
-
-    const bool right_ok = solve_leg_angle_from_height(target_right_height_m, foot_x_target_m,
-                                                      right_active_len_m, right_passive_len_m,
-                                                      right_leg_angle_rad);
-    const bool left_ok  = solve_leg_angle_from_height(target_left_height_m, foot_x_target_m,
-                                                      left_active_len_m, left_passive_len_m,
-                                                      left_leg_angle_rad);
-    // 舵机映射定义：
-    // rb/rf: 右后 / 右前主动关节
-    // lb/lf: 左后 / 左前主动关节
-    // 同一侧前后主动关节在机械上镜像安装，因此使用 +angle 和 -angle。
-    rb_pwm = right_ok
-        ? leg_angle_to_pwm(right_leg_angle_rad,
-                           _frontend._sys_params.SERVO_R_DIR.get(),
-                           _frontend._sys_params.SERVO_R_OFS.get())
-        : FWL_PWM_MIDDLE;
-    rf_pwm = right_ok
-        ? leg_angle_to_pwm(-right_leg_angle_rad,
-                           _frontend._sys_params.SERVO_R_DIR.get(),
-                           _frontend._sys_params.SERVO_R_OFS.get())
-        : FWL_PWM_MIDDLE;
-    lb_pwm = left_ok
-        ? leg_angle_to_pwm(left_leg_angle_rad,
-                           _frontend._sys_params.SERVO_L_DIR.get(),
-                           _frontend._sys_params.SERVO_L_OFS.get())
-        : FWL_PWM_MIDDLE;
-    lf_pwm = left_ok
-        ? leg_angle_to_pwm(-left_leg_angle_rad,
-                           _frontend._sys_params.SERVO_L_DIR.get(),
-                           _frontend._sys_params.SERVO_L_OFS.get())
-        : FWL_PWM_MIDDLE;
+    rb_pwm = (uint16_t)constrain_float(right_center_pwm +
+                                       _frontend._sys_params.SERVO_R_DIR.get() * right_signed_pwm,
+                                       1400, 1800);
+    rf_pwm = (uint16_t)constrain_float(right_center_pwm -
+                                       _frontend._sys_params.SERVO_R_DIR.get() * right_signed_pwm,
+                                       1400, 1800);
+    lb_pwm = (uint16_t)constrain_float(left_center_pwm +
+                                       _frontend._sys_params.SERVO_L_DIR.get() * left_signed_pwm,
+                                       1400, 1800);
+    lf_pwm = (uint16_t)constrain_float(left_center_pwm -
+                                       _frontend._sys_params.SERVO_L_DIR.get() * left_signed_pwm,
+                                       1400, 1800);
 
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, rb_pwm);
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, lb_pwm);
@@ -605,13 +380,11 @@ void AP_Fly_Wheel_Leg_Backend::update()
         return;
     }
 
-    float right_leg_angle_rad = 0.0f;
-    float left_leg_angle_rad  = 0.0f;
     uint16_t rb_pwm = FWL_PWM_MIDDLE;
     uint16_t rf_pwm = FWL_PWM_MIDDLE;
     uint16_t lb_pwm = FWL_PWM_MIDDLE;
     uint16_t lf_pwm = FWL_PWM_MIDDLE;
-    update_leg_pose(right_leg_angle_rad, left_leg_angle_rad, rb_pwm, rf_pwm, lb_pwm, lf_pwm);
+    update_leg_pose(rb_pwm, rf_pwm, lb_pwm, lf_pwm);
 
     const uint32_t now_ms = AP_HAL::millis();
     const uint64_t now_us = AP_HAL::micros64();

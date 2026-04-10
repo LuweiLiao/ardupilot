@@ -17,15 +17,12 @@ public:
 
     AP_Fly_Wheel_Leg_CHANNEL_Params(void);
 
+    AP_Int8 height_channel;
     AP_Int8 throttle_channel;
     AP_Int8 yaw_channel;
     AP_Float throttle_pitch_max;
     AP_Float speed_max;
-    AP_Float throttle_yaw_max;
     AP_Float turn_command_max;
-
-    AP_Float body_height;
-    AP_Float left_lift;
 
     AP_Float k_turn;
     AP_Float pwm_min;

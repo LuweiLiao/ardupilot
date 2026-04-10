@@ -64,23 +64,16 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
 };
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
-    AP_GROUPINFO("THR", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_channel, -1),
-    // @Description: 基准机体高度(mm)，定义为轮轴中心相对机体参考原点的z轴投影绝对值
-    // @Units: mm
-    AP_GROUPINFO("HGH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, body_height, 80.0f),
-    // @Description: 静态横滚高度偏置(mm)，正值会让右侧更高、左侧更低
-    // @Units: mm
-    AP_GROUPINFO("LIFT", 3, AP_Fly_Wheel_Leg_CHANNEL_Params, left_lift, 0.0f),
+    // @Description: 腿部主动杆基准PWM控制对应的遥控通道号；设为-1时固定使用1500us中位
+    AP_GROUPINFO("HGH_CH", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
+    AP_GROUPINFO("THR", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_channel, -1),
     AP_GROUPINFO("YAW", 5, AP_Fly_Wheel_Leg_CHANNEL_Params, yaw_channel, -1),
-    // @Description: 油门通道对机体高度的最大动态调节范围(mm)
-    // @Units: mm
+    // @Description: SITL下油门通道对主动杆基准PWM的最大动态调节范围
+    // @Units: us
     AP_GROUPINFO("PIT_MX", 7, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_pitch_max, 25),
     // @Description: 俯仰通道对应的最大目标轮速
     // @Units: rad/s
     AP_GROUPINFO("SPD_MX", 8, AP_Fly_Wheel_Leg_CHANNEL_Params, speed_max, 4.0f),
-    // @Description: 偏航通道对横滚高度偏置的最大动态调节范围(mm)
-    // @Units: mm
-    AP_GROUPINFO("YAW_MX", 9, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_yaw_max, 12),
     // @Description: 转向控制的比例增益
     // @Range: 0 100
     AP_GROUPINFO("TURN_K", 10, AP_Fly_Wheel_Leg_CHANNEL_Params, k_turn, 10.0f),

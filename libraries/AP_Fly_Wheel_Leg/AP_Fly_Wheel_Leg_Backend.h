@@ -105,21 +105,12 @@ private:
     void dualPIDBalance(float pitch_rad, float pitch_rate_rad_s, float yaw_rate_rad_s,
                         float wheel_speed_rad_s, float dt_s,
                         float& left_speed_cmd, float& right_speed_cmd);
-    void update_leg_pose(float& right_leg_angle_rad, float& left_leg_angle_rad,
-                         uint16_t& rb_pwm, uint16_t& rf_pwm,
+    void update_leg_pose(uint16_t& rb_pwm, uint16_t& rf_pwm,
                          uint16_t& lb_pwm, uint16_t& lf_pwm);
 
     uint16_t speed_to_pwm(float speed_cmd, float speed_limit) const;
-    uint16_t leg_angle_to_pwm(float angle_rad, int8_t dir, int16_t offset_us) const;
     float    get_wheel_velocity(uint8_t encoder_index) const;
     float    get_body_wheel_speed() const;
-
-    bool     solve_leg_angle_from_height(float target_height_m, float foot_x_target_m,
-                                         float active_len_m, float passive_len_m,
-                                         float& angle_rad) const;
-    bool     leg_endpoint_from_angle(float angle_rad, float active_len_m, float passive_len_m,
-                                     float& foot_x_m, float& foot_z_m,
-                                     float& leg_length_m) const;
     bool     damiao_enabled() const;
     bool     wheel_feedback_healthy(uint8_t index) const;
     uint16_t get_pwm_min() const;

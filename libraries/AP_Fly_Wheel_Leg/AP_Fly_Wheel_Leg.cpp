@@ -67,8 +67,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _balance_controller(nullptr)
     , _target_wheel_speed(0.0f)
     , _turn_command(0.0f)
-    , _body_height_cmd_mm(0.0f)
-    , _lift_cmd_mm(0.0f)
+    , _leg_base_pwm_cmd_us(1500.0f)
 {
     AP_Param::setup_object_defaults(this, var_info);
 }
@@ -133,54 +132,50 @@ void AP_Fly_Wheel_Leg::update()
  */
 void AP_Fly_Wheel_Leg::read_radio_input()
 {
-    const float neutral_body_height_mm = 80.0f;
     const bool wheel_speed_test_mode = (_wheel_speed_test_mode.get() > 0);
 
     // 遥控器故障保护检测
     if (rc().in_rc_failsafe() && !wheel_speed_test_mode) {
-        _body_height_cmd_mm = neutral_body_height_mm;
-        _lift_cmd_mm        = 0.0f;
+        _leg_base_pwm_cmd_us = 1500.0f;
         _target_wheel_speed = 0.0f;
         _turn_command = 0.0f;
         return;
     }
 
     // 读取各通道（hal.rcin 直读，通道号无效时默认 1500）
-    // [0]=油门(前进/后退目标轮速)  [1]=偏航(差速转向)
+    // [0]=腿部基准PWM  [1]=油门(前进/后退目标轮速)  [2]=偏航(差速转向)
+    const bool has_height_channel = _channel_params.height_channel > 0;
     const bool has_throttle_channel = _channel_params.throttle_channel > 0;
-    uint16_t input_chan[2] = {
+    uint16_t input_chan[3] = {
+        has_height_channel ? hal.rcin->read(_channel_params.height_channel - 1) : (uint16_t)1500,
         has_throttle_channel ? hal.rcin->read(_channel_params.throttle_channel - 1) : (uint16_t)1500,
         (_channel_params.yaw_channel > 0) ? hal.rcin->read(_channel_params.yaw_channel - 1) : (uint16_t)1500,
     };
 
-    for (uint8_t i = 0; i < 2; i++) {
+    for (uint8_t i = 0; i < 3; i++) {
         if (input_chan[i] > 1450 && input_chan[i] < 1550) {
             input_chan[i] = 1500;
         }
     }
 
-    float throttle_norm = ((float)input_chan[0] - 1500.0f) / 500.0f;
-    const float yaw_norm = ((float)input_chan[1] - 1500.0f) / 500.0f;
+    float throttle_norm = ((float)input_chan[1] - 1500.0f) / 500.0f;
+    const float yaw_norm = ((float)input_chan[2] - 1500.0f) / 500.0f;
     throttle_norm = constrain_float(throttle_norm, -1.0f, 1.0f);
 
-    // ====== 腿部控制（五连杆 2-DOF）======
-    // CH_HGH: 基准机体高度(mm)
-    // CH_LIFT: 静态横滚高度偏置(mm)
-    const float base_body_height_mm = (_channel_params.body_height.get() > 1.0f)
-        ? _channel_params.body_height.get()
-        : neutral_body_height_mm;
-    const float roll_bias_base_mm = _channel_params.left_lift.get();
+    // ====== 腿部控制（主动杆直接 PWM）======
+    const float leg_pwm_from_rc_us = constrain_float((float)input_chan[0], 1000.0f, 2000.0f);
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
-    // Keep the original Gazebo debugging behavior in SITL so leg pose remains
-    // adjustable while the wheel speed/yaw loops are exercised.
-    const float body_height_delta_mm = throttle_norm * MAX(0.0f, _channel_params.throttle_pitch_max.get());
-    const float roll_bias_delta_mm = yaw_norm * MAX(0.0f, _channel_params.throttle_yaw_max.get());
-    _body_height_cmd_mm = base_body_height_mm + body_height_delta_mm;
-    _lift_cmd_mm = roll_bias_base_mm + roll_bias_delta_mm;
+    // 如果配置了独立腿部通道，则直接使用遥控器 PWM。
+    // 否则在 SITL 中保留用油门微调腿部姿态的旧调试行为，基准固定为1500us。
+    if (has_height_channel) {
+        _leg_base_pwm_cmd_us = leg_pwm_from_rc_us;
+    } else {
+        const float leg_pwm_delta_us = throttle_norm * MAX(0.0f, _channel_params.throttle_pitch_max.get());
+        _leg_base_pwm_cmd_us = 1500.0f + leg_pwm_delta_us;
+    }
 #else
-    _body_height_cmd_mm = base_body_height_mm;
-    _lift_cmd_mm = roll_bias_base_mm;
+    _leg_base_pwm_cmd_us = has_height_channel ? leg_pwm_from_rc_us : 1500.0f;
 #endif
 
     // ====== 双环 PID 平衡目标（轮子）======
