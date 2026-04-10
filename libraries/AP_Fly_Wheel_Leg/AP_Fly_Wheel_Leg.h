@@ -74,6 +74,7 @@ private:
     AP_Int8 _enabled;
     AP_Int8 _wheel_speed_test_mode;
     AP_Float _wheel_test_speed_cmd;
+    bool _balance_armed;
 
     // 双环 PID 平衡控制目标（轮子）
     float _target_wheel_speed; // 目标轮速 (rad/s)

@@ -17,36 +17,12 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Description: 右侧驱动舵机PWM偏移 (us)
     // @Units: us
     AP_GROUPINFO("S_R_OFS", 4, AP_Fly_Wheel_Leg_SYS_Params, SERVO_R_OFS, 0),
-    // @Description: 两个舵机轴中心间距 (mm)
-    // @Range: 10 400
-    // @Units: mm
-    AP_GROUPINFO("BASE_D", 5, AP_Fly_Wheel_Leg_SYS_Params, BASE_DIST, 60.8f),
-    // @Description: 左侧主动连杆长度 (mm)
-    // @Range: 1 300
-    // @Units: mm
-    AP_GROUPINFO("ACT_L", 6, AP_Fly_Wheel_Leg_SYS_Params, ACT_LEN_L, 120.0f),
-    // @Description: 右侧主动连杆长度 (mm)
-    // @Range: 1 300
-    // @Units: mm
-    AP_GROUPINFO("ACT_R", 7, AP_Fly_Wheel_Leg_SYS_Params, ACT_LEN_R, 120.0f),
-    // @Description: 左侧从动连杆长度 (mm)
-    // @Range: 1 300
-    // @Units: mm
-    AP_GROUPINFO("PAS_L", 8, AP_Fly_Wheel_Leg_SYS_Params, PAS_LEN_L, 180.0f),
-    // @Description: 右侧从动连杆长度 (mm)
-    // @Range: 1 300
-    // @Units: mm
-    AP_GROUPINFO("PAS_R", 9, AP_Fly_Wheel_Leg_SYS_Params, PAS_LEN_R, 180.0f),
-    // @Description: 轮轴中心X方向偏移 (mm)，正值向前
-    // @Range: -150 150
-    // @Units: mm
-    AP_GROUPINFO("FOOT_X", 10, AP_Fly_Wheel_Leg_SYS_Params, FOOT_X_OFS, 0.0f),
     // @Description: 左轮扭矩方向 (1=正常, -1=反向)
     // @Values: -1:Reverse, 1:Normal
-    AP_GROUPINFO("T_L_DIR", 11, AP_Fly_Wheel_Leg_SYS_Params, TIRE_L_DIR, 1),
+    AP_GROUPINFO("T_L_DIR", 5, AP_Fly_Wheel_Leg_SYS_Params, TIRE_L_DIR, 1),
     // @Description: 右轮扭矩方向 (1=正常, -1=反向)
     // @Values: -1:Reverse, 1:Normal
-    AP_GROUPINFO("T_R_DIR", 12, AP_Fly_Wheel_Leg_SYS_Params, TIRE_R_DIR, -1),
+    AP_GROUPINFO("T_R_DIR", 6, AP_Fly_Wheel_Leg_SYS_Params, TIRE_R_DIR, -1),
     AP_GROUPEND
 
 };
@@ -64,30 +40,29 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
 };
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
+    // @Description: 自平衡解锁开关对应的遥控通道号；高位解锁、低位上锁；设为-1时始终允许自平衡
+    AP_GROUPINFO("ARM_CH", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, arm_channel, -1),
     // @Description: 腿部主动杆基准PWM控制对应的遥控通道号；设为-1时固定使用1500us中位
-    AP_GROUPINFO("HGH_CH", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
-    AP_GROUPINFO("THR", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_channel, -1),
-    AP_GROUPINFO("YAW", 5, AP_Fly_Wheel_Leg_CHANNEL_Params, yaw_channel, -1),
+    AP_GROUPINFO("HGH_CH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
+    AP_GROUPINFO("THR", 3, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_channel, -1),
+    AP_GROUPINFO("YAW", 4, AP_Fly_Wheel_Leg_CHANNEL_Params, yaw_channel, -1),
     // @Description: SITL下油门通道对主动杆基准PWM的最大动态调节范围
     // @Units: us
-    AP_GROUPINFO("PIT_MX", 7, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_pitch_max, 25),
+    AP_GROUPINFO("PIT_MX", 5, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_pitch_max, 25),
     // @Description: 俯仰通道对应的最大目标轮速
     // @Units: rad/s
-    AP_GROUPINFO("SPD_MX", 8, AP_Fly_Wheel_Leg_CHANNEL_Params, speed_max, 4.0f),
-    // @Description: 转向控制的比例增益
-    // @Range: 0 100
-    AP_GROUPINFO("TURN_K", 10, AP_Fly_Wheel_Leg_CHANNEL_Params, k_turn, 10.0f),
+    AP_GROUPINFO("SPD_MX", 6, AP_Fly_Wheel_Leg_CHANNEL_Params, speed_max, 4.0f),
     // @Description: 偏航通道对应的最大开环转向指令幅值
     // @Units: rad/s
-    AP_GROUPINFO("TURN_MX", 16, AP_Fly_Wheel_Leg_CHANNEL_Params, turn_command_max, 1.5f),
+    AP_GROUPINFO("TURN_MX", 8, AP_Fly_Wheel_Leg_CHANNEL_Params, turn_command_max, 3.0f),
     // @Description: 最小PWM输出值 (μs)
     // @Range: 900 1100
     // @Units: us
-    AP_GROUPINFO("PWM_MIN", 13, AP_Fly_Wheel_Leg_CHANNEL_Params, pwm_min, 1000.0f),
+    AP_GROUPINFO("PWM_MIN", 9, AP_Fly_Wheel_Leg_CHANNEL_Params, pwm_min, 1000.0f),
     // @Description: 最大PWM输出值 (μs)
     // @Range: 1900 2100
     // @Units: us
-    AP_GROUPINFO("PWM_MAX", 14, AP_Fly_Wheel_Leg_CHANNEL_Params, pwm_max, 2000.0f),
+    AP_GROUPINFO("PWM_MAX", 10, AP_Fly_Wheel_Leg_CHANNEL_Params, pwm_max, 2000.0f),
     AP_GROUPEND
 };
 

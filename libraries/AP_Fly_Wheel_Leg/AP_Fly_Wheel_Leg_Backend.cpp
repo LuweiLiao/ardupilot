@@ -12,7 +12,7 @@ extern const AP_HAL::HAL& hal;
 
 namespace {
 
-constexpr float FWL_SPEED_LOOP_PERIOD_S    = 0.02f;          // 速度外环 50Hz，低于姿态内环
+constexpr float FWL_SPEED_LOOP_PERIOD_S    = 0.01f;          // 速度外环 50Hz，低于姿态内环
 constexpr uint32_t FWL_STREAM_LOG_PERIOD_US = 20000U;        // FWLD 日志 50Hz，便于 MP 绘图
 
 } // namespace
@@ -34,11 +34,13 @@ AP_Fly_Wheel_Leg_Backend::AP_Fly_Wheel_Leg_Backend(
     , turn_command(0.0f)
     , _ahrs(ahrs)
     , initialised(false)
+    , _last_log_ms(0)
     , _last_stream_log_us(0)
     , _speed_loop_accum_s(0.0f)
     , _speed_error(0.0f)
     , _balance_speed_cmd(0.0f)
     , _turn_speed_cmd(0.0f)
+    , _last_wheel_speed_target(0.0f)
     , _left_wheel_speed_raw(0.0f)
     , _right_wheel_speed_raw(0.0f)
     , _left_wheel_speed_body(0.0f)
@@ -102,6 +104,7 @@ void AP_Fly_Wheel_Leg_Backend::reset_controllers()
     _speed_error = 0.0f;
     _balance_speed_cmd = 0.0f;
     _turn_speed_cmd = 0.0f;
+    _last_wheel_speed_target = wheel_speed_target;
     _left_wheel_speed_raw = 0.0f;
     _right_wheel_speed_raw = 0.0f;
     _left_wheel_speed_body = 0.0f;
@@ -142,21 +145,46 @@ float AP_Fly_Wheel_Leg_Backend::get_pitch_limit_rad() const
 float AP_Fly_Wheel_Leg_Backend::compute_turn_speed(float yaw_rate_rad_s) const
 {
     // 当前阶段先不做偏航角速度闭环。
-    // turn_command 只作为“转向指令幅值”使用，直接通过 k_turn 映射成左右轮差动速度。
+    // turn_command 已经是偏航通道直接映射出来的最终差速速度指令，
+    // 这里只保留死区处理，避免中位附近轻微抖动造成转向。
     // yaw_rate_rad_s 保留在接口里，便于后续恢复闭环偏航控制时无需改动调用链。
     (void)yaw_rate_rad_s;
-    const float k_turn = (_channel_params != nullptr) ? _channel_params->k_turn.get() : 0.0f;
-    if (k_turn <= 0.0f) {
-        return 0.0f;
-    }
-
     const float yaw_cmd_deadband = radians(1.0f);
     float yaw_cmd = turn_command;
     if (fabsf(yaw_cmd) <= yaw_cmd_deadband) {
         return 0.0f;
     }
     yaw_cmd -= copysignf(yaw_cmd_deadband, yaw_cmd);
-    return k_turn * yaw_cmd;
+    return yaw_cmd;
+}
+
+void AP_Fly_Wheel_Leg_Backend::apply_integrator_reset_logic(float pitch_rad)
+{
+    if (_ctrl_params == nullptr) {
+        _last_wheel_speed_target = wheel_speed_target;
+        return;
+    }
+
+    const float pitch_limit_rad = get_pitch_limit_rad();
+    const bool speed_target_reversed =
+        (wheel_speed_target * _last_wheel_speed_target) < 0.0f;
+    const bool pitch_near_limit =
+        fabsf(pitch_rad) >= (0.8f * pitch_limit_rad);
+    const bool pitch_target_saturated =
+        fabsf(pitch_target) >= (0.98f * pitch_limit_rad);
+
+    // 当前只在“目标速度反向切换”或“外环目标俯仰已顶到极限”时清速度环积分，
+    // 防止前后切换和持续饱和时旧积分继续残留。
+    if (speed_target_reversed || pitch_target_saturated) {
+        _ctrl_params->speed_pid.reset_I();
+    }
+
+    // 机身已经接近允许俯仰极限时，清姿态环积分，避免快倒下时 I 项继续顶着输出。
+    if (pitch_near_limit || speed_target_reversed) {
+        _ctrl_params->pitch_pid.reset_I();
+    }
+
+    _last_wheel_speed_target = wheel_speed_target;
 }
 
 // ================== 双环 PID 平衡控制 ==================
@@ -202,6 +230,8 @@ void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_
         pitch_target = constrain_float(pitch_target, -pitch_limit_rad, pitch_limit_rad);
         _speed_loop_accum_s = 0.0f;
     }
+
+    apply_integrator_reset_logic(pitch_rad);
 
     // 内环：目标俯仰角 -> 平衡速度修正
     const float balance_speed = constrain_float(_ctrl_params->pitch_pid.update_all(pitch_target, pitch_rad, safe_dt) - pitch_rate_rad_s * _ctrl_params->pitch_kd_rate,
@@ -412,6 +442,16 @@ void AP_Fly_Wheel_Leg_Backend::update()
                        wheel_speed_cmd_left, wheel_speed_cmd_right);
     }
 
+    const bool wheel_air_inhibit = false;
+    const bool balance_armed = _frontend._balance_armed;
+    if (!balance_armed || wheel_air_inhibit) {
+        reset_controllers();
+        wheel_speed_target = 0.0f;
+        pitch_target = 0.0f;
+        wheel_speed_cmd_left = 0.0f;
+        wheel_speed_cmd_right = 0.0f;
+    }
+
     wheel_speed_cmd_left = constrain_float(wheel_speed_cmd_left, -speed_limit, speed_limit);
     wheel_speed_cmd_right = constrain_float(wheel_speed_cmd_right, -speed_limit, speed_limit);
     _left_wheel_speed_cmd = wheel_speed_cmd_left;
@@ -420,7 +460,7 @@ void AP_Fly_Wheel_Leg_Backend::update()
     // 轮部输出门控与无人机 arm 逻辑解耦：
     // 当前阶段只要飞轮腿模块处于工作状态，就允许轮部输出。
     // 后续若加入飞行/地面主模式状态机，再把这个量挂到地面模式使能条件上。
-    const bool wheel_output_enabled = true;
+    const bool wheel_output_enabled = balance_armed && !wheel_air_inhibit;
 
     // 左右轮方向参数用于统一“正轮速 = 机体前进”的符号约定。
     const int8_t tire_l_dir = _frontend._sys_params.TIRE_L_DIR.get();
@@ -457,7 +497,9 @@ void AP_Fly_Wheel_Leg_Backend::update()
     // 4. 达妙链路是否成功发包
     if (now_ms - _last_log_ms >= 1000U) {
         _last_log_ms = now_ms;
-        hal.console->printf("[FWL] dm_tx=%d pitch=%.2f pitch_t=%.2f vb=%.2f vy=%.2f ws=%.2f vcl=%.2f vcr=%.2f\r\n",
+        hal.console->printf("[FWL] arm=%d air=%d dm_tx=%d pitch=%.2f pitch_t=%.2f vb=%.2f vy=%.2f ws=%.2f vcl=%.2f vcr=%.2f\r\n",
+                            (int)balance_armed,
+                            (int)wheel_air_inhibit,
                             (int)damiao_tx_ok,
                             degrees(pitch),
                             degrees(pitch_target),

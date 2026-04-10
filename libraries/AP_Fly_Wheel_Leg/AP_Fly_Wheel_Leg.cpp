@@ -65,6 +65,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _motors(nullptr)
     , _state{}
     , _balance_controller(nullptr)
+    , _balance_armed(true)
     , _target_wheel_speed(0.0f)
     , _turn_command(0.0f)
     , _leg_base_pwm_cmd_us(1500.0f)
@@ -136,6 +137,7 @@ void AP_Fly_Wheel_Leg::read_radio_input()
 
     // 遥控器故障保护检测
     if (rc().in_rc_failsafe() && !wheel_speed_test_mode) {
+        _balance_armed = false;
         _leg_base_pwm_cmd_us = 1500.0f;
         _target_wheel_speed = 0.0f;
         _turn_command = 0.0f;
@@ -143,27 +145,39 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     }
 
     // 读取各通道（hal.rcin 直读，通道号无效时默认 1500）
-    // [0]=腿部基准PWM  [1]=油门(前进/后退目标轮速)  [2]=偏航(差速转向)
+    // [0]=解锁拨杆  [1]=腿部基准PWM  [2]=油门(前进/后退目标轮速)  [3]=偏航(差速转向)
+    const bool has_arm_channel = _channel_params.arm_channel > 0;
     const bool has_height_channel = _channel_params.height_channel > 0;
     const bool has_throttle_channel = _channel_params.throttle_channel > 0;
-    uint16_t input_chan[3] = {
+    uint16_t input_chan[4] = {
+        has_arm_channel ? hal.rcin->read(_channel_params.arm_channel - 1) : (uint16_t)2000,
         has_height_channel ? hal.rcin->read(_channel_params.height_channel - 1) : (uint16_t)1500,
         has_throttle_channel ? hal.rcin->read(_channel_params.throttle_channel - 1) : (uint16_t)1500,
         (_channel_params.yaw_channel > 0) ? hal.rcin->read(_channel_params.yaw_channel - 1) : (uint16_t)1500,
     };
 
-    for (uint8_t i = 0; i < 3; i++) {
+    for (uint8_t i = 1; i < 4; i++) {
         if (input_chan[i] > 1450 && input_chan[i] < 1550) {
             input_chan[i] = 1500;
         }
     }
 
-    float throttle_norm = ((float)input_chan[1] - 1500.0f) / 500.0f;
-    const float yaw_norm = ((float)input_chan[2] - 1500.0f) / 500.0f;
+    if (has_arm_channel) {
+        if (input_chan[0] >= 1600) {
+            _balance_armed = true;
+        } else if (input_chan[0] <= 1400) {
+            _balance_armed = false;
+        }
+    } else {
+        _balance_armed = true;
+    }
+
+    float throttle_norm = ((float)input_chan[2] - 1500.0f) / 500.0f;
+    const float yaw_norm = ((float)input_chan[3] - 1500.0f) / 500.0f;
     throttle_norm = constrain_float(throttle_norm, -1.0f, 1.0f);
 
     // ====== 腿部控制（主动杆直接 PWM）======
-    const float leg_pwm_from_rc_us = constrain_float((float)input_chan[0], 1000.0f, 2000.0f);
+    const float leg_pwm_from_rc_us = constrain_float((float)input_chan[1], 1000.0f, 2000.0f);
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     // 如果配置了独立腿部通道，则直接使用遥控器 PWM。

@@ -88,6 +88,7 @@ private:
     float    _speed_error;      // 当前速度误差 (rad/s)
     float    _balance_speed_cmd;  // 姿态内环输出的平衡速度修正量 (rad/s)
     float    _turn_speed_cmd;     // 偏航差速输出的速度修正量 (rad/s)
+    float    _last_wheel_speed_target; // 上一拍目标轮速，用于检测目标回中/反向时清积分
     float    _left_wheel_speed_raw;   // 左编码器原始轮速 (rad/s)
     float    _right_wheel_speed_raw;  // 右编码器原始轮速 (rad/s)
     float    _left_wheel_speed_body;  // 左轮换算到机体前进方向后的轮速 (rad/s)
@@ -101,6 +102,7 @@ private:
     float get_pitch_limit_rad() const;
 
     float compute_turn_speed(float yaw_rate_rad_s) const;
+    void  apply_integrator_reset_logic(float pitch_rad);
 
     void dualPIDBalance(float pitch_rad, float pitch_rate_rad_s, float yaw_rate_rad_s,
                         float wheel_speed_rad_s, float dt_s,
