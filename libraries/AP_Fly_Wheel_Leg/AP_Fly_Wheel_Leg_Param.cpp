@@ -23,6 +23,12 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Description: 右轮扭矩方向 (1=正常, -1=反向)
     // @Values: -1:Reverse, 1:Normal
     AP_GROUPINFO("T_R_DIR", 6, AP_Fly_Wheel_Leg_SYS_Params, TIRE_R_DIR, -1),
+    // @Description: 飞行模式下腿部固定收拢姿态对应的主动杆PWM
+    // @Units: us
+    AP_GROUPINFO("FLY_PWM", 7, AP_Fly_Wheel_Leg_SYS_Params, FLY_PWM, 1700),
+    // @Description: 降落准备模式下腿部固定姿态对应的主动杆PWM
+    // @Units: us
+    AP_GROUPINFO("FLY_LND", 8, AP_Fly_Wheel_Leg_SYS_Params, FLY_LAND_PWM, 1550),
     AP_GROUPEND
 
 };
@@ -35,6 +41,24 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Units: deg
     AP_GROUPINFO("ANG_LIM", 3, AP_Fly_Wheel_Leg_CTRL_Params, pitch_limit_deg, 10.0f),
     AP_GROUPINFO("DS", 4, AP_Fly_Wheel_Leg_CTRL_Params, pitch_kd_rate, 0.0f),
+    // @Description: 离地检测使能。置0后关闭“接近失重+速度环积分饱和”的离地停轮与触地恢复逻辑
+    // @Values: 0:Disabled,1:Enabled
+    AP_GROUPINFO("AIR_EN", 5, AP_Fly_Wheel_Leg_CTRL_Params, airborne_detect_enable, 1),
+    // @Description: 判定接近失重的 Z 向加速度上限，单位 g
+    // @Units: g
+    AP_GROUPINFO("AIR_ZMAX", 6, AP_Fly_Wheel_Leg_CTRL_Params, airborne_z_g_max, 0.30f),
+    // @Description: 判定落地冲击已出现的 Z 向加速度阈值，单位 g
+    // @Units: g
+    AP_GROUPINFO("AIR_TD_G", 7, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_z_g_trigger, 1.10f),
+    // @Description: 落地后恢复平衡时 Z 向稳定区间下界，单位 g
+    // @Units: g
+    AP_GROUPINFO("AIR_OKMN", 8, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_z_g_min, 0.80f),
+    // @Description: 落地后恢复平衡时 Z 向稳定区间上界，单位 g
+    // @Units: g
+    AP_GROUPINFO("AIR_OKMX", 9, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_z_g_max, 1.20f),
+    // @Description: 检测到落地冲击后，Z 向回稳到约 1g 所需持续时间
+    // @Units: ms
+    AP_GROUPINFO("AIR_OKMS", 10, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_stable_ms, 50.0f),
 
     AP_GROUPEND
 };
@@ -46,6 +70,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("HGH_CH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
     AP_GROUPINFO("THR", 3, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_channel, -1),
     AP_GROUPINFO("YAW", 4, AP_Fly_Wheel_Leg_CHANNEL_Params, yaw_channel, -1),
+    // @Description: 地面/飞行主模式切换通道；高位进入飞行模式，低位保持地面模式
+    AP_GROUPINFO("MODE_CH", 11, AP_Fly_Wheel_Leg_CHANNEL_Params, mode_channel, -1),
+    // @Description: 飞行子模式选择通道；高位为降落准备姿态，低位为飞行收拢姿态
+    AP_GROUPINFO("FLY_CH", 12, AP_Fly_Wheel_Leg_CHANNEL_Params, fly_mode_channel, -1),
     // @Description: SITL下油门通道对主动杆基准PWM的最大动态调节范围
     // @Units: us
     AP_GROUPINFO("PIT_MX", 5, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_pitch_max, 25),

@@ -31,6 +31,16 @@ class AP_Fly_Wheel_Leg {
     friend class AP_Fly_Wheel_Leg_Backend;
 
 public:
+    enum MasterMode : uint8_t {
+        MasterMode_Ground = 0,
+        MasterMode_Flight = 1,
+    };
+
+    enum FlightLegMode : uint8_t {
+        FlightLegMode_Flying = 0,
+        FlightLegMode_LandingReady = 1,
+    };
+
     // 后端状态结构体（仿照 AP_QuadRuped::QuadRuped_State）
     struct Fly_Wheel_Leg_State {
         uint32_t last_time_ms; // 上次更新时间戳
@@ -75,6 +85,8 @@ private:
     AP_Int8 _wheel_speed_test_mode;
     AP_Float _wheel_test_speed_cmd;
     bool _balance_armed;
+    MasterMode _master_mode;
+    FlightLegMode _flight_leg_mode;
 
     // 双环 PID 平衡控制目标（轮子）
     float _target_wheel_speed; // 目标轮速 (rad/s)

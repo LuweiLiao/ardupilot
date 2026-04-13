@@ -95,6 +95,11 @@ private:
     float    _right_wheel_speed_body; // 右轮换算到机体前进方向后的轮速 (rad/s)
     float    _left_wheel_speed_cmd;   // 左轮目标速度，按“机体前进方向为正”统一后的命令 (rad/s)
     float    _right_wheel_speed_cmd;  // 右轮目标速度，按“机体前进方向为正”统一后的命令 (rad/s)
+    bool     _wheel_air_inhibit;      // 离地锁存标志；置位后轮子停转，直到重新触地确认
+    bool     _touchdown_impact_seen;  // 已观察到一次落地冲击峰值，等待加速度回稳后恢复平衡
+    bool     _speed_i_saturated;      // 速度环积分是否接近饱和
+    float    _touchdown_confirm_s;    // 冲击后 1g 稳态确认累计时间
+    float    _accel_z_ef_g;           // 地理系 Z 向加速度绝对值，按 g 归一化
     AP_Fly_Wheel_Leg_DamiaoCAN *_damiao_can;
 
     // ====== 内部函数 ======
@@ -118,4 +123,7 @@ private:
     uint16_t get_pwm_min() const;
     uint16_t get_pwm_max() const;
     void     write_streaming_log(uint64_t now_us) const;
+    bool     speed_integrator_saturated() const;
+    void     reset_wheel_air_state();
+    void     update_wheel_air_state(float dt_s, bool balance_armed, bool flight_mode_active, bool wheel_speed_test_mode);
 };

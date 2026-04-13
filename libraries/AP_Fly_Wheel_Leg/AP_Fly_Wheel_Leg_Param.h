@@ -21,6 +21,8 @@ public:
     AP_Int8 height_channel;
     AP_Int8 throttle_channel;
     AP_Int8 yaw_channel;
+    AP_Int8 mode_channel;
+    AP_Int8 fly_mode_channel;
     AP_Float throttle_pitch_max;
     AP_Float speed_max;
     AP_Float turn_command_max;
@@ -65,6 +67,12 @@ public:
     /* 右轮扭矩方向 (1 或 -1) */
     AP_Int8 TIRE_R_DIR;
 
+    /* 飞行模式腿部收拢 PWM (us) */
+    AP_Int16 FLY_PWM;
+
+    /* 降落准备腿部姿态 PWM (us) */
+    AP_Int16 FLY_LAND_PWM;
+
 };
 
 class AP_Fly_Wheel_Leg_CTRL_Params {
@@ -105,5 +113,12 @@ public:
     AP_Float pitch_limit_deg;
 
     AP_Float pitch_kd_rate;
+
+    AP_Int8 airborne_detect_enable;
+    AP_Float airborne_z_g_max;
+    AP_Float touchdown_z_g_trigger;
+    AP_Float touchdown_z_g_min;
+    AP_Float touchdown_z_g_max;
+    AP_Float touchdown_stable_ms;
 
 };
