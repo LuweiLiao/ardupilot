@@ -36,6 +36,12 @@ public:
         MasterMode_Flight = 1,
     };
 
+    enum WheelControlMode : uint8_t {
+        WheelControlMode_Lock = 0,   // 低档：轮部全停，同时禁飞
+        WheelControlMode_Auto = 1,   // 中档：正常轮腿地面模式，可前进/后退/转向，同时禁飞
+        WheelControlMode_Full = 2,   // 高档：零速自平衡，屏蔽轮部摇杆占用，允许进入四旋翼飞行
+    };
+
     enum FlightLegMode : uint8_t {
         FlightLegMode_Flying = 0,
         FlightLegMode_LandingReady = 1,
@@ -85,6 +91,7 @@ private:
     AP_Int8 _wheel_speed_test_mode;
     AP_Float _wheel_test_speed_cmd;
     bool _balance_armed;
+    WheelControlMode _wheel_control_mode;
     MasterMode _master_mode;
     FlightLegMode _flight_leg_mode;
 

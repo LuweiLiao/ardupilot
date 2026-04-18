@@ -21,7 +21,6 @@ public:
     AP_Int8 height_channel;
     AP_Int8 throttle_channel;
     AP_Int8 yaw_channel;
-    AP_Int8 mode_channel;
     AP_Int8 fly_mode_channel;
     AP_Float throttle_pitch_max;
     AP_Float speed_max;

@@ -66,6 +66,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _state{}
     , _balance_controller(nullptr)
     , _balance_armed(true)
+    , _wheel_control_mode(WheelControlMode_Auto)
     , _master_mode(MasterMode_Ground)
     , _flight_leg_mode(FlightLegMode_Flying)
     , _target_wheel_speed(0.0f)
@@ -140,6 +141,7 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     // 遥控器故障保护检测
     if (rc().in_rc_failsafe() && !wheel_speed_test_mode) {
         _balance_armed = false;
+        _wheel_control_mode = WheelControlMode_Lock;
         _master_mode = MasterMode_Ground;
         _flight_leg_mode = FlightLegMode_Flying;
         _leg_base_pwm_cmd_us = 1500.0f;
@@ -149,40 +151,46 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     }
 
     // 读取各通道（hal.rcin 直读，通道号无效时默认 1500）
-    // [0]=解锁拨杆  [1]=腿部基准PWM  [2]=油门(前进/后退目标轮速)  [3]=偏航(差速转向)
-    // [4]=地面/飞行主模式  [5]=飞行子模式
+    // [0]=轮部三段模式  [1]=腿部基准PWM  [2]=油门(前进/后退目标轮速)  [3]=偏航(差速转向)
+    // [4]=飞行子模式
     const bool has_arm_channel = _channel_params.arm_channel > 0;
     const bool has_height_channel = _channel_params.height_channel > 0;
     const bool has_throttle_channel = _channel_params.throttle_channel > 0;
-    const bool has_mode_channel = _channel_params.mode_channel > 0;
     const bool has_fly_mode_channel = _channel_params.fly_mode_channel > 0;
-    uint16_t input_chan[6] = {
+    uint16_t input_chan[5] = {
         has_arm_channel ? hal.rcin->read(_channel_params.arm_channel - 1) : (uint16_t)2000,
         has_height_channel ? hal.rcin->read(_channel_params.height_channel - 1) : (uint16_t)1500,
         has_throttle_channel ? hal.rcin->read(_channel_params.throttle_channel - 1) : (uint16_t)1500,
         (_channel_params.yaw_channel > 0) ? hal.rcin->read(_channel_params.yaw_channel - 1) : (uint16_t)1500,
-        has_mode_channel ? hal.rcin->read(_channel_params.mode_channel - 1) : (uint16_t)1000,
         has_fly_mode_channel ? hal.rcin->read(_channel_params.fly_mode_channel - 1) : (uint16_t)1000,
     };
 
-    for (uint8_t i = 1; i < 6; i++) {
+    for (uint8_t i = 1; i < 5; i++) {
         if (input_chan[i] > 1450 && input_chan[i] < 1550) {
             input_chan[i] = 1500;
         }
     }
 
     if (has_arm_channel) {
-        if (input_chan[0] >= 1600) {
-            _balance_armed = true;
-        } else if (input_chan[0] <= 1400) {
-            _balance_armed = false;
+        if (input_chan[0] <= 1300) {
+            _wheel_control_mode = WheelControlMode_Lock;
+        } else if (input_chan[0] >= 1700) {
+            _wheel_control_mode = WheelControlMode_Full;
+        } else {
+            _wheel_control_mode = WheelControlMode_Auto;
         }
     } else {
-        _balance_armed = true;
+        _wheel_control_mode = WheelControlMode_Auto;
     }
+    _balance_armed = (_wheel_control_mode != WheelControlMode_Lock);
 
-    _master_mode = (input_chan[4] >= 1800) ? MasterMode_Flight : MasterMode_Ground;
-    _flight_leg_mode = (input_chan[5] >= 1500) ? FlightLegMode_LandingReady : FlightLegMode_Flying;
+    const bool wheel_drive_mode = (_wheel_control_mode == WheelControlMode_Auto);
+    const bool wheel_balance_flight_mode = (_wheel_control_mode == WheelControlMode_Full);
+
+    // 不再使用独立的地面/飞行主模式通道。
+    // 三段拨杆高档即进入飞行联动态，低档/中档都保持地面态。
+    _master_mode = wheel_balance_flight_mode ? MasterMode_Flight : MasterMode_Ground;
+    _flight_leg_mode = (input_chan[4] >= 1500) ? FlightLegMode_LandingReady : FlightLegMode_Flying;
 
     float throttle_norm = ((float)input_chan[2] - 1500.0f) / 500.0f;
     const float yaw_norm = ((float)input_chan[3] - 1500.0f) / 500.0f;
@@ -205,13 +213,15 @@ void AP_Fly_Wheel_Leg::read_radio_input()
         }
     } else {
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
-        // 如果配置了独立腿部通道，则直接使用遥控器 PWM。
-        // 否则在 SITL 中保留用油门微调腿部姿态的旧调试行为，基准固定为1500us。
+        // SITL 下仅在中档轮腿地面模式保留“油门微调腿部PWM”的旧调试行为。
+        // 高档需要把摇杆留给四旋翼，因此即使没有独立腿部通道也不再占用油门杆。
         if (has_height_channel) {
             _leg_base_pwm_cmd_us = leg_pwm_from_rc_us;
-        } else {
+        } else if (wheel_drive_mode) {
             const float leg_pwm_delta_us = throttle_norm * MAX(0.0f, _channel_params.throttle_pitch_max.get());
             _leg_base_pwm_cmd_us = 1500.0f + leg_pwm_delta_us;
+        } else {
+            _leg_base_pwm_cmd_us = 1500.0f;
         }
 #else
         _leg_base_pwm_cmd_us = has_height_channel ? leg_pwm_from_rc_us : 1500.0f;
@@ -220,18 +230,22 @@ void AP_Fly_Wheel_Leg::read_radio_input()
 
     // ====== 双环 PID 平衡目标（轮子）======
     // 地面模式: 油门通道 → 目标轮速，偏航通道 → 开环转向指令
-    // 飞行模式: 轮子强制关闭，由 ArduCopter 原生四旋翼链路接管飞行电机
+    // 飞行模式: 轮部只保留“站立/联动”职责，不再把飞行油门和偏航映射给轮子
     // 速度测试模式: 后端直接用 TEST_SPD 生成轮速命令，此处清零闭环目标
-    if (_master_mode == MasterMode_Flight) {
+    if (!_balance_armed) {
         _target_wheel_speed = 0.0f;
         _turn_command = 0.0f;
     } else if (wheel_speed_test_mode) {
         _target_wheel_speed = 0.0f;
         _turn_command = 0.0f;
-    } else {
+    } else if (wheel_drive_mode) {
         const float speed_max_rad_s = MAX(0.0f, _channel_params.speed_max.get());
         const float turn_command_max = MAX(0.0f, _channel_params.turn_command_max.get());
         _target_wheel_speed = throttle_norm * speed_max_rad_s;
         _turn_command = yaw_norm * turn_command_max;
+    } else {
+        // 高档只保留零速自平衡，不再读取会与四旋翼冲突的左右手摇杆。
+        _target_wheel_speed = 0.0f;
+        _turn_command = 0.0f;
     }
 }

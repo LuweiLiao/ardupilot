@@ -73,6 +73,7 @@ private:
 
     // ====== AHRS 引用（引用类型，不可为空） ======
     AP_AHRS_View& _ahrs;
+    AP_Motors& _motors;
 
     // ====== 传感器数据 ======
     float pitch;           // 当前俯仰角 (弧度)
@@ -85,19 +86,15 @@ private:
     uint32_t _last_log_ms;      // 上次日志输出时间
     uint64_t _last_stream_log_us; // 上次 FWLD 流式日志输出时间
     float    _speed_loop_accum_s; // 外环速度环累计周期，达到阈值后再更新一次
-    float    _speed_error;      // 当前速度误差 (rad/s)
-    float    _balance_speed_cmd;  // 姿态内环输出的平衡速度修正量 (rad/s)
-    float    _turn_speed_cmd;     // 偏航差速输出的速度修正量 (rad/s)
     float    _last_wheel_speed_target; // 上一拍目标轮速，用于检测目标回中/反向时清积分
-    float    _left_wheel_speed_raw;   // 左编码器原始轮速 (rad/s)
-    float    _right_wheel_speed_raw;  // 右编码器原始轮速 (rad/s)
     float    _left_wheel_speed_body;  // 左轮换算到机体前进方向后的轮速 (rad/s)
     float    _right_wheel_speed_body; // 右轮换算到机体前进方向后的轮速 (rad/s)
     float    _left_wheel_speed_cmd;   // 左轮目标速度，按“机体前进方向为正”统一后的命令 (rad/s)
     float    _right_wheel_speed_cmd;  // 右轮目标速度，按“机体前进方向为正”统一后的命令 (rad/s)
     bool     _wheel_air_inhibit;      // 离地锁存标志；置位后轮子停转，直到重新触地确认
-    bool     _touchdown_impact_seen;  // 已观察到一次落地冲击峰值，等待加速度回稳后恢复平衡
-    bool     _speed_i_saturated;      // 速度环积分是否接近饱和
+    bool     _touchdown_impact_seen;  // 已观测到落地冲击峰值，等待 Z 向加速度回稳
+    bool     _pitch_i_saturated;      // 姿态环积分是否接近饱和
+    bool     _rotor_idle_request;     // 落地接管后持续请求旋翼收油到地面怠速
     float    _touchdown_confirm_s;    // 冲击后 1g 稳态确认累计时间
     float    _accel_z_ef_g;           // 地理系 Z 向加速度绝对值，按 g 归一化
     AP_Fly_Wheel_Leg_DamiaoCAN *_damiao_can;
@@ -117,13 +114,15 @@ private:
 
     uint16_t speed_to_pwm(float speed_cmd, float speed_limit) const;
     float    get_wheel_velocity(uint8_t encoder_index) const;
-    float    get_body_wheel_speed() const;
+    float    get_body_wheel_speed();
     bool     damiao_enabled() const;
     bool     wheel_feedback_healthy(uint8_t index) const;
     uint16_t get_pwm_min() const;
     uint16_t get_pwm_max() const;
     void     write_streaming_log(uint64_t now_us) const;
-    bool     speed_integrator_saturated() const;
+    bool     pitch_integrator_saturated() const;
     void     reset_wheel_air_state();
-    void     update_wheel_air_state(float dt_s, bool balance_armed, bool flight_mode_active, bool wheel_speed_test_mode);
+    void     update_wheel_air_state(float dt_s, bool balance_armed, bool wheel_auto_mode,
+                                    bool flight_mode_active,
+                                    float left_speed_cmd, float right_speed_cmd);
 };

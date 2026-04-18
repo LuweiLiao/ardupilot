@@ -41,7 +41,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Units: deg
     AP_GROUPINFO("ANG_LIM", 3, AP_Fly_Wheel_Leg_CTRL_Params, pitch_limit_deg, 10.0f),
     AP_GROUPINFO("DS", 4, AP_Fly_Wheel_Leg_CTRL_Params, pitch_kd_rate, 0.0f),
-    // @Description: 离地检测使能。置0后关闭“接近失重+速度环积分饱和”的离地停轮与触地恢复逻辑
+    // @Description: 离地检测使能。置0后关闭“接近失重 + 姿态环积分接近饱和 + 轮速命令较大”的离地停轮与触地恢复逻辑
     // @Values: 0:Disabled,1:Enabled
     AP_GROUPINFO("AIR_EN", 5, AP_Fly_Wheel_Leg_CTRL_Params, airborne_detect_enable, 1),
     // @Description: 判定接近失重的 Z 向加速度上限，单位 g
@@ -64,15 +64,13 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
 };
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
-    // @Description: 自平衡解锁开关对应的遥控通道号；高位解锁、低位上锁；设为-1时始终允许自平衡
+    // @Description: 轮部三段模式通道号；低位=轮部全停并禁飞，中位=正常轮腿地面模式(可前进/后退/转向)并禁飞，高位=零速自平衡并允许进入四旋翼飞行；设为-1时默认使用中档逻辑
     AP_GROUPINFO("ARM_CH", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, arm_channel, -1),
     // @Description: 腿部主动杆基准PWM控制对应的遥控通道号；设为-1时固定使用1500us中位
     AP_GROUPINFO("HGH_CH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
     AP_GROUPINFO("THR", 3, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_channel, -1),
     AP_GROUPINFO("YAW", 4, AP_Fly_Wheel_Leg_CHANNEL_Params, yaw_channel, -1),
-    // @Description: 地面/飞行主模式切换通道；高位进入飞行模式，低位保持地面模式
-    AP_GROUPINFO("MODE_CH", 11, AP_Fly_Wheel_Leg_CHANNEL_Params, mode_channel, -1),
-    // @Description: 飞行子模式选择通道；高位为降落准备姿态，低位为飞行收拢姿态
+    // @Description: 飞行子模式选择通道；仅在轮部三段开关处于高档时使用，高位为降落准备姿态，低位为飞行收拢姿态
     AP_GROUPINFO("FLY_CH", 12, AP_Fly_Wheel_Leg_CHANNEL_Params, fly_mode_channel, -1),
     // @Description: SITL下油门通道对主动杆基准PWM的最大动态调节范围
     // @Units: us

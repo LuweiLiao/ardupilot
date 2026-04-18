@@ -2,7 +2,6 @@
 #include "AP_Fly_Wheel_Leg_DamiaoCAN.h"
 #include <AP_HAL/AP_HAL.h>
 #include <AP_Logger/AP_Logger.h>
-#include <GCS_MAVLink/GCS.h>
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
 #include <SITL/SITL.h>
@@ -15,10 +14,12 @@ namespace {
 constexpr float FWL_SPEED_LOOP_PERIOD_S    = 0.01f;          // 速度外环 50Hz，低于姿态内环
 constexpr uint32_t FWL_STREAM_LOG_PERIOD_US = 20000U;        // FWLD 日志 50Hz，便于 MP 绘图
 constexpr float FWL_AIRBORNE_Z_G_MAX        = 0.30f;         // 绝对 Z 向比力小于该值，视为接近失重
+constexpr float FWL_TOUCHDOWN_Z_G_TRIGGER   = 1.10f;         // 落地瞬间冲击峰值阈值
 constexpr float FWL_TOUCHDOWN_Z_G_MIN       = 0.80f;         // 触地后绝对 Z 向比力下界
 constexpr float FWL_TOUCHDOWN_Z_G_MAX       = 1.20f;         // 触地后绝对 Z 向比力上界
 constexpr float FWL_TOUCHDOWN_HOLD_S        = 0.05f;         // 触地确认持续时间 50ms
-constexpr float FWL_SPEED_I_SAT_RATIO       = 0.95f;         // 速度环积分达到 IMAX 的该比例时视为接近饱和
+constexpr float FWL_PITCH_I_SAT_RATIO       = 0.95f;         // 姿态环积分达到 IMAX 的该比例时视为接近饱和
+constexpr float FWL_AIRBORNE_WHEEL_CMD_RATIO = 0.25f;        // 轮速命令达到最大值该比例后，视为“明显顶轮”
 
 } // namespace
 
@@ -38,22 +39,20 @@ AP_Fly_Wheel_Leg_Backend::AP_Fly_Wheel_Leg_Backend(
     , pitch_target(0.0f)
     , turn_command(0.0f)
     , _ahrs(ahrs)
+    , _motors(motors)
     , initialised(false)
     , _last_log_ms(0)
     , _last_stream_log_us(0)
     , _speed_loop_accum_s(0.0f)
-    , _speed_error(0.0f)
-    , _balance_speed_cmd(0.0f)
-    , _turn_speed_cmd(0.0f)
     , _last_wheel_speed_target(0.0f)
-    , _left_wheel_speed_raw(0.0f)
-    , _right_wheel_speed_raw(0.0f)
     , _left_wheel_speed_body(0.0f)
     , _right_wheel_speed_body(0.0f)
     , _left_wheel_speed_cmd(0.0f)
     , _right_wheel_speed_cmd(0.0f)
     , _wheel_air_inhibit(false)
-    , _speed_i_saturated(false)
+    , _touchdown_impact_seen(false)
+    , _pitch_i_saturated(false)
+    , _rotor_idle_request(false)
     , _touchdown_confirm_s(0.0f)
     , _accel_z_ef_g(1.0f)
     , _damiao_can(nullptr)
@@ -110,17 +109,12 @@ bool AP_Fly_Wheel_Leg_Backend::init()
 void AP_Fly_Wheel_Leg_Backend::reset_controllers()
 {
     _speed_loop_accum_s = 0.0f;
-    _speed_error = 0.0f;
-    _balance_speed_cmd = 0.0f;
-    _turn_speed_cmd = 0.0f;
     _last_wheel_speed_target = wheel_speed_target;
-    _left_wheel_speed_raw = 0.0f;
-    _right_wheel_speed_raw = 0.0f;
     _left_wheel_speed_body = 0.0f;
     _right_wheel_speed_body = 0.0f;
     _left_wheel_speed_cmd = 0.0f;
     _right_wheel_speed_cmd = 0.0f;
-    _speed_i_saturated = false;
+    _pitch_i_saturated = false;
     pitch_target = 0.0f;
     if (_ctrl_params != nullptr) {
         _ctrl_params->speed_pid.reset_I();
@@ -197,54 +191,94 @@ void AP_Fly_Wheel_Leg_Backend::apply_integrator_reset_logic(float pitch_rad)
     _last_wheel_speed_target = wheel_speed_target;
 }
 
-bool AP_Fly_Wheel_Leg_Backend::speed_integrator_saturated() const
+bool AP_Fly_Wheel_Leg_Backend::pitch_integrator_saturated() const
 {
     if (_ctrl_params == nullptr) {
         return false;
     }
-    const float imax = fabsf(_ctrl_params->speed_pid.imax());
+    const float imax = fabsf(_ctrl_params->pitch_pid.imax());
     if (imax <= 0.0f) {
         return false;
     }
-    return fabsf(_ctrl_params->speed_pid.get_i()) >= (FWL_SPEED_I_SAT_RATIO * imax);
+    return fabsf(_ctrl_params->pitch_pid.get_i()) >= (FWL_PITCH_I_SAT_RATIO * imax);
 }
 
 void AP_Fly_Wheel_Leg_Backend::reset_wheel_air_state()
 {
     _wheel_air_inhibit = false;
+    _touchdown_impact_seen = false;
     _touchdown_confirm_s = 0.0f;
 }
 
-void AP_Fly_Wheel_Leg_Backend::update_wheel_air_state(float dt_s, bool balance_armed, bool flight_mode_active, bool wheel_speed_test_mode)
+void AP_Fly_Wheel_Leg_Backend::update_wheel_air_state(float dt_s, bool balance_armed, bool wheel_auto_mode,
+                                                      bool flight_mode_active,
+                                                      float left_speed_cmd, float right_speed_cmd)
 {
     const Vector3f& accel_ef = _ahrs.get_accel_ef();
     _accel_z_ef_g = fabsf(accel_ef.z) / GRAVITY_MSS;
-    _speed_i_saturated = speed_integrator_saturated();
+    _pitch_i_saturated = pitch_integrator_saturated();
 
-    // 测试模式、飞行模式或轮部上锁时不参与离地检测，同时清空锁存状态。
-    if (!balance_armed || flight_mode_active || wheel_speed_test_mode) {
+    if (!balance_armed || !wheel_auto_mode) {
+        reset_wheel_air_state();
+        _rotor_idle_request = false;
+        return;
+    }
+
+    if (!flight_mode_active) {
+        _rotor_idle_request = false;
+    }
+
+    if (_ctrl_params != nullptr && _ctrl_params->airborne_detect_enable.get() <= 0) {
         reset_wheel_air_state();
         return;
     }
 
+    const float airborne_z_g_max = (_ctrl_params != nullptr) ?
+        MAX(0.0f, _ctrl_params->airborne_z_g_max.get()) : FWL_AIRBORNE_Z_G_MAX;
+    const float touchdown_z_g_trigger = (_ctrl_params != nullptr) ?
+        MAX(0.0f, _ctrl_params->touchdown_z_g_trigger.get()) : FWL_TOUCHDOWN_Z_G_TRIGGER;
+    const float touchdown_z_g_min = (_ctrl_params != nullptr) ?
+        MAX(0.0f, _ctrl_params->touchdown_z_g_min.get()) : FWL_TOUCHDOWN_Z_G_MIN;
+    const float touchdown_z_g_max = (_ctrl_params != nullptr) ?
+        MAX(touchdown_z_g_min, _ctrl_params->touchdown_z_g_max.get()) : FWL_TOUCHDOWN_Z_G_MAX;
+    const float touchdown_hold_s = (_ctrl_params != nullptr) ?
+        MAX(0.0f, _ctrl_params->touchdown_stable_ms.get() * 1.0e-3f) : FWL_TOUCHDOWN_HOLD_S;
+
     if (!_wheel_air_inhibit) {
         // 离地判据：
         // 1. 地理系 Z 向比力接近 0，说明机体处于接近失重/离地状态
-        // 2. 同时速度环积分已经顶到边界，说明控制器正在持续要轮子补偿但地面没有提供约束
-        const bool near_weightless = _accel_z_ef_g <= FWL_AIRBORNE_Z_G_MAX;
-        if (near_weightless && _speed_i_saturated) {
+        // 2. 姿态环积分已经顶到边界，说明平衡器持续在“扶车”
+        // 3. 同时轮速命令已经明显顶大，说明控制器确实在拼命让轮子补偿
+        const bool near_weightless = _accel_z_ef_g <= airborne_z_g_max;
+        const float wheel_cmd_limit = MAX(0.01f, _frontend._damiao_params.vel_max.get());
+        const float wheel_cmd_abs = MAX(fabsf(left_speed_cmd), fabsf(right_speed_cmd));
+        const bool wheel_cmd_large = wheel_cmd_abs >= (FWL_AIRBORNE_WHEEL_CMD_RATIO * wheel_cmd_limit);
+        if (near_weightless && _pitch_i_saturated && wheel_cmd_large) {
             _wheel_air_inhibit = true;
+            _touchdown_impact_seen = false;
+            _touchdown_confirm_s = 0.0f;
+            _rotor_idle_request = false;
+        }
+        return;
+    }
+
+    // 已锁存离地后，先等待一次落地冲击峰值，再等待 Z 向加速度回稳到约 1g。
+    if (!_touchdown_impact_seen) {
+        if (_accel_z_ef_g >= touchdown_z_g_trigger) {
+            _touchdown_impact_seen = true;
             _touchdown_confirm_s = 0.0f;
         }
         return;
     }
 
-    // 已经锁存离地后，恢复判据只看 Z 向比力是否回到 0.8~1.2g，并持续 50ms。
-    if (_accel_z_ef_g >= FWL_TOUCHDOWN_Z_G_MIN && _accel_z_ef_g <= FWL_TOUCHDOWN_Z_G_MAX) {
-        _touchdown_confirm_s = MIN(_touchdown_confirm_s + MAX(dt_s, 0.0f), FWL_TOUCHDOWN_HOLD_S);
-        if (_touchdown_confirm_s >= FWL_TOUCHDOWN_HOLD_S) {
+    if (_accel_z_ef_g >= touchdown_z_g_min && _accel_z_ef_g <= touchdown_z_g_max) {
+        _touchdown_confirm_s = MIN(_touchdown_confirm_s + MAX(dt_s, 0.0f), touchdown_hold_s);
+        if (_touchdown_confirm_s >= touchdown_hold_s) {
             reset_wheel_air_state();
             reset_controllers();
+            if (flight_mode_active) {
+                _rotor_idle_request = true;
+            }
         }
     } else {
         _touchdown_confirm_s = 0.0f;
@@ -274,8 +308,6 @@ void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_
     const float pitch_limit_rad = get_pitch_limit_rad();
     const float safe_dt = MAX(dt_s, 1.0e-3f);
 
-    const float wheel_speed_err = wheel_speed_target - wheel_speed_rad_s;
-    _speed_error = wheel_speed_err;
     if (_ctrl_params == nullptr) {
         left_speed_cmd = 0.0f;
         right_speed_cmd = 0.0f;
@@ -302,14 +334,8 @@ void AP_Fly_Wheel_Leg_Backend::dualPIDBalance(float pitch_rad, float pitch_rate_
                                                 -speed_limit, speed_limit);
 
     const float turn_speed = constrain_float(compute_turn_speed(yaw_rate_rad_s), -speed_limit, speed_limit);
-    _balance_speed_cmd = balance_speed;
-    _turn_speed_cmd = turn_speed;
-
     left_speed_cmd = constrain_float(balance_speed + turn_speed, -speed_limit, speed_limit);
     right_speed_cmd = constrain_float(balance_speed - turn_speed, -speed_limit, speed_limit);
-
-    // gcs().send_text(MAV_SEVERITY_NOTICE, "spd=%f", wheel_speed_rad_s);
-
 }
 
 float AP_Fly_Wheel_Leg_Backend::get_wheel_velocity(uint8_t encoder_index) const
@@ -332,7 +358,7 @@ float AP_Fly_Wheel_Leg_Backend::get_wheel_velocity(uint8_t encoder_index) const
     return 0.0f;
 }
 
-float AP_Fly_Wheel_Leg_Backend::get_body_wheel_speed() const
+float AP_Fly_Wheel_Leg_Backend::get_body_wheel_speed()
 {
     float wheel_speed_sum = 0.0f;
     uint8_t wheel_count = 0;
@@ -342,21 +368,18 @@ float AP_Fly_Wheel_Leg_Backend::get_body_wheel_speed() const
     const int8_t tire_l_dir = _frontend._sys_params.TIRE_L_DIR.get();
     const int8_t tire_r_dir = _frontend._sys_params.TIRE_R_DIR.get();
 
-    AP_Fly_Wheel_Leg_Backend* self = const_cast<AP_Fly_Wheel_Leg_Backend*>(this);
-    self->_left_wheel_speed_raw = left_wheel_speed;
-    self->_right_wheel_speed_raw = right_wheel_speed;
     // body wheel speed 定义为：
     // 原始编码器/达妙反馈轮速 * 左右轮方向参数(TIRE_L_DIR/TIRE_R_DIR)，
     // 使得“正轮速”统一表示机体前进。
-    self->_left_wheel_speed_body = (float)tire_l_dir * left_wheel_speed;
-    self->_right_wheel_speed_body = (float)tire_r_dir * right_wheel_speed;
+    _left_wheel_speed_body = (float)tire_l_dir * left_wheel_speed;
+    _right_wheel_speed_body = (float)tire_r_dir * right_wheel_speed;
 
     if (wheel_feedback_healthy(0)) {
-        wheel_speed_sum += self->_left_wheel_speed_body;
+        wheel_speed_sum += _left_wheel_speed_body;
         wheel_count++;
     }
     if (wheel_feedback_healthy(1)) {
-        wheel_speed_sum += self->_right_wheel_speed_body;
+        wheel_speed_sum += _right_wheel_speed_body;
         wheel_count++;
     }
 
@@ -441,7 +464,7 @@ void AP_Fly_Wheel_Leg_Backend::write_streaming_log(uint64_t now_us) const
 {
 #if HAL_LOGGING_ENABLED
     AP::logger().WriteStreaming("FWLD",
-                                "TimeUS,Pitch,PitchT,CmdL,CmdR,FbL,FbR,SpdT,AccZG,Air,SpdI",
+                                "TimeUS,Pitch,PitchT,CmdL,CmdR,FbL,FbR,SpdT,AccZG,Air,PitI",
                                 "Qfffffffffbf",
                                 now_us,
                                 degrees(pitch),
@@ -453,7 +476,7 @@ void AP_Fly_Wheel_Leg_Backend::write_streaming_log(uint64_t now_us) const
                                 wheel_speed_target,
                                 _accel_z_ef_g,
                                 _wheel_air_inhibit,
-                                (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.get_i() : 0.0f
+                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.get_i() : 0.0f
                             );
 #else
     (void)now_us;
@@ -490,35 +513,42 @@ void AP_Fly_Wheel_Leg_Backend::update()
     yaw_rate   = gyro_rad.z;
     wheel_speed = get_body_wheel_speed();
     const bool wheel_speed_test_mode = _frontend._wheel_speed_test_mode.get() > 0;
+    const bool wheel_drive_mode = (_frontend._wheel_control_mode == AP_Fly_Wheel_Leg::WheelControlMode_Auto);
+    const bool wheel_balance_flight_mode = (_frontend._wheel_control_mode == AP_Fly_Wheel_Leg::WheelControlMode_Full);
 
     float wheel_speed_cmd_left = 0.0f;
     float wheel_speed_cmd_right = 0.0f;
+    float balance_speed_cmd_log = 0.0f;
+    float turn_speed_cmd_log = 0.0f;
     const float speed_limit = MAX(0.01f, _frontend._damiao_params.vel_max.get());
     if (wheel_speed_test_mode) {
         wheel_speed_target = 0.0f;
         pitch_target = 0.0f;
-        _speed_error = 0.0f;
-        _balance_speed_cmd = 0.0f;
-        _turn_speed_cmd = 0.0f;
         const float test_speed_cmd = constrain_float(_frontend._wheel_test_speed_cmd.get(), -30.0f, 30.0f);
         wheel_speed_cmd_left = test_speed_cmd;
         wheel_speed_cmd_right = test_speed_cmd;
+        balance_speed_cmd_log = test_speed_cmd;
     } else {
         // 仿真调试阶段不做大俯仰角停控，保持控制器持续输出，便于观察闭环行为。
         dualPIDBalance(pitch, pitch_rate, yaw_rate, wheel_speed, dt_s,
                        wheel_speed_cmd_left, wheel_speed_cmd_right);
+        balance_speed_cmd_log = 0.5f * (wheel_speed_cmd_left + wheel_speed_cmd_right);
+        turn_speed_cmd_log = 0.5f * (wheel_speed_cmd_left - wheel_speed_cmd_right);
     }
 
     const bool flight_mode_active = (_frontend._master_mode == AP_Fly_Wheel_Leg::MasterMode_Flight);
     const bool balance_armed = _frontend._balance_armed;
-    update_wheel_air_state(dt_s, balance_armed, flight_mode_active, wheel_speed_test_mode);
-    const bool wheel_air_inhibit = _wheel_air_inhibit;
-    if (!balance_armed || wheel_air_inhibit || flight_mode_active) {
+    update_wheel_air_state(dt_s, balance_armed, wheel_balance_flight_mode, flight_mode_active,
+                           wheel_speed_cmd_left, wheel_speed_cmd_right);
+    const bool wheel_air_inhibit = wheel_balance_flight_mode && _wheel_air_inhibit;
+    if (!balance_armed || wheel_air_inhibit) {
         reset_controllers();
         wheel_speed_target = 0.0f;
         pitch_target = 0.0f;
         wheel_speed_cmd_left = 0.0f;
         wheel_speed_cmd_right = 0.0f;
+        balance_speed_cmd_log = 0.0f;
+        turn_speed_cmd_log = 0.0f;
     }
 
     wheel_speed_cmd_left = constrain_float(wheel_speed_cmd_left, -speed_limit, speed_limit);
@@ -526,10 +556,13 @@ void AP_Fly_Wheel_Leg_Backend::update()
     _left_wheel_speed_cmd = wheel_speed_cmd_left;
     _right_wheel_speed_cmd = wheel_speed_cmd_right;
 
-    // 轮部输出门控与无人机 arm 逻辑解耦：
-    // 当前阶段只要飞轮腿模块处于工作状态，就允许轮部输出。
-    // 后续若加入飞行/地面主模式状态机，再把这个量挂到地面模式使能条件上。
-    const bool wheel_output_enabled = balance_armed && !wheel_air_inhibit && !flight_mode_active;
+    // 三段逻辑：
+    // 1. LOCK  低档：轮部完全关断，同时禁飞
+    // 2. AUTO  中档：正常轮腿模式，可前进/后退/转向，同时禁飞
+    // 3. FULL  高档：零速自平衡，进入飞行后靠离地检测停轮，摇杆留给四旋翼
+    const bool wheel_output_enabled = balance_armed &&
+                                      (wheel_drive_mode || wheel_balance_flight_mode) &&
+                                      !wheel_air_inhibit;
 
     // 左右轮方向参数用于统一“正轮速 = 机体前进”的符号约定。
     const int8_t tire_l_dir = _frontend._sys_params.TIRE_L_DIR.get();
@@ -554,6 +587,16 @@ void AP_Fly_Wheel_Leg_Backend::update()
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r, speed_to_pwm(right_cmd, speed_limit));
     }
 
+    // 只有高档允许四旋翼工作。
+    // 低档和中档持续把旋翼期望状态压回 SHUT_DOWN，这样不会进入飞行输出。
+    if (!wheel_balance_flight_mode) {
+        _motors.set_throttle(0.0f);
+        _motors.set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
+    } else if (_rotor_idle_request && _motors.armed()) {
+        _motors.set_throttle(0.0f);
+        _motors.set_desired_spool_state(AP_Motors::DesiredSpoolState::GROUND_IDLE);
+    }
+
     if (now_us - _last_stream_log_us >= FWL_STREAM_LOG_PERIOD_US) {
         _last_stream_log_us = now_us;
         write_streaming_log(now_us);
@@ -566,19 +609,21 @@ void AP_Fly_Wheel_Leg_Backend::update()
     // 4. 达妙链路是否成功发包
     if (now_ms - _last_log_ms >= 1000U) {
         _last_log_ms = now_ms;
-        hal.console->printf("[FWL] mode=%d fmode=%d arm=%d air=%d dm_tx=%d pitch=%.2f pitch_t=%.2f vb=%.2f vy=%.2f ws=%.2f azg=%.2f si=%.2f vcl=%.2f vcr=%.2f\r\n",
+        hal.console->printf("[FWL] mode=%d fmode=%d wmode=%d arm=%d air=%d rid=%d dm_tx=%d pitch=%.2f pitch_t=%.2f vb=%.2f vy=%.2f ws=%.2f azg=%.2f pi=%.2f vcl=%.2f vcr=%.2f\r\n",
                             (int)_frontend._master_mode,
                             (int)_frontend._flight_leg_mode,
+                            (int)_frontend._wheel_control_mode,
                             (int)balance_armed,
                             (int)wheel_air_inhibit,
+                            (int)_rotor_idle_request,
                             (int)damiao_tx_ok,
                             degrees(pitch),
                             degrees(pitch_target),
-                            _balance_speed_cmd,
-                            _turn_speed_cmd,
+                            balance_speed_cmd_log,
+                            turn_speed_cmd_log,
                             wheel_speed,
                             _accel_z_ef_g,
-                            (_ctrl_params != nullptr) ? _ctrl_params->speed_pid.get_i() : 0.0f,
+                            (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.get_i() : 0.0f,
                             _left_wheel_speed_cmd,
                             _right_wheel_speed_cmd);
     }
