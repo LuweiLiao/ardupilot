@@ -8,6 +8,7 @@
 #include <AP_Math/AP_Math.h>
 #include <AP_Motors/AP_Motors.h>
 #include <AP_Param/AP_Param.h>
+#include <AP_RangeFinder/AP_RangeFinder.h>
 #include <RC_Channel/RC_Channel.h>
 #include <Filter/Filter.h>
 #include <stdio.h>
@@ -42,11 +43,6 @@ public:
         WheelControlMode_Full = 2,   // 高档：零速自平衡，屏蔽轮部摇杆占用，允许进入四旋翼飞行
     };
 
-    enum FlightLegMode : uint8_t {
-        FlightLegMode_Flying = 0,
-        FlightLegMode_LandingReady = 1,
-    };
-
     // 后端状态结构体（仿照 AP_QuadRuped::QuadRuped_State）
     struct Fly_Wheel_Leg_State {
         uint32_t last_time_ms; // 上次更新时间戳
@@ -59,8 +55,8 @@ public:
     // 析构函数
     ~AP_Fly_Wheel_Leg() = default;
 
-    // 初始化函数 - 设置姿态传感器和电机控制接口
-    bool init(AP_AHRS_View& ahrs, AP_Motors& motors);
+    // 初始化函数 - 设置姿态传感器、电机控制接口和测距接口
+    bool init(AP_AHRS_View& ahrs, AP_Motors& motors, RangeFinder& rangefinder);
 
     // 主更新循环 - 需要周期性调用
     void update();
@@ -74,11 +70,13 @@ public:
     // 硬件接口访问（供 Backend 使用）
     AP_AHRS_View& get_ahrs()   { return *_ahrs; }
     AP_Motors&    get_motors() { return *_motors; }
+    RangeFinder&  get_rangefinder() { return *_rangefinder; }
 
 private:
     // 硬件接口
     AP_AHRS_View* _ahrs;        // 姿态航向参考系统
     AP_Motors*    _motors;      // 电机控制接口
+    RangeFinder*  _rangefinder; // 测距接口
 
     // 后端状态（对应 AP_QuadRuped 中的 _state 数组，这里只有一个后端）
     Fly_Wheel_Leg_State _state;
@@ -93,7 +91,6 @@ private:
     bool _balance_armed;
     WheelControlMode _wheel_control_mode;
     MasterMode _master_mode;
-    FlightLegMode _flight_leg_mode;
 
     // 双环 PID 平衡控制目标（轮子）
     float _target_wheel_speed; // 目标轮速 (rad/s)

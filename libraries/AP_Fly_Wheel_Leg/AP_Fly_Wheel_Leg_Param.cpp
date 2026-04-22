@@ -23,12 +23,6 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Description: 右轮扭矩方向 (1=正常, -1=反向)
     // @Values: -1:Reverse, 1:Normal
     AP_GROUPINFO("T_R_DIR", 6, AP_Fly_Wheel_Leg_SYS_Params, TIRE_R_DIR, -1),
-    // @Description: 飞行模式下腿部固定收拢姿态对应的主动杆PWM
-    // @Units: us
-    AP_GROUPINFO("FLY_PWM", 7, AP_Fly_Wheel_Leg_SYS_Params, FLY_PWM, 1700),
-    // @Description: 降落准备模式下腿部固定姿态对应的主动杆PWM
-    // @Units: us
-    AP_GROUPINFO("FLY_LND", 8, AP_Fly_Wheel_Leg_SYS_Params, FLY_LAND_PWM, 1550),
     AP_GROUPEND
 
 };
@@ -70,8 +64,6 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("HGH_CH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
     AP_GROUPINFO("THR", 3, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_channel, -1),
     AP_GROUPINFO("YAW", 4, AP_Fly_Wheel_Leg_CHANNEL_Params, yaw_channel, -1),
-    // @Description: 飞行子模式选择通道；仅在轮部三段开关处于高档时使用，高位为降落准备姿态，低位为飞行收拢姿态
-    AP_GROUPINFO("FLY_CH", 12, AP_Fly_Wheel_Leg_CHANNEL_Params, fly_mode_channel, -1),
     // @Description: SITL下油门通道对主动杆基准PWM的最大动态调节范围
     // @Units: us
     AP_GROUPINFO("PIT_MX", 5, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_pitch_max, 25),

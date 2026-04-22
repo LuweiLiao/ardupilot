@@ -63,12 +63,12 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
 AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     : _ahrs(nullptr)
     , _motors(nullptr)
+    , _rangefinder(nullptr)
     , _state{}
     , _balance_controller(nullptr)
     , _balance_armed(true)
     , _wheel_control_mode(WheelControlMode_Auto)
     , _master_mode(MasterMode_Ground)
-    , _flight_leg_mode(FlightLegMode_Flying)
     , _target_wheel_speed(0.0f)
     , _turn_command(0.0f)
     , _leg_base_pwm_cmd_us(1500.0f)
@@ -81,12 +81,14 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
  *
  * @param ahrs   姿态航向参考系统引用
  * @param motors 电机控制接口引用
+ * @param rangefinder 测距接口引用
  * @return bool 初始化成功返回 true
  */
-bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors)
+bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors, RangeFinder& rangefinder)
 {
-    _ahrs   = &ahrs;
-    _motors = &motors;
+    _ahrs        = &ahrs;
+    _motors      = &motors;
+    _rangefinder = &rangefinder;
 
     // 初始化双环 PID 平衡控制器后端
     _balance_controller = new AP_Fly_Wheel_Leg_Backend(*this, _state, ahrs, motors);
@@ -143,7 +145,6 @@ void AP_Fly_Wheel_Leg::read_radio_input()
         _balance_armed = false;
         _wheel_control_mode = WheelControlMode_Lock;
         _master_mode = MasterMode_Ground;
-        _flight_leg_mode = FlightLegMode_Flying;
         _leg_base_pwm_cmd_us = 1500.0f;
         _target_wheel_speed = 0.0f;
         _turn_command = 0.0f;
@@ -152,20 +153,17 @@ void AP_Fly_Wheel_Leg::read_radio_input()
 
     // 读取各通道（hal.rcin 直读，通道号无效时默认 1500）
     // [0]=轮部三段模式  [1]=腿部基准PWM  [2]=油门(前进/后退目标轮速)  [3]=偏航(差速转向)
-    // [4]=飞行子模式
     const bool has_arm_channel = _channel_params.arm_channel > 0;
     const bool has_height_channel = _channel_params.height_channel > 0;
     const bool has_throttle_channel = _channel_params.throttle_channel > 0;
-    const bool has_fly_mode_channel = _channel_params.fly_mode_channel > 0;
-    uint16_t input_chan[5] = {
+    uint16_t input_chan[4] = {
         has_arm_channel ? hal.rcin->read(_channel_params.arm_channel - 1) : (uint16_t)2000,
         has_height_channel ? hal.rcin->read(_channel_params.height_channel - 1) : (uint16_t)1500,
         has_throttle_channel ? hal.rcin->read(_channel_params.throttle_channel - 1) : (uint16_t)1500,
         (_channel_params.yaw_channel > 0) ? hal.rcin->read(_channel_params.yaw_channel - 1) : (uint16_t)1500,
-        has_fly_mode_channel ? hal.rcin->read(_channel_params.fly_mode_channel - 1) : (uint16_t)1000,
     };
 
-    for (uint8_t i = 1; i < 5; i++) {
+    for (uint8_t i = 1; i < 4; i++) {
         if (input_chan[i] > 1450 && input_chan[i] < 1550) {
             input_chan[i] = 1500;
         }
@@ -190,7 +188,6 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     // 不再使用独立的地面/飞行主模式通道。
     // 三段拨杆高档即进入飞行联动态，低档/中档都保持地面态。
     _master_mode = wheel_balance_flight_mode ? MasterMode_Flight : MasterMode_Ground;
-    _flight_leg_mode = (input_chan[4] >= 1500) ? FlightLegMode_LandingReady : FlightLegMode_Flying;
 
     float throttle_norm = ((float)input_chan[2] - 1500.0f) / 500.0f;
     const float yaw_norm = ((float)input_chan[3] - 1500.0f) / 500.0f;
@@ -200,16 +197,13 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     const float leg_pwm_from_rc_us = constrain_float((float)input_chan[1], 1000.0f, 2000.0f);
 
     if (_master_mode == MasterMode_Flight) {
-        // 飞行模式下仍允许操纵腿部舵机：
+        // 飞行模式下腿部不再区分“飞行/降落准备”预设姿态：
         // 1. 如果配置了独立腿部通道，则继续直接读取该通道的 PWM；
-        // 2. 若未配置腿部通道，才退回到固定飞行/降落姿态。
+        // 2. 若未配置腿部通道，则退回到 1500us 中位。
         if (has_height_channel) {
             _leg_base_pwm_cmd_us = leg_pwm_from_rc_us;
         } else {
-            const float flight_pose_pwm = (_flight_leg_mode == FlightLegMode_LandingReady) ?
-                                              (float)_sys_params.FLY_LAND_PWM.get() :
-                                              (float)_sys_params.FLY_PWM.get();
-            _leg_base_pwm_cmd_us = constrain_float(flight_pose_pwm, 1000.0f, 2000.0f);
+            _leg_base_pwm_cmd_us = 1500.0f;
         }
     } else {
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL

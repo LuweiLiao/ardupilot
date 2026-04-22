@@ -10,6 +10,7 @@
 #include <AP_HAL/AP_HAL_Boards.h>
 #include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
+#include <AP_RangeFinder/AP_RangeFinder.h>
 #include <SRV_Channel/SRV_Channel.h>
 
 class AP_Fly_Wheel_Leg_DamiaoCAN;
@@ -97,6 +98,8 @@ private:
     bool     _rotor_idle_request;     // 落地接管后持续请求旋翼收油到地面怠速
     float    _touchdown_confirm_s;    // 冲击后 1g 稳态确认累计时间
     float    _accel_z_ef_g;           // 地理系 Z 向加速度绝对值，按 g 归一化
+    uint16_t _down_rf_cm;             // 第0个测距后端当前距离(cm)
+    bool     _down_rf_healthy;        // 下视测距是否健康
     AP_Fly_Wheel_Leg_DamiaoCAN *_damiao_can;
 
     // ====== 内部函数 ======

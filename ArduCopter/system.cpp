@@ -182,7 +182,7 @@ void Copter::init_ardupilot()
 #endif
 
     // qrupd.init(*ahrs_view, *motors, rangefinder);
-    flywheel_leg.init(*ahrs_view, *motors);
+    flywheel_leg.init(*ahrs_view, *motors, rangefinder);
 
     // set landed flags
     set_land_complete(true);
