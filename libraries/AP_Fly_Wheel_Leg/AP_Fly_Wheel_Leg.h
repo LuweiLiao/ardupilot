@@ -9,9 +9,6 @@
 #include <AP_Motors/AP_Motors.h>
 #include <AP_Param/AP_Param.h>
 #include <AP_RangeFinder/AP_RangeFinder.h>
-#include <RC_Channel/RC_Channel.h>
-#include <Filter/Filter.h>
-#include <stdio.h>
 
 extern const AP_HAL::HAL& hal;
 

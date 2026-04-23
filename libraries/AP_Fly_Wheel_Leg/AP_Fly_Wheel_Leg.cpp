@@ -5,6 +5,7 @@
 // 在 .cpp 中 include Backend.h（.h 只做前向声明，避免循环依赖）
 #include "AP_Fly_Wheel_Leg_Backend.h"
 #include <AP_Math/AP_Math.h>
+#include <RC_Channel/RC_Channel.h>
 
 /**
  * @brief 飞轮腿机器人参数表定义

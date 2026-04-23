@@ -1,8 +1,4 @@
 #include "AP_Fly_Wheel_Leg_Param.h"
-// 参数组定义
-const AP_Param::GroupInfo AP_Fly_Wheel_Leg_Params::var_info[] = {
-    AP_GROUPEND
-};
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Description: 左侧驱动舵机方向 (1 或 -1)
@@ -35,6 +31,16 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Units: deg
     AP_GROUPINFO("ANG_LIM", 3, AP_Fly_Wheel_Leg_CTRL_Params, pitch_limit_deg, 10.0f),
     AP_GROUPINFO("DS", 4, AP_Fly_Wheel_Leg_CTRL_Params, pitch_kd_rate, 0.0f),
+    // @Description: 目标轮速一阶低通滤波截止频率，0=关闭滤波直接跟随
+    // @Units: Hz
+    // @Range: 0 5
+    AP_GROUPINFO("SPD_HZ", 12, AP_Fly_Wheel_Leg_CTRL_Params, speed_target_filt_hz, 1.0f),
+    // @Description: 触地高度阈值。测距滤后高度 < 该值 && 冲击命中 → 触发触地 disarm；
+    //               旋翼 disarm 后（_motors.armed()==false）轮子才启动转动，保证"先停旋翼后启轮子"。
+    //               因此该值同时决定"触地 disarm 高度"和"轮子开转高度"。
+    // @Units: cm
+    // 参数名必须 <= 8 字符（加前缀 FWL_CTL_ 共 16 字符上限），否则启动时 AP_Param 会 FATAL
+    AP_GROUPINFO("FL_RF_CM", 11, AP_Fly_Wheel_Leg_CTRL_Params, flight_balance_rf_cm, 20.0f),
     // @Description: 离地检测使能。置0后关闭“接近失重 + 姿态环积分接近饱和 + 轮速命令较大”的离地停轮与触地恢复逻辑
     // @Values: 0:Disabled,1:Enabled
     AP_GROUPINFO("AIR_EN", 5, AP_Fly_Wheel_Leg_CTRL_Params, airborne_detect_enable, 1),
@@ -44,15 +50,30 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Description: 判定落地冲击已出现的 Z 向加速度阈值，单位 g
     // @Units: g
     AP_GROUPINFO("AIR_TD_G", 7, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_z_g_trigger, 1.10f),
-    // @Description: 落地后恢复平衡时 Z 向稳定区间下界，单位 g
-    // @Units: g
-    AP_GROUPINFO("AIR_OKMN", 8, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_z_g_min, 0.80f),
-    // @Description: 落地后恢复平衡时 Z 向稳定区间上界，单位 g
-    // @Units: g
-    AP_GROUPINFO("AIR_OKMX", 9, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_z_g_max, 1.20f),
-    // @Description: 检测到落地冲击后，Z 向回稳到约 1g 所需持续时间
+    // 索引 8/9/10 原为 AIR_OKMN / AIR_OKMX / AIR_OKMS（慢速触地确认路径），已随慢路径一并移除；
+    // 为避免与既有 eeprom 存储冲突，这些索引不再复用。
+    // @Description: 测距原始值送入的一阶低通截止频率，<=0 关闭滤波
+    // @Units: Hz
+    // @Range: 0 20
+    // 参数名必须 <= 8 字符（加前缀 FWL_CTL_ 共 16 字符上限），否则启动时 AP_Param 会 FATAL
+    AP_GROUPINFO("RF_LPF", 15, AP_Fly_Wheel_Leg_CTRL_Params, rf_lpf_hz, 5.0f),
+    // @Description: 飞行档触地（_wheel_air_inhibit 清除）后，姿态/速度 PID 积分继续冻结的时间
     // @Units: ms
-    AP_GROUPINFO("AIR_OKMS", 10, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_stable_ms, 50.0f),
+    // @Range: 0 10000
+    AP_GROUPINFO("TD_I_MS", 14, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_integrator_hold_ms, 3000),
+    // @Description: 目标轮速硬性斜率限幅，限制 wheel_speed_target 的最大变化率；0 表示关闭限幅
+    // @Units: rad/s/s
+    // @Range: 0 200
+    AP_GROUPINFO("SPD_ACC", 16, AP_Fly_Wheel_Leg_CTRL_Params, speed_target_accel_max, 20.0f),
+    // @Description: 触地快路径 B：地理系 Z 向比力向上冲击阈值，accel_ef.z < -该值且测距低时判为硬撞地面
+    // @Units: m/s/s
+    // @Range: 9.8 50
+    AP_GROUPINFO("TD_AZ_M", 17, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_az_up_ms2, 15.0f),
+    // @Description: 离地锁存阈值（仅用于 _wheel_air_inhibit 判定）。应明显大于机器人站立时的下视测距值与 FL_RF_CM，
+    //               避免地面起桨时由于推力/振动导致滤波高度抖动穿越 FL_RF_CM 造成 disarm 误触发。
+    // @Units: cm
+    // @Range: 20 200
+    AP_GROUPINFO("AIR_CM", 18, AP_Fly_Wheel_Leg_CTRL_Params, airborne_latch_rf_cm, 60.0f),
 
     AP_GROUPEND
 };
@@ -102,11 +123,6 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_Damiao_Params::var_info[] = {
     AP_GROUPINFO("FB_TO", 5, AP_Fly_Wheel_Leg_Damiao_Params, feedback_timeout_ms, 100),
     AP_GROUPEND
 };
-
-AP_Fly_Wheel_Leg_Params::AP_Fly_Wheel_Leg_Params(void)
-{
-    AP_Param::setup_object_defaults(this, var_info);
-}
 
 AP_Fly_Wheel_Leg_CHANNEL_Params::AP_Fly_Wheel_Leg_CHANNEL_Params(void)
 {
