@@ -21,7 +21,7 @@ class AP_Fly_Wheel_Leg_Backend;
  * 负责管理飞轮腿平衡机器人的整体控制逻辑：
  * - 读取遥控器输入
  * - 调用双环 PID 平衡控制器
- * - 输出PWM信号到电机
+ * - 输出腿部舵机 PWM 和达妙 CAN 轮速命令
  * - 状态监控和调试
  */
 class AP_Fly_Wheel_Leg {
@@ -29,21 +29,15 @@ class AP_Fly_Wheel_Leg {
     friend class AP_Fly_Wheel_Leg_Backend;
 
 public:
-    enum MasterMode : uint8_t {
-        MasterMode_Ground = 0,
-        MasterMode_Flight = 1,
-    };
-
     enum WheelControlMode : uint8_t {
-        WheelControlMode_Lock = 0,   // 低档：轮部全停，同时禁飞
-        WheelControlMode_Auto = 1,   // 中档：正常轮腿地面模式，可前进/后退/转向，同时禁飞
-        WheelControlMode_Full = 2,   // 高档：零速自平衡，屏蔽轮部摇杆占用，允许进入四旋翼飞行
+        WheelControlMode_Stop   = 0, // 低档：轮部全停，同时禁飞
+        WheelControlMode_Ground = 1, // 中档：正常轮腿地面模式，可前进/后退/转向，同时禁飞
+        WheelControlMode_Flight = 2, // 高档：零速自平衡，屏蔽轮部摇杆占用，允许进入四旋翼飞行
     };
 
     // 后端状态结构体（仿照 AP_QuadRuped::QuadRuped_State）
     struct Fly_Wheel_Leg_State {
         uint32_t last_time_ms; // 上次更新时间戳
-        uint8_t  instance;     // 后端实例编号
     };
 
     // 构造函数
@@ -61,11 +55,8 @@ public:
     // 参数表定义
     static const struct AP_Param::GroupInfo var_info[];
 
-    // 使能状态控制
-    bool enabled() const { return _enabled; }
-
     // 硬件接口访问（供 Backend 使用）
-    AP_AHRS_View& get_ahrs()   { return *_ahrs; }
+    AP_AHRS_View& get_ahrs() { return *_ahrs; }
     AP_Motors&    get_motors() { return *_motors; }
     RangeFinder&  get_rangefinder() { return *_rangefinder; }
 
@@ -81,13 +72,10 @@ private:
     // 平衡控制器后端（前向声明，真正的类型由 Backend.h 提供）
     AP_Fly_Wheel_Leg_Backend* _balance_controller;
 
-    // 使能状态
-    AP_Int8 _enabled;
-    AP_Int8 _wheel_speed_test_mode;
-    AP_Float _wheel_test_speed_cmd;
-    bool _balance_armed;
+    AP_Int8          _wheel_speed_test_mode;
+    AP_Float         _wheel_test_speed_cmd;
+    bool             _wheel_control_enabled;
     WheelControlMode _wheel_control_mode;
-    MasterMode _master_mode;
 
     // 双环 PID 平衡控制目标（轮子）
     float _target_wheel_speed; // 目标轮速 (rad/s)

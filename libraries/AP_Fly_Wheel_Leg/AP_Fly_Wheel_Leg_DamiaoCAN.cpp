@@ -2,16 +2,16 @@
 
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS
 
-#include <AP_HAL/AP_HAL.h>
-#include <AP_Math/AP_Math.h>
-#include <cstring>
+# include <AP_HAL/AP_HAL.h>
+# include <AP_Math/AP_Math.h>
+# include <cstring>
 
 extern const AP_HAL::HAL& hal;
 
 // 构造达妙 CAN 驱动对象，保存参数引用并初始化基类 CANSensor 名称。
-AP_Fly_Wheel_Leg_DamiaoCAN::AP_Fly_Wheel_Leg_DamiaoCAN(const AP_Fly_Wheel_Leg_Damiao_Params &params) :
-    CANSensor("DamiaoSpeed"),
-    _params(params)
+AP_Fly_Wheel_Leg_DamiaoCAN::AP_Fly_Wheel_Leg_DamiaoCAN(const AP_Fly_Wheel_Leg_Damiao_Params& params)
+    : CANSensor("DamiaoSpeed")
+    , _params(params)
 {
 }
 
@@ -35,10 +35,10 @@ uint8_t AP_Fly_Wheel_Leg_DamiaoCAN::motor_id(uint8_t motor_index) const
     return MAX(1, (int)_params.right_id.get());
 }
 
-// 发送达妙电机特殊命令帧，用于使能、失能和置零。
+// 发送达妙电机特殊命令帧，用于使能和失能。
 bool AP_Fly_Wheel_Leg_DamiaoCAN::send_special(uint8_t id, SpecialCommand cmd)
 {
-    uint8_t payload[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, (uint8_t)cmd};
+    uint8_t          payload[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, (uint8_t)cmd };
     AP_HAL::CANFrame frame(id & AP_HAL::CANFrame::MaskStdID, payload, sizeof(payload), false);
     return write_frame(frame, 10000);
 }
@@ -47,13 +47,13 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::send_special(uint8_t id, SpecialCommand cmd)
 // 帧 ID = 电机 CAN ID + 0x200，数据区 D[0..3] = float 速度目标的小端字节序。
 bool AP_Fly_Wheel_Leg_DamiaoCAN::send_speed_for_index(uint8_t motor_index, float velocity_rad_s)
 {
-    const float vel_limit = MAX(0.01f, _params.vel_max.get());
+    const float vel_limit    = MAX(0.01f, _params.vel_max.get());
     const float velocity_cmd = constrain_float(velocity_rad_s, -vel_limit, vel_limit);
-    uint8_t payload[4] {};
+    uint8_t     payload[4] {};
     static_assert(sizeof(float) == 4, "Damiao speed frame requires 32-bit float");
     memcpy(payload, &velocity_cmd, sizeof(float));
 
-    const uint16_t frame_id = (uint16_t)motor_id(motor_index) + 0x200U;
+    const uint16_t   frame_id = (uint16_t)motor_id(motor_index) + 0x200U;
     AP_HAL::CANFrame frame(frame_id & AP_HAL::CANFrame::MaskStdID, payload, sizeof(payload), false);
     return write_frame(frame, 10000);
 }
@@ -76,8 +76,7 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::ensure_enabled()
         return true;
     }
 
-    _motors_enabled = send_special(motor_id(0), SpecialCommand::Enable) &&
-                      send_special(motor_id(1), SpecialCommand::Enable);
+    _motors_enabled = send_special(motor_id(0), SpecialCommand::Enable) && send_special(motor_id(1), SpecialCommand::Enable);
     if (_motors_enabled) {
         hal.scheduler->delay_microseconds(2000);
     }
@@ -90,7 +89,7 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::send_speed(float left_velocity_rad_s, float rig
     if (!ensure_enabled()) {
         return false;
     }
-    const bool left_ok = send_speed_for_index(0, left_velocity_rad_s);
+    const bool left_ok  = send_speed_for_index(0, left_velocity_rad_s);
     const bool right_ok = send_speed_for_index(1, right_velocity_rad_s);
     return left_ok && right_ok;
 }
@@ -135,15 +134,15 @@ float AP_Fly_Wheel_Leg_DamiaoCAN::get_velocity(uint8_t motor_index) const
 
 // 处理收到的达妙反馈帧。
 // 目前代码只保留轮速反馈，因此这里只提取速度量并刷新最近更新时间。
-void AP_Fly_Wheel_Leg_DamiaoCAN::handle_frame(AP_HAL::CANFrame &frame)
+void AP_Fly_Wheel_Leg_DamiaoCAN::handle_frame(AP_HAL::CANFrame& frame)
 {
     if (frame.dlc < 6 || frame.isExtended() || frame.isErrorFrame() || frame.isRemoteTransmissionRequest()) {
         return;
     }
 
-    const uint16_t frame_id = frame.id & AP_HAL::CANFrame::MaskStdID;
-    const uint8_t feedback_id = frame.data[0] & 0x0F;
-    int8_t motor_index = -1;
+    const uint16_t frame_id    = frame.id & AP_HAL::CANFrame::MaskStdID;
+    const uint8_t  feedback_id = frame.data[0] & 0x0F;
+    int8_t         motor_index = -1;
     for (uint8_t i = 0; i < motor_count; i++) {
         if (frame_id == motor_id(i) || feedback_id == motor_id(i)) {
             motor_index = i;
@@ -154,13 +153,13 @@ void AP_Fly_Wheel_Leg_DamiaoCAN::handle_frame(AP_HAL::CANFrame &frame)
         return;
     }
 
-    const float vel_max = MAX(0.01f, _params.vel_max.get());
-    const uint32_t vel_u = ((uint32_t)frame.data[3] << 4) | (frame.data[4] >> 4);
+    const float    vel_max = MAX(0.01f, _params.vel_max.get());
+    const uint32_t vel_u   = ((uint32_t)frame.data[3] << 4) | (frame.data[4] >> 4);
 
     WITH_SEMAPHORE(_state_sem);
     _state[motor_index].velocity_rad_s = uint_to_float(vel_u, -vel_max, vel_max, 12);
     _state[motor_index].last_update_ms = AP_HAL::millis();
-    _state[motor_index].seen = true;
+    _state[motor_index].seen           = true;
 }
 
 #endif // HAL_MAX_CAN_PROTOCOL_DRIVERS

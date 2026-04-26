@@ -13,10 +13,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Description: 右侧驱动舵机PWM偏移 (us)
     // @Units: us
     AP_GROUPINFO("S_R_OFS", 4, AP_Fly_Wheel_Leg_SYS_Params, SERVO_R_OFS, 0),
-    // @Description: 左轮扭矩方向 (1=正常, -1=反向)
+    // @Description: 左轮速度方向 (1=正常, -1=反向)
     // @Values: -1:Reverse, 1:Normal
     AP_GROUPINFO("T_L_DIR", 5, AP_Fly_Wheel_Leg_SYS_Params, TIRE_L_DIR, 1),
-    // @Description: 右轮扭矩方向 (1=正常, -1=反向)
+    // @Description: 右轮速度方向 (1=正常, -1=反向)
     // @Values: -1:Reverse, 1:Normal
     AP_GROUPINFO("T_R_DIR", 6, AP_Fly_Wheel_Leg_SYS_Params, TIRE_R_DIR, -1),
     AP_GROUPEND
@@ -36,12 +36,11 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Range: 0 5
     AP_GROUPINFO("SPD_HZ", 12, AP_Fly_Wheel_Leg_CTRL_Params, speed_target_filt_hz, 1.0f),
     // @Description: 触地高度阈值。测距滤后高度 < 该值 && 冲击命中 → 触发触地 disarm；
-    //               旋翼 disarm 后（_motors.armed()==false）轮子才启动转动，保证"先停旋翼后启轮子"。
-    //               因此该值同时决定"触地 disarm 高度"和"轮子开转高度"。
+    //               同时作为 Flight 档轮子允许输出的高度上限，高于该值时停轮。
     // @Units: cm
     // 参数名必须 <= 8 字符（加前缀 FWL_CTL_ 共 16 字符上限），否则启动时 AP_Param 会 FATAL
-    AP_GROUPINFO("FL_RF_CM", 11, AP_Fly_Wheel_Leg_CTRL_Params, flight_balance_rf_cm, 20.0f),
-    // @Description: 离地检测使能。置0后关闭“接近失重 + 姿态环积分接近饱和 + 轮速命令较大”的离地停轮与触地恢复逻辑
+    AP_GROUPINFO("FL_RF_CM", 11, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_rf_cm, 20.0f),
+    // @Description: 离地检测使能。置0后关闭“测距高度 + Z 向加速度”的离地停轮与触地恢复逻辑
     // @Values: 0:Disabled,1:Enabled
     AP_GROUPINFO("AIR_EN", 5, AP_Fly_Wheel_Leg_CTRL_Params, airborne_detect_enable, 1),
     // @Description: 判定接近失重的 Z 向加速度上限，单位 g
@@ -57,7 +56,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Range: 0 20
     // 参数名必须 <= 8 字符（加前缀 FWL_CTL_ 共 16 字符上限），否则启动时 AP_Param 会 FATAL
     AP_GROUPINFO("RF_LPF", 15, AP_Fly_Wheel_Leg_CTRL_Params, rf_lpf_hz, 5.0f),
-    // @Description: 飞行档触地（_wheel_air_inhibit 清除）后，姿态/速度 PID 积分继续冻结的时间
+    // @Description: 飞行档触地（轮子离地停转锁存清除）后，姿态/速度 PID 积分继续冻结的时间
     // @Units: ms
     // @Range: 0 10000
     AP_GROUPINFO("TD_I_MS", 14, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_integrator_hold_ms, 3000),
@@ -69,7 +68,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Units: m/s/s
     // @Range: 9.8 50
     AP_GROUPINFO("TD_AZ_M", 17, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_az_up_ms2, 15.0f),
-    // @Description: 离地锁存阈值（仅用于 _wheel_air_inhibit 判定）。应明显大于机器人站立时的下视测距值与 FL_RF_CM，
+    // @Description: 离地锁存阈值（仅用于轮子离地停转判定）。应明显大于机器人站立时的下视测距值与 FL_RF_CM，
     //               避免地面起桨时由于推力/振动导致滤波高度抖动穿越 FL_RF_CM 造成 disarm 误触发。
     // @Units: cm
     // @Range: 20 200
@@ -80,15 +79,14 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Description: 轮部三段模式通道号；低位=轮部全停并禁飞，中位=正常轮腿地面模式(可前进/后退/转向)并禁飞，高位=零速自平衡并允许进入四旋翼飞行；设为-1时默认使用中档逻辑
-    AP_GROUPINFO("ARM_CH", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, arm_channel, -1),
+    AP_GROUPINFO("ARM_CH", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, mode_channel, -1),
     // @Description: 腿部主动杆基准PWM控制对应的遥控通道号；设为-1时固定使用1500us中位
-    AP_GROUPINFO("HGH_CH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
+    AP_GROUPINFO("HGH_CH", 2, AP_Fly_Wheel_Leg_CHANNEL_Params, leg_pwm_channel, -1),
     AP_GROUPINFO("THR", 3, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_channel, -1),
     AP_GROUPINFO("YAW", 4, AP_Fly_Wheel_Leg_CHANNEL_Params, yaw_channel, -1),
-    // @Description: SITL下油门通道对主动杆基准PWM的最大动态调节范围
-    // @Units: us
-    AP_GROUPINFO("PIT_MX", 5, AP_Fly_Wheel_Leg_CHANNEL_Params, throttle_pitch_max, 25),
-    // @Description: 俯仰通道对应的最大目标轮速
+    // 索引 5 原为 PIT_MX（用油门摇杆动态调节主动杆基准 PWM 的临时调试参数），
+    // 已随该临时调试通道一并移除；为避免与既有 eeprom 存储冲突，该索引不再复用。
+    // @Description: 油门通道对应的最大目标轮速
     // @Units: rad/s
     AP_GROUPINFO("SPD_MX", 6, AP_Fly_Wheel_Leg_CHANNEL_Params, speed_max, 4.0f),
     // @Description: 偏航通道对应的最大开环转向指令幅值
@@ -106,9 +104,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
 };
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_Damiao_Params::var_info[] = {
-    // @Description: 是否启用达妙轮电机 CAN 速度协议驱动
-    // @Values: 0:Disabled,1:Enabled
-    AP_GROUPINFO("EN", 1, AP_Fly_Wheel_Leg_Damiao_Params, enable, 0),
+    // 索引 1 原为 EN；轮部现在固定使用达妙 CAN 速度协议驱动，为避免与既有 eeprom 存储冲突，该索引不再复用。
     // @Description: 左轮达妙电机 CAN ID
     // @Range: 1 127
     AP_GROUPINFO("L_ID", 2, AP_Fly_Wheel_Leg_Damiao_Params, left_id, 1),
