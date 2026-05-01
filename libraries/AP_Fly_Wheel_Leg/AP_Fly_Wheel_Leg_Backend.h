@@ -90,8 +90,14 @@ private:
     float                       _right_wheel_speed_body;    // 右轮换算到机体前进方向后的轮速 (rad/s)
     float                       _left_wheel_speed_cmd;      // 左轮目标速度，按“机体前进方向为正”统一后的命令 (rad/s)
     float                       _right_wheel_speed_cmd;     // 右轮目标速度，按“机体前进方向为正”统一后的命令 (rad/s)
+    float                       _speed_error_last;          // 外环速度误差上次值，用于手写 D 项
+    float                       _speed_error_integral;      // 外环速度误差积分，用于手写 I 项
+    float                       _pitch_error_last;          // 内环俯仰误差上次值，用于手写 D 项
+    float                       _pitch_error_integral;      // 内环 I 项输出累计值，语义对齐 AC_PID::get_i()
     bool                        _wheel_airborne_inhibit;    // 离地停轮锁存标志；置位后轮子停转，直到重新触地确认
     uint32_t                    _last_touchdown_ms;         // 上次触地（锁存解除）的系统时间，用于触地后积分冻结 grace 计时
+    bool                        _speed_pid_saturated_last;  // 上一帧速度环 PID 未截幅输出是否触及 ANG_LIM 限幅（反 windup 标志）
+    bool                        _pitch_pid_saturated_last;  // 上一帧姿态环 PID+微分前馈合并输出是否触及 vel_max 限幅（反 windup 标志）
     uint32_t                    _dbg_last_status_ms;        // 触地检测 1Hz 调试输出节流戳
     float                       _accel_z_ef_g;              // 地理系 Z 向加速度绝对值，按 g 归一化
     uint16_t                    _down_rf_cm;                // 第0个测距后端当前距离(cm)
@@ -107,16 +113,30 @@ private:
     float compute_open_loop_turn_speed() const;
     void  apply_integrator_reset_logic(float pitch_rad);
 
-    void update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
-                                   float wheel_speed_rad_s, float dt_s, bool hold_integrator,
-                                   float& left_speed_cmd, float& right_speed_cmd);
-    void write_leg_pwm_outputs();
+    void  update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
+                                    float wheel_speed_rad_s, float dt_s, bool hold_integrator,
+                                    float& left_speed_cmd, float& right_speed_cmd);
+    float update_dt(uint64_t now_us);
+    void  get_attitude_and_wheel_feedback();
+    void  update_wheel_speed_target(float dt_s, bool wheel_speed_test_mode,
+                                    float& left_speed_cmd, float& right_speed_cmd);
+    void  update_downward_rangefinder(float dt_s);
+    bool  is_flight_range_blocked(bool flight_mode_active) const;
+    bool  should_hold_integrator(uint32_t now_ms, bool flight_mode_active) const;
+    void  apply_wheel_output_gates(bool wheel_control_enabled, bool wheel_airborne_inhibit,
+                                   bool flight_range_blocked, float& left_speed_cmd,
+                                   float& right_speed_cmd);
+    void  constrain_and_store_wheel_commands(float& left_speed_cmd, float& right_speed_cmd);
+    void  send_wheel_outputs(bool wheel_output_enabled);
+    void  update_rotor_outputs();
+    void  write_log_if_needed(uint64_t now_us);
+    void  write_leg_pwm_outputs();
 
     void     inhibit_rotor_outputs();
     float    get_body_wheel_speed();
     uint16_t get_leg_pwm_min() const;
     uint16_t get_leg_pwm_max() const;
-    void     write_streaming_log(uint64_t now_us) const;
+    void     write_log(uint64_t now_us) const;
     void     reset_wheel_air_state();
     void     update_wheel_air_state(bool wheel_control_enabled, bool wheel_flight_mode,
                                     bool flight_mode_active);

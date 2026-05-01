@@ -37,7 +37,7 @@ public:
 
     // 后端状态结构体（仿照 AP_QuadRuped::QuadRuped_State）
     struct Fly_Wheel_Leg_State {
-        uint32_t last_time_ms; // 上次更新时间戳
+        uint64_t last_time_us; // 上次更新时间戳，单位 us，用于高频控制周期 dt 计算
     };
 
     // 构造函数

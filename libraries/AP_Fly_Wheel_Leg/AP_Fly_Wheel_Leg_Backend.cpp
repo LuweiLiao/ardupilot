@@ -10,7 +10,7 @@ extern const AP_HAL::HAL& hal;
 
 namespace {
 
-constexpr float    FWL_SPEED_LOOP_PERIOD_S   = 0.01f;  // 速度外环 100Hz，与主控制周期一致
+constexpr float    FWL_SPEED_LOOP_PERIOD_S   = 0.01f;  // 速度外环 100Hz
 constexpr uint32_t FWL_STREAM_LOG_PERIOD_US  = 20000U; // FWLD 日志 50Hz，便于 MP 绘图
 constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;  // 绝对 Z 向比力小于该值，视为接近失重
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;  // 落地瞬间冲击峰值阈值
@@ -43,8 +43,14 @@ AP_Fly_Wheel_Leg_Backend::AP_Fly_Wheel_Leg_Backend(
     , _right_wheel_speed_body(0.0f)
     , _left_wheel_speed_cmd(0.0f)
     , _right_wheel_speed_cmd(0.0f)
+    , _speed_error_last(0.0f)
+    , _speed_error_integral(0.0f)
+    , _pitch_error_last(0.0f)
+    , _pitch_error_integral(0.0f)
     , _wheel_airborne_inhibit(false)
     , _last_touchdown_ms(0U)
+    , _speed_pid_saturated_last(false)
+    , _pitch_pid_saturated_last(false)
     , _dbg_last_status_ms(0U)
     , _accel_z_ef_g(1.0f)
     , _down_rf_cm(0)
@@ -95,9 +101,10 @@ bool AP_Fly_Wheel_Leg_Backend::init()
     return false;
 #endif
     const uint32_t now_ms = AP_HAL::millis();
+    const uint64_t now_us = AP_HAL::micros64();
     initialised           = true;
-    _last_stream_log_us   = AP_HAL::micros64();
-    _state.last_time_ms   = now_ms;
+    _last_stream_log_us   = now_us;
+    _state.last_time_us   = now_us;
     // 开机即视为"刚触地"，给一段 TD_I_MS 的积分冻结窗口，避免启动瞬态把 I 项打爆
     _last_touchdown_ms = now_ms;
     // 注意：这里不再调用 reset_controllers()。
@@ -121,7 +128,9 @@ void AP_Fly_Wheel_Leg_Backend::reset_controllers()
     // 注意：_down_rf_cm / _down_rf_healthy / _down_rf_cm_filt / _rf_lpf 属于传感器测量状态，
     // 每拍在 update() 开头会重新读取和滤波，不归 reset_controllers() 管；
     // 这里一并清掉会让 1Hz 调试打印永远显示 rfok=0、FWLD 里的 RfF 恒为 0，以及 LPF 反复复位。
-    pitch_target = 0.0f;
+    pitch_target              = 0.0f;
+    _speed_pid_saturated_last = false;
+    _pitch_pid_saturated_last = false;
     if (_ctrl_params != nullptr) {
         _ctrl_params->speed_pid.reset_I();
         _ctrl_params->speed_pid.reset_filter();
@@ -339,25 +348,13 @@ void AP_Fly_Wheel_Leg_Backend::update_balance_controller(float pitch_rad, float 
         return;
     }
 
-    // 外环：目标轮速 -> 目标俯仰角
-    // 速度环按较低频率更新，姿态环每周期更新，形成明确的串级快慢关系。
-    _speed_loop_accum_s = MIN(_speed_loop_accum_s + safe_dt, 0.1f);
-    if (_speed_loop_accum_s >= FWL_SPEED_LOOP_PERIOD_S) {
-        float speed_pid_out = _ctrl_params->speed_pid.update_all(wheel_speed_target,
-                                                                 wheel_speed_rad_s,
-                                                                 _speed_loop_accum_s);
-        if (hold_integrator) {
-            speed_pid_out -= _ctrl_params->speed_pid.get_i();
-            _ctrl_params->speed_pid.reset_I();
-        }
-        // 这里显式取反号：正的前进速度目标需要对应机体前倾，而 AHRS 的正俯仰角定义为机头上仰。
-        // 因此前进目标速度与目标俯仰角在当前坐标定义下天然反号。
-        pitch_target        = constrain_float(-speed_pid_out,
-                                       -pitch_limit_rad,
-                                       pitch_limit_rad);
-        _speed_loop_accum_s = 0.0f;
-    }
-
+    // 积分冻结预处理：
+    // hold_integrator==true 时先把两个环的 I 项强制清零；
+    // 紧随其后的 update_all 第 4 形参 limit 也传 true。
+    // AC_PID::update_i 在 limit=true 且 _integrator==0 时不会再让 I 项累积
+    // （仅允许 I 项朝 0 收缩，已为 0 时保持不动），
+    // 等价于"完全冻结 I + 本帧仅输出 P+D"，无需再"先 update 再 -= get_i()"。
+    // 该段前移到外环之前，使切换瞬间外环本帧也用干净的 I 起算。
     if (hold_integrator) {
         _ctrl_params->speed_pid.reset_I();
         _ctrl_params->pitch_pid.reset_I();
@@ -366,15 +363,78 @@ void AP_Fly_Wheel_Leg_Backend::update_balance_controller(float pitch_rad, float 
         apply_integrator_reset_logic(pitch_rad);
     }
 
-    // 内环：目标俯仰角 -> 平衡速度修正
-    float pitch_pid_out = _ctrl_params->pitch_pid.update_all(pitch_target, pitch_rad, safe_dt);
-    if (hold_integrator) {
-        pitch_pid_out -= _ctrl_params->pitch_pid.get_i();
-        _ctrl_params->pitch_pid.reset_I();
+    // 反 windup（条件性积分）：
+    // 当上一帧 PID 未截幅输出已经触及外部限幅（外环 ANG_LIM / 内环 vel_max）时，
+    // 本帧 limit=true 传给 update_all。AC_PID::update_i 在该模式下仅允许 I 项
+    // 朝 0 收缩（误差与 I 异号才更新），从而避免饱和期间 I 项失控积累。
+    // hold_integrator 与饱和标志取或，二者任一成立即冻结 I 增长。
+    const bool speed_pid_limit_now = hold_integrator || _speed_pid_saturated_last;
+    const bool pitch_pid_limit_now = hold_integrator || _pitch_pid_saturated_last;
+
+    // 外环：目标轮速 -> 目标俯仰角
+    _speed_loop_accum_s = MIN(_speed_loop_accum_s + safe_dt, 0.1f);
+    if (_speed_loop_accum_s >= FWL_SPEED_LOOP_PERIOD_S) {
+        float       speed_error   = wheel_speed_target - wheel_speed_rad_s;
+        // const float speed_pid_out = _ctrl_params->speed_pid.update_all(wheel_speed_target,
+        //                                                                wheel_speed_rad_s,
+        //                                                                _speed_loop_accum_s,
+        //                                                                speed_pid_limit_now);
+        const float speed_kp = 1.0f;
+        const float speed_kd = 0.1f;
+        const float speed_ki = 0.1f;
+        const float speed_error_derivative = (speed_error - _speed_error_last) / _speed_loop_accum_s;
+
+        if (hold_integrator) {
+            _speed_error_integral = 0.0f;
+        } else if (!speed_pid_limit_now) {
+            _speed_error_integral += speed_error * _speed_loop_accum_s;
+            // 让 I 项的独立贡献不超过最终俯仰限幅，避免积分长期累积后一次性打满输出。
+            const float integral_limit = (speed_ki > 1.0e-6f) ? (pitch_limit_rad / speed_ki) : 0.0f;
+            _speed_error_integral      = constrain_float(_speed_error_integral,
+                                                    -integral_limit,
+                                                    integral_limit);
+        }
+
+        const float speed_pid_out = speed_kp * speed_error + speed_ki * _speed_error_integral + speed_kd * speed_error_derivative;
+        _speed_error_last         = speed_error;
+
+        // 这里显式取反号：正的前进速度目标需要对应机体前倾，而 AHRS 的正俯仰角定义为机头上仰。
+        // 因此前进目标速度与目标俯仰角在当前坐标定义下天然反号。
+        pitch_target = constrain_float(-speed_pid_out,
+                                       -pitch_limit_rad,
+                                       pitch_limit_rad);
+        // 饱和判据：未截幅 PID 输出绝对值是否达到 pitch_limit_rad（即 pitch_target 是否被截）。
+        _speed_pid_saturated_last = (fabsf(speed_pid_out) >= pitch_limit_rad);
+        _speed_loop_accum_s       = 0.0f;
     }
-    const float balance_speed = constrain_float(pitch_pid_out - pitch_rate_rad_s * _ctrl_params->pitch_kd_rate,
+
+    // 内环：目标俯仰角 -> 平衡速度修正
+    const float pitch_error            = pitch_target - pitch_rad;
+    const float pitch_error_derivative = (pitch_error - _pitch_error_last) / safe_dt;
+    const float pitch_kp               = _ctrl_params->pitch_pid.kP().get();
+    const float pitch_ki               = _ctrl_params->pitch_pid.kI().get();
+    const float pitch_kd               = _ctrl_params->pitch_pid.kD().get();
+    const float pitch_imax             = fabsf(_ctrl_params->pitch_pid.imax());
+
+    if (hold_integrator) {
+        _pitch_error_integral = 0.0f;
+    } else if (!pitch_pid_limit_now || ((_pitch_error_integral > 0.0f) && (pitch_error < 0.0f)) ||
+               ((_pitch_error_integral < 0.0f) && (pitch_error > 0.0f))) {
+        _pitch_error_integral += pitch_error * pitch_ki * safe_dt;
+        _pitch_error_integral = constrain_float(_pitch_error_integral,
+                                                -pitch_imax,
+                                                pitch_imax);
+    }
+
+    const float pitch_pid_out = pitch_kp * pitch_error + _pitch_error_integral + pitch_kd * pitch_error_derivative;
+    _pitch_error_last         = pitch_error;
+    // balance_speed_unclamped = "PID 输出 + 微分前馈"在 constrain_float 之前的真实期望，
+    // 用它与 ±speed_limit 比较来判定本帧内环是否被电机物理上限截断。
+    const float balance_speed_unclamped = pitch_pid_out - pitch_rate_rad_s * _ctrl_params->pitch_kd_rate;
+    const float balance_speed           = constrain_float(balance_speed_unclamped,
                                                 -speed_limit,
                                                 speed_limit);
+    _pitch_pid_saturated_last           = (fabsf(balance_speed_unclamped) >= speed_limit);
 
     const float turn_speed = constrain_float(compute_open_loop_turn_speed(), -speed_limit, speed_limit);
     left_speed_cmd         = constrain_float(balance_speed + turn_speed, -speed_limit, speed_limit);
@@ -453,27 +513,202 @@ void AP_Fly_Wheel_Leg_Backend::write_leg_pwm_outputs()
 // @Field: Air: Wheel-air inhibit flag (1 = treated as airborne)
 // @Field: PitI: Pitch PID integrator value
 // @Field: RfF: Filtered downward rangefinder reading in cm
-void AP_Fly_Wheel_Leg_Backend::write_streaming_log(uint64_t now_us) const
+void AP_Fly_Wheel_Leg_Backend::write_log(uint64_t now_us) const
 {
 #if HAL_LOGGING_ENABLED
-    AP::logger().WriteStreaming("FWLD",
-                                "TimeUS,Pitch,PitchT,CmdL,CmdR,FbL,FbR,SpdT,AccZG,Air,PitI,RfF",
-                                "QffffffffBff",
-                                now_us,
-                                degrees(pitch),
-                                degrees(pitch_target),
-                                _left_wheel_speed_cmd,
-                                _right_wheel_speed_cmd,
-                                _left_wheel_speed_body,
-                                _right_wheel_speed_body,
-                                wheel_speed_target,
-                                _accel_z_ef_g,
-                                _wheel_airborne_inhibit,
-                                (_ctrl_params != nullptr) ? _ctrl_params->pitch_pid.get_i() : 0.0f,
-                                _down_rf_cm_filt);
+    AP::logger().Write("FWLD",
+                       "TimeUS,Pitch,PitchT,CmdL,CmdR,FbL,FbR,SpdT",
+                       "Qfffffffff",
+                       now_us,
+                       pitch,
+                       pitch_target,
+                       _left_wheel_speed_cmd,
+                       _right_wheel_speed_cmd,
+                       _left_wheel_speed_body,
+                       _right_wheel_speed_body,
+                       wheel_speed_target);
 #else
     (void)now_us;
 #endif
+}
+
+float AP_Fly_Wheel_Leg_Backend::update_dt(uint64_t now_us)
+{
+    float dt_s = 0.01f;
+    if (_state.last_time_us != 0U) {
+        dt_s = constrain_float((now_us - _state.last_time_us) * 1.0e-6f, 0.001f, 0.05f);
+    }
+    _state.last_time_us = now_us;
+    return dt_s;
+}
+
+void AP_Fly_Wheel_Leg_Backend::get_attitude_and_wheel_feedback()
+{
+    // AHRS 机体系定义：
+    // gyro.x / gyro.y / gyro.z 分别对应滚转、俯仰、偏航角速度，单位 rad/s。
+    // 这里平衡器只使用 pitch / pitch_rate。
+    const Vector3f& gyro_rad = _ahrs.get_gyro();
+    pitch                    = radians(_ahrs.pitch);
+    pitch_rate               = radians(gyro_rad.y);
+    wheel_speed              = get_body_wheel_speed();
+}
+
+void AP_Fly_Wheel_Leg_Backend::update_wheel_speed_target(float dt_s, bool wheel_speed_test_mode,
+                                                         float& left_speed_cmd,
+                                                         float& right_speed_cmd)
+{
+    if (wheel_speed_test_mode) {
+        wheel_speed_target     = 0.0f;
+        wheel_speed_target_raw = 0.0f;
+        _wheel_speed_target_lpf.reset(0.0f);
+        _wheel_speed_target_slewed = 0.0f;
+        pitch_target               = 0.0f;
+        const float test_speed_cmd = constrain_float(_frontend._wheel_test_speed_cmd.get(), -30.0f, 30.0f);
+        left_speed_cmd             = test_speed_cmd;
+        right_speed_cmd            = test_speed_cmd;
+        return;
+    }
+
+    // 目标轮速平滑分两级：
+    //   1. SPD_ACC 硬性斜率限幅，给速度环误差设置上界；
+    //   2. SPD_HZ 一阶低通，对残余抖动继续平滑。
+    const float accel_max = (_ctrl_params != nullptr) ? MAX(0.0f, _ctrl_params->speed_target_accel_max.get()) : 0.0f;
+    float       target_in = wheel_speed_target_raw;
+    if (accel_max > 0.0f && dt_s > 0.0f) {
+        const float dv_max = accel_max * dt_s;
+        const float delta  = target_in - _wheel_speed_target_slewed;
+        _wheel_speed_target_slewed += constrain_float(delta, -dv_max, dv_max);
+        target_in = _wheel_speed_target_slewed;
+    } else {
+        _wheel_speed_target_slewed = target_in;
+    }
+
+    const float filt_hz = (_ctrl_params != nullptr) ? MAX(0.0f, _ctrl_params->speed_target_filt_hz.get()) : 0.0f;
+    if (filt_hz > 0.0f) {
+        _wheel_speed_target_lpf.set_cutoff_frequency(filt_hz);
+        wheel_speed_target = _wheel_speed_target_lpf.apply(target_in, dt_s);
+    } else {
+        _wheel_speed_target_lpf.reset(target_in);
+        wheel_speed_target = target_in;
+    }
+}
+
+void AP_Fly_Wheel_Leg_Backend::update_downward_rangefinder(float dt_s)
+{
+    // 保持直接读 get_backend(0) 原始距离，同时维护库内自洽的一阶低通高度。
+    _down_rf_cm      = 0;
+    _down_rf_healthy = false;
+
+    RangeFinder&                  rangefinder = _frontend.get_rangefinder();
+    const AP_RangeFinder_Backend* sensor      = rangefinder.get_backend(0);
+    if (sensor != nullptr) {
+        const RangeFinder::Status rf_status = sensor->status();
+        _down_rf_healthy                    = (rf_status == RangeFinder::Status::Good);
+        if (rf_status == RangeFinder::Status::Good || rf_status == RangeFinder::Status::OutOfRangeLow || rf_status == RangeFinder::Status::OutOfRangeHigh) {
+            _down_rf_cm = sensor->distance_cm();
+        }
+    }
+
+    const float rf_lpf_hz = (_ctrl_params != nullptr) ? MAX(0.0f, _ctrl_params->rf_lpf_hz.get()) : 0.0f;
+    if (_down_rf_healthy) {
+        if (rf_lpf_hz > 0.0f) {
+            _rf_lpf.set_cutoff_frequency(rf_lpf_hz);
+            _down_rf_cm_filt = _rf_lpf.apply((float)_down_rf_cm, dt_s);
+        } else {
+            _rf_lpf.reset((float)_down_rf_cm);
+            _down_rf_cm_filt = (float)_down_rf_cm;
+        }
+    } else {
+        // 测距不健康时视为未知高度，滤波器复位，避免回到健康时跳变。
+        _rf_lpf.reset(0.0f);
+        _down_rf_cm_filt = 0.0f;
+    }
+}
+
+bool AP_Fly_Wheel_Leg_Backend::is_flight_range_blocked(bool flight_mode_active) const
+{
+    const float flight_rf_limit_cm = (_ctrl_params != nullptr) ? MAX(0.0f, _ctrl_params->touchdown_rf_cm.get()) : 20.0f;
+    // 飞行档禁轮门：测距不健康 / 高度超过 FL_RF_CM 上限。
+    return flight_mode_active && (!_down_rf_healthy || (_down_rf_cm_filt > flight_rf_limit_cm));
+}
+
+bool AP_Fly_Wheel_Leg_Backend::should_hold_integrator(uint32_t now_ms, bool flight_mode_active) const
+{
+    // 飞行档下冻结 I 项：
+    //   1. 已判定离地停轮锁存；
+    //   2. 刚触地后仍处在 TD_I_MS 的 grace 窗口内。
+    const uint32_t td_i_hold_ms       = (_ctrl_params != nullptr) ? (uint32_t)MAX(0, (int)_ctrl_params->touchdown_integrator_hold_ms.get()) : 3000U;
+    const bool     in_touchdown_grace = (_last_touchdown_ms != 0U) && ((now_ms - _last_touchdown_ms) < td_i_hold_ms);
+    return flight_mode_active && (_wheel_airborne_inhibit || in_touchdown_grace);
+}
+
+void AP_Fly_Wheel_Leg_Backend::apply_wheel_output_gates(bool   wheel_control_enabled,
+                                                        bool   wheel_airborne_inhibit,
+                                                        bool   flight_range_blocked,
+                                                        float& left_speed_cmd,
+                                                        float& right_speed_cmd)
+{
+    // reset_controllers() 内部已清零 wheel_speed_target / pitch_target，
+    // 这里只需要额外把本拍的局部轮速命令一起清零。
+    if (!wheel_control_enabled || wheel_airborne_inhibit || flight_range_blocked) {
+        reset_controllers();
+        left_speed_cmd  = 0.0f;
+        right_speed_cmd = 0.0f;
+    }
+}
+
+void AP_Fly_Wheel_Leg_Backend::constrain_and_store_wheel_commands(float& left_speed_cmd,
+                                                                  float& right_speed_cmd)
+{
+    const float speed_limit = MAX(0.01f, _frontend._damiao_params.vel_max.get());
+    left_speed_cmd          = constrain_float(left_speed_cmd, -speed_limit, speed_limit);
+    right_speed_cmd         = constrain_float(right_speed_cmd, -speed_limit, speed_limit);
+    _left_wheel_speed_cmd   = left_speed_cmd;
+    _right_wheel_speed_cmd  = right_speed_cmd;
+}
+
+void AP_Fly_Wheel_Leg_Backend::send_wheel_outputs(bool wheel_output_enabled)
+{
+#if HAL_MAX_CAN_PROTOCOL_DRIVERS
+    if (_damiao_can == nullptr) {
+        return;
+    }
+
+    // 三段逻辑：
+    // 1. STOP   低档：轮部完全关断，同时禁飞
+    // 2. GROUND 中档：正常轮腿模式，可前进/后退/转向，同时禁飞
+    // 3. FLIGHT 高档：零速自平衡，进入飞行后靠离地检测停轮，摇杆留给四旋翼
+    if (!wheel_output_enabled) {
+        _damiao_can->stop();
+        return;
+    }
+
+    // 左右轮方向参数用于统一“正轮速 = 机体前进”的符号约定。
+    const int8_t tire_l_dir            = _frontend._sys_params.TIRE_L_DIR.get();
+    const int8_t tire_r_dir            = _frontend._sys_params.TIRE_R_DIR.get();
+    const float  left_motor_speed_cmd  = _left_wheel_speed_cmd * (float)tire_l_dir;
+    const float  right_motor_speed_cmd = _right_wheel_speed_cmd * (float)tire_r_dir;
+    _damiao_can->send_speed(left_motor_speed_cmd, right_motor_speed_cmd);
+#else
+    (void)wheel_output_enabled;
+#endif
+}
+
+void AP_Fly_Wheel_Leg_Backend::update_rotor_outputs()
+{
+    // 只有高档允许四旋翼工作。低档/中档持续把旋翼期望状态压回 SHUT_DOWN，避免进入飞行输出。
+    // 触地后的旋翼收油直接由 force_disarm_on_touchdown() 完成，不再维护 GROUND_IDLE 中间态。
+    if (_frontend._wheel_control_mode != AP_Fly_Wheel_Leg::WheelControlMode_Flight) {
+        inhibit_rotor_outputs();
+    }
+}
+
+void AP_Fly_Wheel_Leg_Backend::write_log_if_needed(uint64_t now_us)
+{
+    if (now_us - _last_stream_log_us >= FWL_STREAM_LOG_PERIOD_US) {
+        _last_stream_log_us = now_us;
+        write_log(now_us);
+    }
 }
 
 void AP_Fly_Wheel_Leg_Backend::update()
@@ -486,164 +721,37 @@ void AP_Fly_Wheel_Leg_Backend::update()
 
     const uint32_t now_ms = AP_HAL::millis();
     const uint64_t now_us = AP_HAL::micros64();
-    float          dt_s   = 0.01f;
-    if (_state.last_time_ms != 0U) {
-        dt_s = constrain_float((now_ms - _state.last_time_ms) * 1.0e-3f, 0.001f, 0.05f);
-    }
-    _state.last_time_ms = now_ms;
+    const float    dt_s   = update_dt(now_us);
 
-    // ====== 驱动轮：双环 PID 自平衡控制 ======
-    // AHRS 机体系定义：
-    // gyro.x / gyro.y / gyro.z 分别对应滚转、俯仰、偏航角速度，单位 rad/s。
-    // 这里平衡器只使用 pitch / pitch_rate。
-    const Vector3f& gyro_rad         = _ahrs.get_gyro();
-    pitch                            = _ahrs.pitch;
-    pitch_rate                       = gyro_rad.y;
-    wheel_speed                      = get_body_wheel_speed();
+    get_attitude_and_wheel_feedback();
+
     const bool wheel_speed_test_mode = _frontend._wheel_speed_test_mode.get() > 0;
+    float      wheel_speed_cmd_left  = 0.0f;
+    float      wheel_speed_cmd_right = 0.0f;
 
-    float       wheel_speed_cmd_left  = 0.0f;
-    float       wheel_speed_cmd_right = 0.0f;
-    const float speed_limit           = MAX(0.01f, _frontend._damiao_params.vel_max.get());
-    if (wheel_speed_test_mode) {
-        wheel_speed_target     = 0.0f;
-        wheel_speed_target_raw = 0.0f;
-        _wheel_speed_target_lpf.reset(0.0f);
-        _wheel_speed_target_slewed = 0.0f;
-        pitch_target               = 0.0f;
-        const float test_speed_cmd = constrain_float(_frontend._wheel_test_speed_cmd.get(), -30.0f, 30.0f);
-        wheel_speed_cmd_left       = test_speed_cmd;
-        wheel_speed_cmd_right      = test_speed_cmd;
-    } else {
-        // 目标轮速平滑分两级：
-        //   第一级：硬性斜率限幅（SPD_ACC，单位 rad/s^2）。即使杆量瞬间到底，
-        //           送入第二级的中间量 _wheel_speed_target_slewed 也只能按 accel_max 线性爬升；
-        //           这保证了速度环的 (target - actual) 有上界，pitch_target 不会因一步阶跃而顶到 ANG_LIM。
-        //           accel_max <= 0 时退化为直通（保持旧行为）。
-        //   第二级：一阶低通（SPD_HZ），对残余抖动进一步平滑。
-        const float accel_max = (_ctrl_params != nullptr) ? MAX(0.0f, _ctrl_params->speed_target_accel_max.get()) : 0.0f;
-        float       target_in = wheel_speed_target_raw;
-        if (accel_max > 0.0f && dt_s > 0.0f) {
-            const float dv_max = accel_max * dt_s;
-            const float delta  = target_in - _wheel_speed_target_slewed;
-            _wheel_speed_target_slewed += constrain_float(delta, -dv_max, dv_max);
-            target_in = _wheel_speed_target_slewed;
-        } else {
-            _wheel_speed_target_slewed = target_in;
-        }
-
-        const float filt_hz = (_ctrl_params != nullptr) ? MAX(0.0f, _ctrl_params->speed_target_filt_hz.get()) : 0.0f;
-        if (filt_hz > 0.0f) {
-            _wheel_speed_target_lpf.set_cutoff_frequency(filt_hz);
-            wheel_speed_target = _wheel_speed_target_lpf.apply(target_in, dt_s);
-        } else {
-            _wheel_speed_target_lpf.reset(target_in);
-            wheel_speed_target = target_in;
-        }
-    }
+    update_wheel_speed_target(dt_s, wheel_speed_test_mode, wheel_speed_cmd_left, wheel_speed_cmd_right);
 
     const bool flight_mode_active    = (_frontend._wheel_control_mode == AP_Fly_Wheel_Leg::WheelControlMode_Flight);
     const bool wheel_control_enabled = _frontend._wheel_control_enabled;
-    // ====== 下视测距读数（保持直接读 get_backend(0) 原始距离）======
-    // 同时维护一个库内自洽的一阶低通 rf_cm_filt，用于触地/飞行高度判定。
-    // 原始 _down_rf_cm 继续保留用于快速响应/调试。
-    _down_rf_cm      = 0;
-    _down_rf_healthy = false;
-    {
-        RangeFinder&                  rangefinder = _frontend.get_rangefinder();
-        const AP_RangeFinder_Backend* sensor      = rangefinder.get_backend(0);
-        if (sensor != nullptr) {
-            const RangeFinder::Status rf_status = sensor->status();
-            _down_rf_healthy                    = (rf_status == RangeFinder::Status::Good);
-            if (rf_status == RangeFinder::Status::Good || rf_status == RangeFinder::Status::OutOfRangeLow || rf_status == RangeFinder::Status::OutOfRangeHigh) {
-                _down_rf_cm = sensor->distance_cm();
-            }
-        }
-    }
-    {
-        const float rf_lpf_hz = (_ctrl_params != nullptr) ? MAX(0.0f, _ctrl_params->rf_lpf_hz.get()) : 0.0f;
-        if (_down_rf_healthy) {
-            if (rf_lpf_hz > 0.0f) {
-                _rf_lpf.set_cutoff_frequency(rf_lpf_hz);
-                _down_rf_cm_filt = _rf_lpf.apply((float)_down_rf_cm, dt_s);
-            } else {
-                _rf_lpf.reset((float)_down_rf_cm);
-                _down_rf_cm_filt = (float)_down_rf_cm;
-            }
-        } else {
-            // 测距不健康时视为“未知高度”，滤波器复位，避免回到健康时跳变。
-            _rf_lpf.reset(0.0f);
-            _down_rf_cm_filt = 0.0f;
-        }
-    }
 
-    const float flight_rf_limit_cm = (_ctrl_params != nullptr) ? MAX(0.0f, _ctrl_params->touchdown_rf_cm.get()) : 20.0f;
-    // 飞行档"禁轮"门：测距不健康 / 高度超过 FL_RF_CM 上限。
-    //   地面静止时 rf 远小于阈值，flight_range_blocked==false，PID 正常工作，
-    //   解锁瞬间不会因此失去自平衡。
-    //   触地后由 update_wheel_air_state() 强制 disarm，并清除 _wheel_airborne_inhibit 恢复轮子输出。
-    const bool flight_range_blocked = flight_mode_active && (!_down_rf_healthy || (_down_rf_cm_filt > flight_rf_limit_cm));
-    // ====== 积分冻结策略 ======
-    // 飞行档下冻结 I 项的条件：
-    //   (1) _wheel_airborne_inhibit == true，即已判定离地停轮锁存
-    //   (2) 刚触地后仍处在 TD_I_MS 的 grace 窗口内
-    // Ground 档始终放开积分，依赖 PID 正常累积纠正稳态误差。
-    const uint32_t td_i_hold_ms       = (_ctrl_params != nullptr) ? (uint32_t)MAX(0, (int)_ctrl_params->touchdown_integrator_hold_ms.get()) : 3000U;
-    const bool     in_touchdown_grace = (_last_touchdown_ms != 0U) && ((now_ms - _last_touchdown_ms) < td_i_hold_ms);
-    const bool     hold_integrator    = flight_mode_active && (_wheel_airborne_inhibit || in_touchdown_grace);
-    if (!wheel_speed_test_mode && !flight_range_blocked) {
+    update_downward_rangefinder(dt_s);
+
+    const bool range_blocked   = is_flight_range_blocked(flight_mode_active);
+    const bool hold_integrator = should_hold_integrator(now_ms, flight_mode_active);
+    if (!wheel_speed_test_mode && !range_blocked) {
         // 当前不做大俯仰角停控，保持控制器持续输出，便于观察闭环行为。
         update_balance_controller(pitch, pitch_rate, wheel_speed, dt_s, hold_integrator, wheel_speed_cmd_left, wheel_speed_cmd_right);
     }
-    update_wheel_air_state(wheel_control_enabled,
-                           _frontend._wheel_control_mode == AP_Fly_Wheel_Leg::WheelControlMode_Flight,
-                           flight_mode_active);
-    const bool wheel_airborne_inhibit = (_frontend._wheel_control_mode == AP_Fly_Wheel_Leg::WheelControlMode_Flight) && _wheel_airborne_inhibit;
 
-    // reset_controllers() 内部已清零 wheel_speed_target / pitch_target，
-    // 这里只需要额外把本拍的局部轮速命令一起清零。
-    if (!wheel_control_enabled || wheel_airborne_inhibit || flight_range_blocked) {
-        reset_controllers();
-        wheel_speed_cmd_left  = 0.0f;
-        wheel_speed_cmd_right = 0.0f;
-    }
+    update_wheel_air_state(wheel_control_enabled, flight_mode_active, flight_mode_active);
+    const bool wheel_airborne_inhibit = flight_mode_active && _wheel_airborne_inhibit;
+    const bool wheel_output_enabled   = wheel_control_enabled && !wheel_airborne_inhibit && !range_blocked;
 
-    wheel_speed_cmd_left   = constrain_float(wheel_speed_cmd_left, -speed_limit, speed_limit);
-    wheel_speed_cmd_right  = constrain_float(wheel_speed_cmd_right, -speed_limit, speed_limit);
-    _left_wheel_speed_cmd  = wheel_speed_cmd_left;
-    _right_wheel_speed_cmd = wheel_speed_cmd_right;
-
-    // 三段逻辑：
-    // 1. STOP   低档：轮部完全关断，同时禁飞
-    // 2. GROUND 中档：正常轮腿模式，可前进/后退/转向，同时禁飞
-    // 3. FLIGHT 高档：零速自平衡，进入飞行后靠离地检测停轮，摇杆留给四旋翼
-    const bool wheel_output_enabled = wheel_control_enabled && !wheel_airborne_inhibit && !flight_range_blocked;
-
-    // 左右轮方向参数用于统一“正轮速 = 机体前进”的符号约定。
-    if (!wheel_output_enabled) {
-#if HAL_MAX_CAN_PROTOCOL_DRIVERS
-        if (_damiao_can != nullptr) {
-            _damiao_can->stop();
-        }
-    } else if (_damiao_can != nullptr) {
-        const int8_t tire_l_dir            = _frontend._sys_params.TIRE_L_DIR.get();
-        const int8_t tire_r_dir            = _frontend._sys_params.TIRE_R_DIR.get();
-        const float  left_motor_speed_cmd  = _left_wheel_speed_cmd * (float)tire_l_dir;
-        const float  right_motor_speed_cmd = _right_wheel_speed_cmd * (float)tire_r_dir;
-        _damiao_can->send_speed(left_motor_speed_cmd, right_motor_speed_cmd);
-#endif
-    }
-
-    // 只有高档允许四旋翼工作。低档/中档持续把旋翼期望状态压回 SHUT_DOWN，避免进入飞行输出。
-    // 触地后的"旋翼收油"直接由 force_disarm_on_touchdown() 完成，不再维护 GROUND_IDLE 中间态。
-    if (_frontend._wheel_control_mode != AP_Fly_Wheel_Leg::WheelControlMode_Flight) {
-        inhibit_rotor_outputs();
-    }
-
-    if (now_us - _last_stream_log_us >= FWL_STREAM_LOG_PERIOD_US) {
-        _last_stream_log_us = now_us;
-        write_streaming_log(now_us);
-    }
+    apply_wheel_output_gates(wheel_control_enabled, wheel_airborne_inhibit, range_blocked, wheel_speed_cmd_left, wheel_speed_cmd_right);
+    constrain_and_store_wheel_commands(wheel_speed_cmd_left, wheel_speed_cmd_right);
+    send_wheel_outputs(wheel_output_enabled);
+    update_rotor_outputs();
+    write_log_if_needed(now_us);
 }
 
 uint16_t AP_Fly_Wheel_Leg_Backend::get_leg_pwm_min() const

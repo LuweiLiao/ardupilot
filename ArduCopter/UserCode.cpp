@@ -19,7 +19,7 @@ void Copter::userhook_init()
 #ifdef USERHOOK_FASTLOOP
 void Copter::userhook_FastLoop()
 {
-    // 飞行轮腿：100Hz 快循环驱动 AP_Fly_Wheel_Leg 的自平衡/轮控/腿部 PWM 输出链路
+    // 飞行轮腿：500Hz 快循环驱动 AP_Fly_Wheel_Leg 的自平衡/轮控/腿部 PWM 输出链路
     flywheel_leg.update();
 }
 #endif
