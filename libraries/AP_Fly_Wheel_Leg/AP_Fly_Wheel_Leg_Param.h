@@ -64,9 +64,9 @@ public:
 
     AC_PID speed_pid {
         AC_PID::Defaults {
-            .p         = 0.5f,
-            .i         = 0.0f,
-            .d         = 0.0f,
+            .p         = 1.0f,
+            .i         = 0.1f,
+            .d         = 0.1f,
             .ff        = 0.0f,
             .imax      = radians(10.0f),
             .filt_T_hz = 10.0f,

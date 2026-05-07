@@ -379,9 +379,9 @@ void AP_Fly_Wheel_Leg_Backend::update_balance_controller(float pitch_rad, float 
         //                                                                wheel_speed_rad_s,
         //                                                                _speed_loop_accum_s,
         //                                                                speed_pid_limit_now);
-        const float speed_kp = 1.0f;
-        const float speed_kd = 0.1f;
-        const float speed_ki = 0.1f;
+        const float speed_kp = _ctrl_params->speed_pid.kP().get();
+        const float speed_kd = _ctrl_params->speed_pid.kD().get();
+        const float speed_ki = _ctrl_params->speed_pid.kI().get();
         const float speed_error_derivative = (speed_error - _speed_error_last) / _speed_loop_accum_s;
 
         if (hold_integrator) {

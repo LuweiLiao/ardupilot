@@ -39,7 +39,7 @@ uint8_t AP_Fly_Wheel_Leg_DamiaoCAN::motor_id(uint8_t motor_index) const
 bool AP_Fly_Wheel_Leg_DamiaoCAN::send_special(uint8_t id, SpecialCommand cmd)
 {
     uint8_t          payload[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, (uint8_t)cmd };
-    AP_HAL::CANFrame frame(id & AP_HAL::CANFrame::MaskStdID, payload, sizeof(payload), false);
+    AP_HAL::CANFrame frame(id & AP_HAL::CANFrame::MaskStdID, payload, sizeof(payload));
     return write_frame(frame, 10000);
 }
 
@@ -54,7 +54,7 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::send_speed_for_index(uint8_t motor_index, float
     memcpy(payload, &velocity_cmd, sizeof(float));
 
     const uint16_t   frame_id = (uint16_t)motor_id(motor_index) + 0x200U;
-    AP_HAL::CANFrame frame(frame_id & AP_HAL::CANFrame::MaskStdID, payload, sizeof(payload), false);
+    AP_HAL::CANFrame frame(frame_id & AP_HAL::CANFrame::MaskStdID, payload, sizeof(payload));
     return write_frame(frame, 10000);
 }
 
