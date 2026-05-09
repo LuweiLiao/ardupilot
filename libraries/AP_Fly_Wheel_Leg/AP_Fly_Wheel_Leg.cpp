@@ -1,11 +1,22 @@
 // 飞轮腿平衡机器人主控制器实现文件
-// 负责管理飞轮腿平衡机器人的整体控制逻辑，包括双环 PID 平衡控制、遥控器输入处理等
+// 负责管理极简零速自平衡、腿部中位 PWM、达妙 CAN 轮速输出和日志。
 
 #include "AP_Fly_Wheel_Leg.h"
-// 在 .cpp 中 include Backend.h（.h 只做前向声明，避免循环依赖）
-#include "AP_Fly_Wheel_Leg_Backend.h"
+#include "AP_Fly_Wheel_Leg_DamiaoCAN.h"
+#include <AP_HAL/AP_HAL.h>
+#include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
 #include <RC_Channel/RC_Channel.h>
+
+namespace {
+
+constexpr uint32_t FWL_LOG_PERIOD_US = 20000U; // FWLD 日志 50Hz，便于 MP 绘图
+constexpr uint16_t FWL_PWM_MIN       = 1000;
+constexpr uint16_t FWL_PWM_MIDDLE    = 1500;
+constexpr uint16_t FWL_PWM_MAX       = 2000;
+constexpr uint16_t FWL_RC_DEADZONE   = 50;
+
+} // namespace
 
 /**
  * @brief 飞轮腿机器人参数表定义
@@ -13,22 +24,7 @@
  * 参数通过AP_PARAM系统自动保存到EEPROM中
  */
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
-    // 索引 1 原为 ENABLE；轮腿功能现在始终启用，为避免与既有 eeprom 存储冲突，该索引不再复用。
-
-    // @Param: TEST
-    // @DisplayName: 轮部速度测试模式
-    // @Description: 置1后关闭自平衡，固定腿部高度，直接使用 TEST_SPD 作为左右轮测试速度命令，便于测试达妙CAN速度链路
-    // @Values: 0:Disabled,1:Enabled
-    // @User: Advanced
-    AP_GROUPINFO("TEST", 2, AP_Fly_Wheel_Leg, _wheel_speed_test_mode, 0),
-
-    // @Param: TEST_SPD
-    // @DisplayName: 轮部测试速度
-    // @Description: 轮部速度测试模式下直接发送给左右轮的目标速度命令，正负号决定前进或后退
-    // @Units: rad/s
-    // @Range: -30 30
-    // @User: Advanced
-    AP_GROUPINFO("TEST_SPD", 3, AP_Fly_Wheel_Leg, _wheel_test_speed_cmd, 0.0f),
+    // 索引 1/2/3 原为 ENABLE/TEST/TEST_SPD；极简模式下不再复用。
 
     // 控制参数组 (10-20)
     // @Group: CTL_
@@ -61,12 +57,26 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _motors(nullptr)
     , _rangefinder(nullptr)
     , _state {}
-    , _balance_controller(nullptr)
     , _wheel_control_enabled(true)
-    , _wheel_control_mode(WheelControlMode_Ground)
-    , _target_wheel_speed(0.0f)
-    , _turn_command(0.0f)
-    , _leg_base_pwm_cmd_us(1500.0f)
+    , wheel_speed_target(0.0f)
+    , pitch_target(0.0f)
+    , pitch(0.0f)
+    , pitch_rate(0.0f)
+    , wheel_speed(0.0f)
+    , initialised(false)
+    , _last_log_us(0)
+    , _left_wheel_speed_body(0.0f)
+    , _right_wheel_speed_body(0.0f)
+    , _left_wheel_speed_cmd(0.0f)
+    , _right_wheel_speed_cmd(0.0f)
+    , _speed_error_integral(0.0f)
+    , _speed_output(0.0f)
+    , _angle_output(0.0f)
+    , _speed_p_term(0.0f)
+    , _speed_i_term(0.0f)
+    , _pitch_p_term(0.0f)
+    , _pitch_d_term(0.0f)
+    , _damiao_can(nullptr)
 {
     AP_Param::setup_object_defaults(this, var_info);
 }
@@ -85,21 +95,28 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors, RangeFinder& 
     _motors      = &motors;
     _rangefinder = &rangefinder;
 
-    // 初始化双环 PID 平衡控制器后端
-    _balance_controller = new AP_Fly_Wheel_Leg_Backend(*this, _state, ahrs, motors);
-    if (_balance_controller == nullptr) {
-        hal.console->printf("[FlyWheelLeg] Failed to create balance controller\n");
+#if HAL_MAX_CAN_PROTOCOL_DRIVERS
+    _damiao_can = NEW_NOTHROW AP_Fly_Wheel_Leg_DamiaoCAN(_damiao_params);
+    if (_damiao_can == nullptr) {
+        hal.console->printf("[FWL] Failed to allocate Damiao CAN driver\n");
         return false;
     }
-    if (!_balance_controller->init()) {
-        hal.console->printf("[FlyWheelLeg] Balance controller init failed\n");
-        delete _balance_controller;
-        _balance_controller = nullptr;
-        return false;
-    }
-    _balance_controller->set_params(&_ctrl_params, &_channel_params);
+    _damiao_can->begin();
+    hal.console->printf("[FWL] DamiaoCAN begin lid=%d rid=%d\n",
+                        (int)_damiao_params.left_id.get(),
+                        (int)_damiao_params.right_id.get());
+#else
+    hal.console->printf("[FWL] Damiao CAN driver unavailable on this board\n");
+    return false;
+#endif
 
-    hal.console->printf("[FlyWheelLeg] Dual PID Balance Controller - Init OK!\n");
+    const uint64_t now_us = AP_HAL::micros64();
+    initialised           = true;
+    _last_log_us          = now_us;
+    _state.last_time_us   = now_us;
+    reset_controllers();
+
+    hal.console->printf("[FlyWheelLeg] Minimal balance controller init OK\n");
     return true;
 }
 
@@ -108,16 +125,30 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors, RangeFinder& 
  */
 void AP_Fly_Wheel_Leg::update()
 {
-    if (_balance_controller == nullptr) {
+    if (!initialised) {
         return;
     }
 
-    // 读取遥控器输入，更新 _target_wheel_speed / _turn_command
+    // 极简模式只检查 RC failsafe，腿部 PWM 始终保持中位。
     read_radio_input();
+    write_leg_pwm_outputs();
 
-    // 双环 PID 平衡控制 + 达妙 CAN 轮电机输出
-    _balance_controller->set_targets(_target_wheel_speed, _turn_command);
-    _balance_controller->update();
+    const uint64_t now_us = AP_HAL::micros64();
+    const float    dt_s   = update_dt(now_us);
+
+    get_attitude_and_wheel_feedback();
+
+    const bool wheel_output_enabled = _wheel_control_enabled;
+
+    wheel_speed_target = (_channel_params.speed_target_channel.get() > 0) ? get_radio_speed_target() : 0.0f;
+    if (wheel_output_enabled) {
+        update_balance_controller(pitch, pitch_rate, wheel_speed, dt_s);
+    } else {
+        reset_controllers();
+    }
+
+    send_wheel_outputs(wheel_output_enabled);
+    write_log_if_needed(now_us);
 }
 
 /**
@@ -125,77 +156,267 @@ void AP_Fly_Wheel_Leg::update()
  */
 void AP_Fly_Wheel_Leg::read_radio_input()
 {
-    const bool wheel_speed_test_mode = (_wheel_speed_test_mode.get() > 0);
-
-    // 遥控器故障保护检测
-    if (rc().in_rc_failsafe() && !wheel_speed_test_mode) {
+    if (rc().in_rc_failsafe()) {
         _wheel_control_enabled = false;
-        _wheel_control_mode    = WheelControlMode_Stop;
-        _leg_base_pwm_cmd_us   = 1500.0f;
-        _target_wheel_speed    = 0.0f;
-        _turn_command          = 0.0f;
         return;
     }
 
-    // 读取各通道（hal.rcin 直读，通道号无效时默认 1500）
-    // [0]=轮部三段模式  [1]=腿部基准PWM  [2]=油门(前进/后退目标轮速)  [3]=偏航(差速转向)
-    const bool has_mode_channel     = _channel_params.mode_channel > 0;
-    const bool has_leg_pwm_channel  = _channel_params.leg_pwm_channel > 0;
-    const bool has_throttle_channel = _channel_params.throttle_channel > 0;
-    uint16_t   input_chan[4]        = {
-        has_mode_channel ? hal.rcin->read(_channel_params.mode_channel - 1) : (uint16_t)2000,
-        has_leg_pwm_channel ? hal.rcin->read(_channel_params.leg_pwm_channel - 1) : (uint16_t)1500,
-        has_throttle_channel ? hal.rcin->read(_channel_params.throttle_channel - 1) : (uint16_t)1500,
-        (_channel_params.yaw_channel > 0) ? hal.rcin->read(_channel_params.yaw_channel - 1) : (uint16_t)1500,
+    const int8_t lock_channel = _channel_params.emergency_lock_channel.get();
+    if (lock_channel > 0) {
+        const uint16_t lock_pwm = hal.rcin->read(lock_channel - 1);
+        if (lock_pwm <= 1300) {
+            _wheel_control_enabled = false;
+            return;
+        }
+    }
+
+    _wheel_control_enabled = true;
+}
+
+void AP_Fly_Wheel_Leg::reset_controllers()
+{
+    wheel_speed_target      = 0.0f;
+    _left_wheel_speed_body  = 0.0f;
+    _right_wheel_speed_body = 0.0f;
+    _left_wheel_speed_cmd   = 0.0f;
+    _right_wheel_speed_cmd  = 0.0f;
+    _speed_error_integral   = 0.0f;
+    _speed_output           = 0.0f;
+    _angle_output           = 0.0f;
+    _speed_p_term           = 0.0f;
+    _speed_i_term           = 0.0f;
+    _pitch_p_term           = 0.0f;
+    _pitch_d_term           = 0.0f;
+    pitch_target            = 0.0f;
+}
+
+void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
+                                                 float wheel_speed_rad_s,
+                                                 float dt_s)
+{
+    const float safe_dt = MAX(dt_s, 1.0e-3f);
+
+    // 速度环：固定零目标轮速 -> 等效轮速输出。
+    const float speed_error = wheel_speed_target - wheel_speed_rad_s;
+    const float speed_p     = _ctrl_params.speed_p;
+    const float speed_i     = _ctrl_params.speed_i;
+
+    _speed_error_integral += speed_error * safe_dt;
+    if (speed_i <= 0.0f) {
+        _speed_error_integral = 0.0f;
+    }
+
+    _speed_p_term = speed_p * speed_error;
+    _speed_i_term = speed_i * _speed_error_integral;
+
+    _speed_output = _speed_p_term + _speed_i_term;
+
+    if (_channel_params.pitch_target_channel.get() > 0) {
+        pitch_target = get_radio_pitch_target();
+    } else {
+        pitch_target = -_speed_output;
+    }
+
+    // 内环：目标俯仰角 -> 左右同向轮速修正。
+    const float pitch_error = pitch_target - pitch_rad;
+    const float pitch_p     = _ctrl_params.pitch_p;
+    const float pitch_d     = _ctrl_params.pitch_d;
+
+    _pitch_p_term = pitch_p * pitch_error;
+    _pitch_d_term = -pitch_rate_rad_s * pitch_d; 
+
+    _angle_output          = _pitch_p_term + _pitch_d_term;
+    _left_wheel_speed_cmd  = _angle_output;
+    _right_wheel_speed_cmd = _angle_output;
+    // _left_wheel_speed_cmd  = _angle_output - _speed_output;
+    // _right_wheel_speed_cmd = _angle_output - _speed_output;
+}
+
+float AP_Fly_Wheel_Leg::update_dt(uint64_t now_us)
+{
+    float dt_s = 0.01f;
+    if (_state.last_time_us != 0U) {
+        dt_s = constrain_float((now_us - _state.last_time_us) * 1.0e-6f, 0.001f, 0.05f);
+    }
+    _state.last_time_us = now_us;
+    return dt_s;
+}
+
+void AP_Fly_Wheel_Leg::get_attitude_and_wheel_feedback()
+{
+    const Vector3f& gyro_rad = _ahrs->get_gyro();
+    pitch                    = _ahrs->pitch;
+    pitch_rate               = gyro_rad.y;
+    wheel_speed              = get_body_wheel_speed();
+}
+
+float AP_Fly_Wheel_Leg::get_body_wheel_speed()
+{
+    float   wheel_speed_sum = 0.0f;
+    uint8_t wheel_count     = 0;
+
+    const int8_t tire_l_dir = _sys_params.TIRE_L_DIR.get();
+    const int8_t tire_r_dir = _sys_params.TIRE_R_DIR.get();
+
+#if HAL_MAX_CAN_PROTOCOL_DRIVERS
+    if (_damiao_can != nullptr) {
+        if (_damiao_can->healthy(0)) {
+            _left_wheel_speed_body = (float)tire_l_dir * _damiao_can->get_velocity(0);
+            wheel_speed_sum += _left_wheel_speed_body;
+            wheel_count++;
+        } else {
+            _left_wheel_speed_body = 0.0f;
+        }
+        if (_damiao_can->healthy(1)) {
+            _right_wheel_speed_body = (float)tire_r_dir * _damiao_can->get_velocity(1);
+            wheel_speed_sum += _right_wheel_speed_body;
+            wheel_count++;
+        } else {
+            _right_wheel_speed_body = 0.0f;
+        }
+    }
+#endif
+
+    return (wheel_count > 0) ? (wheel_speed_sum / (float)wheel_count) : 0.0f;
+}
+
+float AP_Fly_Wheel_Leg::get_radio_pitch_target() const
+{
+    const int8_t pitch_channel = _channel_params.pitch_target_channel.get();
+    if (pitch_channel <= 0) {
+        return 0.0f;
+    }
+
+    uint16_t pitch_pwm = hal.rcin->read(pitch_channel - 1);
+    if (pitch_pwm == 0) {
+        return 0.0f;
+    }
+
+    const float pitch_input = constrain_float(((float)pitch_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
+                                              -1.0f,
+                                              1.0f);
+    return pitch_input * radians(_ctrl_params.pitch_limit_deg.get());
+}
+
+float AP_Fly_Wheel_Leg::get_radio_speed_target() const
+{
+    const int8_t speed_channel = _channel_params.speed_target_channel.get();
+    if (speed_channel <= 0) {
+        return 0.0f;
+    }
+
+    uint16_t speed_pwm = hal.rcin->read(speed_channel - 1);
+    if (speed_pwm == 0) {
+        return 0.0f;
+    }
+
+    if (speed_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE &&
+        speed_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
+        speed_pwm = FWL_PWM_MIDDLE;
+    }
+
+    const float speed_input = constrain_float(((float)speed_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
+                                              -1.0f,
+                                              1.0f);
+    return speed_input * _ctrl_params.speed_limit.get();
+}
+
+void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
+{
+    // 极简模式下腿部舵机固定在中位，只保留左右中心偏移用于机械校准。
+    const uint16_t pwm_min          = get_leg_pwm_min();
+    const uint16_t pwm_max          = get_leg_pwm_max();
+    const float    right_center_pwm = FWL_PWM_MIDDLE + _sys_params.SERVO_R_OFS.get();
+    const float    left_center_pwm  = FWL_PWM_MIDDLE + _sys_params.SERVO_L_OFS.get();
+
+    const auto clamp_leg_pwm = [pwm_min, pwm_max](float pwm) {
+        return (uint16_t)constrain_float(pwm, pwm_min, pwm_max);
     };
 
-    for (uint8_t i = 1; i < 4; i++) {
-        if (input_chan[i] > 1450 && input_chan[i] < 1550) {
-            input_chan[i] = 1500;
-        }
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, clamp_leg_pwm(right_center_pwm));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, clamp_leg_pwm(left_center_pwm));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, clamp_leg_pwm(left_center_pwm));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, clamp_leg_pwm(right_center_pwm));
+}
+
+void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)
+{
+#if HAL_MAX_CAN_PROTOCOL_DRIVERS
+    if (_damiao_can == nullptr) {
+        return;
     }
 
-    if (has_mode_channel) {
-        if (input_chan[0] <= 1300) {
-            _wheel_control_mode = WheelControlMode_Stop;
-        } else if (input_chan[0] >= 1700) {
-            _wheel_control_mode = WheelControlMode_Flight;
-        } else {
-            _wheel_control_mode = WheelControlMode_Ground;
-        }
-    } else {
-        _wheel_control_mode = WheelControlMode_Ground;
+    if (!wheel_output_enabled) {
+        _damiao_can->stop();
+        return;
     }
-    _wheel_control_enabled = (_wheel_control_mode != WheelControlMode_Stop);
 
-    float throttle_norm = ((float)input_chan[2] - 1500.0f) / 500.0f;
-    float yaw_norm      = ((float)input_chan[3] - 1500.0f) / 500.0f;
-    throttle_norm       = constrain_float(throttle_norm, -1.0f, 1.0f);
-    yaw_norm            = constrain_float(yaw_norm, -1.0f, 1.0f);
+    const int8_t tire_l_dir            = _sys_params.TIRE_L_DIR.get();
+    const int8_t tire_r_dir            = _sys_params.TIRE_R_DIR.get();
+    const float  left_motor_speed_cmd  = _left_wheel_speed_cmd * (float)tire_l_dir;
+    const float  right_motor_speed_cmd = _right_wheel_speed_cmd * (float)tire_r_dir;
+    _damiao_can->send_speed(left_motor_speed_cmd, right_motor_speed_cmd);
+#else
+    (void)wheel_output_enabled;
+#endif
+}
 
-    // ====== 腿部控制（主动杆直接 PWM）======
-    const float leg_pwm_from_rc_us = constrain_float((float)input_chan[1], 1000.0f, 2000.0f);
+// @LoggerMessage: FWLD
+// @Description: FlyWheelLeg speed and pitch loop debug data for balance tuning
+// @Field: TimeUS: Time since system startup
+// @Field: SpdT: Speed loop target in rad/s
+// @Field: Spd: Speed loop feedback in rad/s
+// @Field: SpdP: Speed loop P term
+// @Field: SpdI: Speed loop I term
+// @Field: SpdO: Speed loop output in rad/s
+// @Field: PitT: Pitch loop target in radians
+// @Field: Pit: Pitch loop feedback in radians
+// @Field: PitP: Pitch loop P term
+// @Field: PitD: Pitch loop D term
+// @Field: AngO: Pitch loop output in rad/s
+// @Field: CmdL: Left wheel command in rad/s
+// @Field: CmdR: Right wheel command in rad/s
+void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
+{
+#if HAL_LOGGING_ENABLED
+    AP::logger().Write("FWLD",
+                       "TimeUS,SpdT,Spd,SpdP,SpdI,SpdO,PitT,Pit,PitP,PitD,CmdL,CmdR,FBL,FBR",
+                       "Qfffffffffffff",
+                       now_us,
+                       wheel_speed_target,
+                       wheel_speed,
+                       _speed_p_term,
+                       _speed_i_term,
+                       _speed_output,
+                       pitch_target,
+                       pitch,
+                       _pitch_p_term,
+                       _pitch_d_term,
+                       _left_wheel_speed_cmd,
+                       _right_wheel_speed_cmd,
+                       _left_wheel_speed_body,
+                       _right_wheel_speed_body);
+#else
+    (void)now_us;
+#endif
+}
 
-    _leg_base_pwm_cmd_us = has_leg_pwm_channel ? leg_pwm_from_rc_us : 1500.0f;
-
-    // ====== 双环 PID 平衡目标（轮子）======
-    // 地面模式: 油门通道 → 目标轮速，偏航通道 → 开环转向指令
-    // 飞行模式: 轮部只保留“站立/联动”职责，不再把飞行油门和偏航映射给轮子
-    // 速度测试模式: 后端直接用 TEST_SPD 生成轮速命令，此处清零闭环目标
-    if (!_wheel_control_enabled) {
-        _target_wheel_speed = 0.0f;
-        _turn_command       = 0.0f;
-    } else if (wheel_speed_test_mode) {
-        _target_wheel_speed = 0.0f;
-        _turn_command       = 0.0f;
-    } else if (_wheel_control_mode == WheelControlMode_Ground) {
-        const float speed_max_rad_s  = MAX(0.0f, _channel_params.speed_max.get());
-        const float turn_command_max = MAX(0.0f, _channel_params.turn_command_max.get());
-        _target_wheel_speed          = throttle_norm * speed_max_rad_s;
-        _turn_command                = yaw_norm * turn_command_max;
-    } else {
-        // 高档只保留零速自平衡，不再读取会与四旋翼冲突的左右手摇杆。
-        _target_wheel_speed = 0.0f;
-        _turn_command       = 0.0f;
+void AP_Fly_Wheel_Leg::write_log_if_needed(uint64_t now_us)
+{
+    if (now_us - _last_log_us >= FWL_LOG_PERIOD_US) {
+        _last_log_us = now_us;
+        write_log(now_us);
     }
+}
+
+uint16_t AP_Fly_Wheel_Leg::get_leg_pwm_min() const
+{
+    const float pwm_min = _channel_params.pwm_min.get();
+    return (pwm_min > 0.0f) ? (uint16_t)pwm_min : FWL_PWM_MIN;
+}
+
+uint16_t AP_Fly_Wheel_Leg::get_leg_pwm_max() const
+{
+    const float pwm_max = _channel_params.pwm_max.get();
+    return (pwm_max > 0.0f) ? (uint16_t)pwm_max : FWL_PWM_MAX;
 }

@@ -1,19 +1,18 @@
 #pragma once
 
-// 不再直接 include Backend.h，改用前向声明，避免循环依赖
-// AP_Fly_Wheel_Leg_Backend.h 会反向 include 本头文件
 #include "AP_Fly_Wheel_Leg_Param.h"
 #include <AP_AHRS/AP_AHRS_View.h>
 #include <AP_HAL/AP_HAL_Boards.h>
+#include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Motors/AP_Motors.h>
 #include <AP_Param/AP_Param.h>
 #include <AP_RangeFinder/AP_RangeFinder.h>
+#include <SRV_Channel/SRV_Channel.h>
 
 extern const AP_HAL::HAL& hal;
 
-// 前向声明，避免循环 include（仿照 AP_QuadRuped 的模式）
-class AP_Fly_Wheel_Leg_Backend;
+class AP_Fly_Wheel_Leg_DamiaoCAN;
 
 /**
  * @brief 飞轮腿平衡机器人主控制器类
@@ -25,16 +24,7 @@ class AP_Fly_Wheel_Leg_Backend;
  * - 状态监控和调试
  */
 class AP_Fly_Wheel_Leg {
-    // 允许后端类访问私有/保护成员（仿照 AP_QuadRuped 的 friend 模式）
-    friend class AP_Fly_Wheel_Leg_Backend;
-
 public:
-    enum WheelControlMode : uint8_t {
-        WheelControlMode_Stop   = 0, // 低档：轮部全停，同时禁飞
-        WheelControlMode_Ground = 1, // 中档：正常轮腿地面模式，可前进/后退/转向，同时禁飞
-        WheelControlMode_Flight = 2, // 高档：零速自平衡，屏蔽轮部摇杆占用，允许进入四旋翼飞行
-    };
-
     // 后端状态结构体（仿照 AP_QuadRuped::QuadRuped_State）
     struct Fly_Wheel_Leg_State {
         uint64_t last_time_us; // 上次更新时间戳，单位 us，用于高频控制周期 dt 计算
@@ -66,22 +56,33 @@ private:
     AP_Motors*    _motors;      // 电机控制接口
     RangeFinder*  _rangefinder; // 测距接口
 
-    // 后端状态（对应 AP_QuadRuped 中的 _state 数组，这里只有一个后端）
+    // 控制周期状态
     Fly_Wheel_Leg_State _state;
 
-    // 平衡控制器后端（前向声明，真正的类型由 Backend.h 提供）
-    AP_Fly_Wheel_Leg_Backend* _balance_controller;
+    bool _wheel_control_enabled;
 
-    AP_Int8          _wheel_speed_test_mode;
-    AP_Float         _wheel_test_speed_cmd;
-    bool             _wheel_control_enabled;
-    WheelControlMode _wheel_control_mode;
+    // 自平衡内部状态
+    float    wheel_speed_target; // 极简模式固定为 0 的目标轮速 (rad/s)
+    float    pitch_target;       // 目标俯仰角 (rad)，可由遥控通道映射
+    float    speed_target;
+    float    pitch;              // 当前俯仰角 (rad)
+    float    pitch_rate;         // 当前俯仰角速率 (rad/s)
+    float    wheel_speed;        // 机体前进方向平均轮速 (rad/s)
+    bool     initialised;
+    uint64_t _last_log_us;            // 上次 FWLD 日志时间
+    float    _left_wheel_speed_body;  // 左轮反馈，机体前进方向为正 (rad/s)
+    float    _right_wheel_speed_body; // 右轮反馈，机体前进方向为正 (rad/s)
+    float    _left_wheel_speed_cmd;   // 左轮命令，机体前进方向为正 (rad/s)
+    float    _right_wheel_speed_cmd;  // 右轮命令，机体前进方向为正 (rad/s)
+    float    _speed_error_integral;   // 速度环积分项状态
+    float    _speed_output;           // 速度环输出，单位为等效目标轮速 (rad/s)
+    float    _angle_output;           // 俯仰环输出，单位为等效目标轮速 (rad/s)
+    float    _speed_p_term;           // 速度环 P 项
+    float    _speed_i_term;           // 速度环 I 项
+    float    _pitch_p_term;           // 俯仰环 P 项
+    float    _pitch_d_term;           // 俯仰环 D 项
 
-    // 双环 PID 平衡控制目标（轮子）
-    float _target_wheel_speed; // 目标轮速 (rad/s)
-    float _turn_command;       // 开环转向指令幅值
-
-    float _leg_base_pwm_cmd_us; // 主动杆基准 PWM 命令，1500 为中位，单位 us
+    AP_Fly_Wheel_Leg_DamiaoCAN* _damiao_can;
 
     // 参数组
     AP_Fly_Wheel_Leg_CTRL_Params    _ctrl_params;    // 双环 PID 控制参数
@@ -91,4 +92,21 @@ private:
 
     // 遥控输入处理
     void read_radio_input();
+
+    void     reset_controllers();
+    void     update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
+                                       float wheel_speed_rad_s, float dt_s
+                                       );
+    float    update_dt(uint64_t now_us);
+    void     get_attitude_and_wheel_feedback();
+    void     send_wheel_outputs(bool wheel_output_enabled);
+    void     write_log_if_needed(uint64_t now_us);
+    void     write_leg_pwm_outputs();
+    float    get_body_wheel_speed();
+    float    get_radio_pitch_target() const;
+    float    get_radio_speed_target() const;
+
+    uint16_t get_leg_pwm_min() const;
+    uint16_t get_leg_pwm_max() const;
+    void     write_log(uint64_t now_us) const;
 };
