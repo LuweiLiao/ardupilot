@@ -67,4 +67,19 @@ public:
 
     AP_Float pitch_limit_deg;
     AP_Float speed_limit;
+
+    AC_PID pitch_rate_pid {
+        AC_PID::Defaults {
+            .p         = 0.0f,
+            .i         = 0.0f,
+            .d         = 0.8f,
+            .ff        = 0.0f,
+            .imax      = 30.0f,
+            .filt_T_hz = 10.0f,
+            .filt_E_hz = 10.0f,
+            .filt_D_hz = 10.0f,
+            .srmax     = 0,
+            .srtau     = 1.0f,
+            .dff       = 0.0f }
+    };
 };
