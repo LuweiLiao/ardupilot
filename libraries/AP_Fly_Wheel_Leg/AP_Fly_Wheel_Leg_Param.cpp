@@ -28,7 +28,8 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
 
     AP_GROUPINFO("PIT_P", 19, AP_Fly_Wheel_Leg_CTRL_Params, pitch_p, 10.0f),
 
-    AP_GROUPINFO("PIT_D", 20, AP_Fly_Wheel_Leg_CTRL_Params, pitch_d, 0.0f),
+    // @Description: 俯仰角速度环 P 参数
+    AP_GROUPINFO("RAT_P", 20, AP_Fly_Wheel_Leg_CTRL_Params, pitch_rate_p, 0.0f),
 
     AP_GROUPINFO("SPE_P", 21, AP_Fly_Wheel_Leg_CTRL_Params, speed_p, 0.1f),
 
@@ -38,6 +39,9 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Range: 1 30
     // @Units: deg
     AP_GROUPINFO("PIT_LIM", 23, AP_Fly_Wheel_Leg_CTRL_Params, pitch_limit_deg, 10.0f),
+    // @Description: 遥控通道映射到 wheel_speed_target 的最大目标轮速
+    // @Range: 0 100
+    // @Units: rad/s
     AP_GROUPINFO("SPD_LIM", 24, AP_Fly_Wheel_Leg_CTRL_Params, speed_limit, 30.0f),
 
     AP_GROUPEND

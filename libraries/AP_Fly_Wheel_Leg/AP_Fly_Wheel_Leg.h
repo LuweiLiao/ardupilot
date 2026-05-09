@@ -28,6 +28,7 @@ public:
     // 后端状态结构体（仿照 AP_QuadRuped::QuadRuped_State）
     struct Fly_Wheel_Leg_State {
         uint64_t last_time_us; // 上次更新时间戳，单位 us，用于高频控制周期 dt 计算
+        uint64_t last_angle_loop_us; // 上次角度慢环更新时间戳
     };
 
     // 构造函数
@@ -64,7 +65,7 @@ private:
     // 自平衡内部状态
     float    wheel_speed_target; // 极简模式固定为 0 的目标轮速 (rad/s)
     float    pitch_target;       // 目标俯仰角 (rad)，可由遥控通道映射
-    float    speed_target;
+    float    pitch_rate_target;  // 角度慢环输出的目标俯仰角速度 (rad/s)
     float    pitch;              // 当前俯仰角 (rad)
     float    pitch_rate;         // 当前俯仰角速率 (rad/s)
     float    wheel_speed;        // 机体前进方向平均轮速 (rad/s)
@@ -79,8 +80,8 @@ private:
     float    _angle_output;           // 俯仰环输出，单位为等效目标轮速 (rad/s)
     float    _speed_p_term;           // 速度环 P 项
     float    _speed_i_term;           // 速度环 I 项
-    float    _pitch_p_term;           // 俯仰环 P 项
-    float    _pitch_d_term;           // 俯仰环 D 项
+    float    _pitch_angle_p_term;     // 角度慢环 P 项，单位 rad/s
+    float    _pitch_rate_p_term;      // 角速度快环 P 项，单位 rad/s
 
     AP_Fly_Wheel_Leg_DamiaoCAN* _damiao_can;
 

@@ -11,6 +11,7 @@
 namespace {
 
 constexpr uint32_t FWL_LOG_PERIOD_US = 20000U; // FWLD 日志 50Hz，便于 MP 绘图
+constexpr uint32_t FWL_ANGLE_LOOP_PERIOD_US = 10000U; // 角度慢环 100Hz，角速度快环跟随主循环
 constexpr uint16_t FWL_PWM_MIN       = 1000;
 constexpr uint16_t FWL_PWM_MIDDLE    = 1500;
 constexpr uint16_t FWL_PWM_MAX       = 2000;
@@ -60,6 +61,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _wheel_control_enabled(true)
     , wheel_speed_target(0.0f)
     , pitch_target(0.0f)
+    , pitch_rate_target(0.0f)
     , pitch(0.0f)
     , pitch_rate(0.0f)
     , wheel_speed(0.0f)
@@ -74,8 +76,8 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _angle_output(0.0f)
     , _speed_p_term(0.0f)
     , _speed_i_term(0.0f)
-    , _pitch_p_term(0.0f)
-    , _pitch_d_term(0.0f)
+    , _pitch_angle_p_term(0.0f)
+    , _pitch_rate_p_term(0.0f)
     , _damiao_can(nullptr)
 {
     AP_Param::setup_object_defaults(this, var_info);
@@ -114,6 +116,7 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors, RangeFinder& 
     initialised           = true;
     _last_log_us          = now_us;
     _state.last_time_us   = now_us;
+    _state.last_angle_loop_us = now_us;
     reset_controllers();
 
     hal.console->printf("[FlyWheelLeg] Minimal balance controller init OK\n");
@@ -185,9 +188,10 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _angle_output           = 0.0f;
     _speed_p_term           = 0.0f;
     _speed_i_term           = 0.0f;
-    _pitch_p_term           = 0.0f;
-    _pitch_d_term           = 0.0f;
+    _pitch_angle_p_term     = 0.0f;
+    _pitch_rate_p_term      = 0.0f;
     pitch_target            = 0.0f;
+    pitch_rate_target       = 0.0f;
 }
 
 void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
@@ -217,15 +221,20 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         pitch_target = -_speed_output;
     }
 
-    // 内环：目标俯仰角 -> 左右同向轮速修正。
-    const float pitch_error = pitch_target - pitch_rad;
-    const float pitch_p     = _ctrl_params.pitch_p;
-    const float pitch_d     = _ctrl_params.pitch_d;
+    // 角度慢环：目标俯仰角 -> 目标俯仰角速度。
+    const float pitch_error = degrees(pitch_target - pitch_rad);
+    const uint64_t now_us = AP_HAL::micros64();
+    if (now_us - _state.last_angle_loop_us >= FWL_ANGLE_LOOP_PERIOD_US) {
+        _state.last_angle_loop_us = now_us;
+        _pitch_angle_p_term = _ctrl_params.pitch_p * pitch_error;
+        pitch_rate_target = _pitch_angle_p_term;
+    }
 
-    _pitch_p_term = pitch_p * pitch_error;
-    _pitch_d_term = -pitch_rate_rad_s * pitch_d; 
+    // 角速度快环：目标俯仰角速度 -> 左右同向轮速修正。
+    const float pitch_rate_error = degrees(pitch_rate_target - pitch_rate_rad_s);
+    _pitch_rate_p_term = _ctrl_params.pitch_rate_p * pitch_rate_error;
 
-    _angle_output          = _pitch_p_term + _pitch_d_term;
+    _angle_output          = _pitch_rate_p_term;
     _left_wheel_speed_cmd  = _angle_output;
     _right_wheel_speed_cmd = _angle_output;
     // _left_wheel_speed_cmd  = _angle_output - _speed_output;
@@ -371,16 +380,15 @@ void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)
 // @Field: SpdO: Speed loop output in rad/s
 // @Field: PitT: Pitch loop target in radians
 // @Field: Pit: Pitch loop feedback in radians
-// @Field: PitP: Pitch loop P term
-// @Field: PitD: Pitch loop D term
-// @Field: AngO: Pitch loop output in rad/s
+// @Field: RateT: Pitch rate target in rad/s
+// @Field: RateP: Pitch rate loop P term
 // @Field: CmdL: Left wheel command in rad/s
 // @Field: CmdR: Right wheel command in rad/s
 void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
 {
 #if HAL_LOGGING_ENABLED
     AP::logger().Write("FWLD",
-                       "TimeUS,SpdT,Spd,SpdP,SpdI,SpdO,PitT,Pit,PitP,PitD,CmdL,CmdR,FBL,FBR",
+                       "TimeUS,SpdT,Spd,SpdP,SpdI,SpdO,PitT,Pit,RateT,RateP,CmdL,CmdR,FBL,FBR",
                        "Qfffffffffffff",
                        now_us,
                        wheel_speed_target,
@@ -390,8 +398,8 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
                        _speed_output,
                        pitch_target,
                        pitch,
-                       _pitch_p_term,
-                       _pitch_d_term,
+                       pitch_rate_target,
+                       _pitch_rate_p_term,
                        _left_wheel_speed_cmd,
                        _right_wheel_speed_cmd,
                        _left_wheel_speed_body,

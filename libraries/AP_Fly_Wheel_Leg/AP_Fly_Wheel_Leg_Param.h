@@ -61,10 +61,10 @@ public:
     AP_Fly_Wheel_Leg_CTRL_Params(void);
 
     AP_Float pitch_p;
-    AP_Float pitch_d;
+    AP_Float pitch_rate_p;
     AP_Float speed_p;
     AP_Float speed_i;
 
-    AP_Float pitch_limit_deg;    
+    AP_Float pitch_limit_deg;
     AP_Float speed_limit;
 };
