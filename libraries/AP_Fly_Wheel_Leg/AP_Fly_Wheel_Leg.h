@@ -108,6 +108,7 @@ private:
     float    get_radio_pitch_target() const;
     float    get_radio_speed_target() const;
     float    get_radio_height_target() const;
+    float    turn();
     uint16_t get_leg_pwm_min() const;
     uint16_t get_leg_pwm_max() const;
     void     write_log(uint64_t now_us) const;

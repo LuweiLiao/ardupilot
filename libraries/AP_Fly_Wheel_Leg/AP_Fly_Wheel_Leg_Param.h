@@ -14,6 +14,7 @@ public:
     AP_Int8  pitch_target_channel;
     AP_Int8  speed_target_channel;
     AP_Int8  height_channel;
+    AP_Int8  turn_channel;
 
     AP_Float pwm_min;
     AP_Float pwm_max;
@@ -64,6 +65,8 @@ public:
 
     AP_Float pitch_limit_deg;
     AP_Float speed_limit;
+    AP_Float turn_speed_limit;
+
 
     AC_PID pitch_rate_pid {
         AC_PID::Defaults {

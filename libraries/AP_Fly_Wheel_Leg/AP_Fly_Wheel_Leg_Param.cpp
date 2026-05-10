@@ -27,14 +27,6 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     AP_SUBGROUPINFO(pitch_rate_pid, "RAT_", 25, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
     AP_SUBGROUPINFO(speed_pid, "SPD_", 26, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
 
-    // 索引 4-18 原为额外阻尼/离地/触地/目标滤波相关参数；极简自平衡模式下不再复用。
-
-    AP_GROUPINFO("PIT_P", 19, AP_Fly_Wheel_Leg_CTRL_Params, pitch_p, 10.0f),
-
-    AP_GROUPINFO("SPE_P", 21, AP_Fly_Wheel_Leg_CTRL_Params, speed_p, 0.1f),
-
-    AP_GROUPINFO("SPE_I", 22, AP_Fly_Wheel_Leg_CTRL_Params, speed_i, 0.0f),
-
     // @Description: 遥控通道映射到 pitch_target 的最大目标俯仰角
     // @Range: 1 30
     // @Units: deg
@@ -43,6 +35,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Range: 0 100
     // @Units: rad/s
     AP_GROUPINFO("SPD_LIM", 24, AP_Fly_Wheel_Leg_CTRL_Params, speed_limit, 30.0f),
+    AP_GROUPINFO("TUN_LIM", 22, AP_Fly_Wheel_Leg_CTRL_Params, turn_speed_limit, 10.0f),
 
     AP_GROUPEND
 };
@@ -63,6 +56,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("PIT_CH", 11, AP_Fly_Wheel_Leg_CHANNEL_Params, pitch_target_channel, -1),
     AP_GROUPINFO("SPD_CH", 12, AP_Fly_Wheel_Leg_CHANNEL_Params, speed_target_channel, -1),
     AP_GROUPINFO("HEG_CH", 13, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
+    AP_GROUPINFO("TUN_CH", 14, AP_Fly_Wheel_Leg_CHANNEL_Params, turn_channel, -1),
     AP_GROUPEND
 };
 

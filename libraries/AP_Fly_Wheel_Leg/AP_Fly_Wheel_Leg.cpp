@@ -202,6 +202,22 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _ctrl_params.speed_pid.reset_filter();
 }
 
+float AP_Fly_Wheel_Leg::turn()
+{
+    const float  yaw_cmd_deadband = 0.2f;
+    const int8_t turn_channel     = _channel_params.turn_channel.get();
+    if (turn_channel <= 0) {
+        return 0.0f;
+    }
+    uint16_t turn_command = hal.rcin->read(turn_channel - 1);
+    float    turn_speed   = (turn_command - FWL_PWM_MIDDLE) / (FWL_PWM_MAX - FWL_PWM_MIDDLE) * _ctrl_params.turn_speed_limit.get();
+    if (fabsf(turn_speed) <= yaw_cmd_deadband) {
+        return 0.0f;
+    }
+    turn_speed -= copysignf(yaw_cmd_deadband, turn_speed);
+    return turn_speed;
+}
+
 void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
                                                  float wheel_speed_rad_s,
                                                  float dt_s)
@@ -235,10 +251,13 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     // 角速度快环：目标俯仰角速度 -> 左右同向轮速修正。
     const float pitch_rate_deg_s = degrees(pitch_rate_rad_s);
 
-    _pitch_rate_p_term     = _ctrl_params.pitch_rate_pid.update_all(pitch_rate_target, pitch_rate_deg_s, safe_dt);
-    _angle_output          = _pitch_rate_p_term;
-    _left_wheel_speed_cmd  = _angle_output;
-    _right_wheel_speed_cmd = _angle_output;
+    _pitch_rate_p_term = _ctrl_params.pitch_rate_pid.update_all(pitch_rate_target, pitch_rate_deg_s, safe_dt);
+    _angle_output      = _pitch_rate_p_term;
+
+    const float yaw_speed = turn();
+
+    _left_wheel_speed_cmd  = _angle_output + yaw_speed;
+    _right_wheel_speed_cmd = _angle_output - yaw_speed;
     // _left_wheel_speed_cmd  = _angle_output - _speed_output;
     // _right_wheel_speed_cmd = _angle_output - _speed_output;
 }
