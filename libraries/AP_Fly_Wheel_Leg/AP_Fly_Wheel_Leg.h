@@ -27,8 +27,9 @@ class AP_Fly_Wheel_Leg {
 public:
     // 后端状态结构体（仿照 AP_QuadRuped::QuadRuped_State）
     struct Fly_Wheel_Leg_State {
-        uint64_t last_time_us; // 上次更新时间戳，单位 us，用于高频控制周期 dt 计算
+        uint64_t last_time_us;       // 上次更新时间戳，单位 us，用于高频控制周期 dt 计算
         uint64_t last_angle_loop_us; // 上次角度慢环更新时间戳
+        uint64_t last_speed_loop_us; // 上次角度慢环更新时间戳
     };
 
     // 构造函数
@@ -81,7 +82,8 @@ private:
     float    _speed_p_term;           // 速度环 P 项
     float    _speed_i_term;           // 速度环 I 项
     float    _pitch_angle_p_term;     // 角度慢环 P 项，单位 rad/s
-    float    _pitch_rate_p_term;      // 角速度快环 P 项，单位 rad/s
+    float    _pitch_rate_p_term;      // 角速度 PID 输出，单位为等效目标轮速 (rad/s)
+    float    _height;
 
     AP_Fly_Wheel_Leg_DamiaoCAN* _damiao_can;
 
@@ -96,8 +98,7 @@ private:
 
     void     reset_controllers();
     void     update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
-                                       float wheel_speed_rad_s, float dt_s
-                                       );
+                                       float wheel_speed_rad_s, float dt_s);
     float    update_dt(uint64_t now_us);
     void     get_attitude_and_wheel_feedback();
     void     send_wheel_outputs(bool wheel_output_enabled);
@@ -106,7 +107,7 @@ private:
     float    get_body_wheel_speed();
     float    get_radio_pitch_target() const;
     float    get_radio_speed_target() const;
-
+    float    get_radio_height_target() const;
     uint16_t get_leg_pwm_min() const;
     uint16_t get_leg_pwm_max() const;
     void     write_log(uint64_t now_us) const;

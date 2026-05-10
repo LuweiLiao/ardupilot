@@ -10,12 +10,14 @@
 
 namespace {
 
-constexpr uint32_t FWL_LOG_PERIOD_US = 20000U; // FWLD 日志 50Hz，便于 MP 绘图
-constexpr uint32_t FWL_ANGLE_LOOP_PERIOD_US = 10000U; // 角度慢环 100Hz，角速度快环跟随主循环
-constexpr uint16_t FWL_PWM_MIN       = 1000;
-constexpr uint16_t FWL_PWM_MIDDLE    = 1500;
-constexpr uint16_t FWL_PWM_MAX       = 2000;
-constexpr uint16_t FWL_RC_DEADZONE   = 50;
+constexpr uint32_t FWL_LOG_PERIOD_US        = 20000U; // FWLD 日志 50Hz，便于 MP 绘图
+constexpr uint32_t FWL_SPEED_LOOP_PERIOD_US = 10000U; // 速度慢环 100Hz，角速度快环跟随主循环
+constexpr uint32_t FWL_ANGLE_LOOP_PERIOD_US = 2500U;  // 角度慢环 400Hz，角速度快环跟随主循环
+
+constexpr uint16_t FWL_PWM_MIN     = 1000;
+constexpr uint16_t FWL_PWM_MIDDLE  = 1500;
+constexpr uint16_t FWL_PWM_MAX     = 2000;
+constexpr uint16_t FWL_RC_DEADZONE = 50;
 
 } // namespace
 
@@ -112,11 +114,13 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors, RangeFinder& 
     return false;
 #endif
 
-    const uint64_t now_us = AP_HAL::micros64();
-    initialised           = true;
-    _last_log_us          = now_us;
-    _state.last_time_us   = now_us;
+    const uint64_t now_us     = AP_HAL::micros64();
+    initialised               = true;
+    _last_log_us              = now_us;
+    _state.last_time_us       = now_us;
     _state.last_angle_loop_us = now_us;
+    _state.last_speed_loop_us = now_us;
+
     reset_controllers();
 
     hal.console->printf("[FlyWheelLeg] Minimal balance controller init OK\n");
@@ -192,6 +196,10 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _pitch_rate_p_term      = 0.0f;
     pitch_target            = 0.0f;
     pitch_rate_target       = 0.0f;
+    _ctrl_params.pitch_rate_pid.reset_I();
+    _ctrl_params.pitch_rate_pid.reset_filter();
+    _ctrl_params.speed_pid.reset_I();
+    _ctrl_params.speed_pid.reset_filter();
 }
 
 void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
@@ -201,19 +209,14 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     const float safe_dt = MAX(dt_s, 1.0e-3f);
 
     // 速度环：固定零目标轮速 -> 等效轮速输出。
-    const float speed_error = wheel_speed_target - wheel_speed_rad_s;
-    const float speed_p     = _ctrl_params.speed_p;
-    const float speed_i     = _ctrl_params.speed_i;
+    const uint64_t now_us      = AP_HAL::micros64();
+    const uint64_t speed_dt_us = now_us - _state.last_speed_loop_us;
+    if (speed_dt_us >= FWL_SPEED_LOOP_PERIOD_US) {
+        const float speed_dt      = constrain_float(speed_dt_us * 1.0e-6f, 0.001f, 0.1f);
+        _state.last_speed_loop_us = now_us;
 
-    _speed_error_integral += speed_error * safe_dt;
-    if (speed_i <= 0.0f) {
-        _speed_error_integral = 0.0f;
+        _speed_output = _ctrl_params.speed_pid.update_all(wheel_speed_target, wheel_speed_rad_s, speed_dt);
     }
-
-    _speed_p_term = speed_p * speed_error;
-    _speed_i_term = speed_i * _speed_error_integral;
-
-    _speed_output = _speed_p_term + _speed_i_term;
 
     if (_channel_params.pitch_target_channel.get() > 0) {
         pitch_target = get_radio_pitch_target();
@@ -223,17 +226,16 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
 
     // 角度慢环：目标俯仰角 -> 目标俯仰角速度。
     const float pitch_error = degrees(pitch_target - pitch_rad);
-    const uint64_t now_us = AP_HAL::micros64();
     if (now_us - _state.last_angle_loop_us >= FWL_ANGLE_LOOP_PERIOD_US) {
         _state.last_angle_loop_us = now_us;
-        _pitch_angle_p_term = _ctrl_params.pitch_p * pitch_error;
-        pitch_rate_target = _pitch_angle_p_term;
+        _pitch_angle_p_term       = _ctrl_params.pitch_p * pitch_error;
+        pitch_rate_target         = _pitch_angle_p_term;
     }
 
     // 角速度快环：目标俯仰角速度 -> 左右同向轮速修正。
-    const float pitch_rate_error = degrees(pitch_rate_target - pitch_rate_rad_s);
-    _pitch_rate_p_term = _ctrl_params.pitch_rate_p * pitch_rate_error;
+    const float pitch_rate_deg_s = degrees(pitch_rate_rad_s);
 
+    _pitch_rate_p_term     = _ctrl_params.pitch_rate_pid.update_all(pitch_rate_target, pitch_rate_deg_s, safe_dt);
     _angle_output          = _pitch_rate_p_term;
     _left_wheel_speed_cmd  = _angle_output;
     _right_wheel_speed_cmd = _angle_output;
@@ -319,8 +321,7 @@ float AP_Fly_Wheel_Leg::get_radio_speed_target() const
         return 0.0f;
     }
 
-    if (speed_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE &&
-        speed_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
+    if (speed_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE && speed_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
         speed_pwm = FWL_PWM_MIDDLE;
     }
 
@@ -330,22 +331,29 @@ float AP_Fly_Wheel_Leg::get_radio_speed_target() const
     return speed_input * _ctrl_params.speed_limit.get();
 }
 
+float AP_Fly_Wheel_Leg::get_radio_height_target() const
+{
+    const int8_t height_channel = _channel_params.height_channel.get();
+    if (height_channel <= 0) return 0;
+    uint16_t height_pwm = hal.rcin->read(height_channel - 1);
+    if (height_pwm == 0) {
+        return 0.0f;
+    }
+    return (float)height_pwm - (float)FWL_PWM_MIDDLE;
+}
+
 void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
 {
     // 极简模式下腿部舵机固定在中位，只保留左右中心偏移用于机械校准。
-    const uint16_t pwm_min          = get_leg_pwm_min();
-    const uint16_t pwm_max          = get_leg_pwm_max();
-    const float    right_center_pwm = FWL_PWM_MIDDLE + _sys_params.SERVO_R_OFS.get();
-    const float    left_center_pwm  = FWL_PWM_MIDDLE + _sys_params.SERVO_L_OFS.get();
+    const uint16_t pwm_min = get_leg_pwm_min();
+    const uint16_t pwm_max = get_leg_pwm_max();
 
-    const auto clamp_leg_pwm = [pwm_min, pwm_max](float pwm) {
-        return (uint16_t)constrain_float(pwm, pwm_min, pwm_max);
-    };
+    const float height = _sys_params.SERVO_DIR.get() * get_radio_height_target();
 
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, clamp_leg_pwm(right_center_pwm));
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, clamp_leg_pwm(left_center_pwm));
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, clamp_leg_pwm(left_center_pwm));
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, clamp_leg_pwm(right_center_pwm));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, constrain_float(height + FWL_PWM_MIDDLE, pwm_min, pwm_max));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, constrain_float(-height + FWL_PWM_MIDDLE, pwm_min, pwm_max));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, constrain_float(height + FWL_PWM_MIDDLE, pwm_min, pwm_max));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, constrain_float(-height + FWL_PWM_MIDDLE, pwm_min, pwm_max));
 }
 
 void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)
@@ -380,28 +388,28 @@ void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)
 // @Field: SpdO: Speed loop output in rad/s
 // @Field: PitT: Pitch loop target in radians
 // @Field: Pit: Pitch loop feedback in radians
-// @Field: RateT: Pitch rate target in rad/s
-// @Field: RateP: Pitch rate loop P term
+// @Field: RateT: Pitch rate target in deg/s
+// @Field: RateO: Pitch rate PID output
 // @Field: CmdL: Left wheel command in rad/s
 // @Field: CmdR: Right wheel command in rad/s
 void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
 {
 #if HAL_LOGGING_ENABLED
     AP::logger().Write("FWLD",
-                       "TimeUS,SpdT,Spd,SpdP,SpdI,SpdO,PitT,Pit,RateT,RateP,CmdL,CmdR,FBL,FBR",
+                       "TimeUS,SpdT,Spd,SpdP,SpdI,SpdD,SpdO,PitT,Pit,RateT,RateO,Rate,CmdL,CmdR",
                        "Qfffffffffffff",
                        now_us,
                        wheel_speed_target,
                        wheel_speed,
-                       _speed_p_term,
-                       _speed_i_term,
+                       _ctrl_params.speed_pid.get_p(),
+                       _ctrl_params.speed_pid.get_i(),
+                       _ctrl_params.speed_pid.get_d(),
                        _speed_output,
                        pitch_target,
                        pitch,
                        pitch_rate_target,
                        _pitch_rate_p_term,
-                       _left_wheel_speed_cmd,
-                       _right_wheel_speed_cmd,
+                       degrees(pitch_rate),
                        _left_wheel_speed_body,
                        _right_wheel_speed_body);
 #else

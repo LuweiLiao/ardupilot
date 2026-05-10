@@ -13,6 +13,7 @@ public:
     AP_Int8  emergency_lock_channel;
     AP_Int8  pitch_target_channel;
     AP_Int8  speed_target_channel;
+    AP_Int8  height_channel;
 
     AP_Float pwm_min;
     AP_Float pwm_max;
@@ -37,10 +38,7 @@ public:
     AP_Fly_Wheel_Leg_SYS_Params(void);
 
     /* 左侧驱动舵机方向 (1 或 -1) */
-    AP_Int8 SERVO_L_DIR;
-
-    /* 右侧驱动舵机方向 (1 或 -1) */
-    AP_Int8 SERVO_R_DIR;
+    AP_Int8 SERVO_DIR;
 
     /* 左侧驱动舵机PWM偏移 (us) */
     AP_Int16 SERVO_L_OFS;
@@ -61,7 +59,6 @@ public:
     AP_Fly_Wheel_Leg_CTRL_Params(void);
 
     AP_Float pitch_p;
-    AP_Float pitch_rate_p;
     AP_Float speed_p;
     AP_Float speed_i;
 
@@ -69,6 +66,21 @@ public:
     AP_Float speed_limit;
 
     AC_PID pitch_rate_pid {
+        AC_PID::Defaults {
+            .p         = 0.0f,
+            .i         = 0.0f,
+            .d         = 0.8f,
+            .ff        = 0.0f,
+            .imax      = 30.0f,
+            .filt_T_hz = 10.0f,
+            .filt_E_hz = 10.0f,
+            .filt_D_hz = 10.0f,
+            .srmax     = 0,
+            .srtau     = 1.0f,
+            .dff       = 0.0f }
+    };
+
+    AC_PID speed_pid {
         AC_PID::Defaults {
             .p         = 0.0f,
             .i         = 0.0f,
