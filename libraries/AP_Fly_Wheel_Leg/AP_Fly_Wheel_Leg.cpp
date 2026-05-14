@@ -209,8 +209,17 @@ float AP_Fly_Wheel_Leg::turn()
     if (turn_channel <= 0) {
         return 0.0f;
     }
-    uint16_t turn_command = hal.rcin->read(turn_channel - 1);
-    float    turn_speed   = (turn_command - FWL_PWM_MIDDLE) / (FWL_PWM_MAX - FWL_PWM_MIDDLE) * _ctrl_params.turn_speed_limit.get();
+
+    const uint16_t turn_pwm = hal.rcin->read(turn_channel - 1);
+    if (turn_pwm == 0) {
+        // 通道配置存在但当前没有有效 PWM，禁止生成差速转向命令。
+        return 0.0f;
+    }
+
+    const float turn_input = constrain_float(((float)turn_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
+                                             -1.0f,
+                                             1.0f);
+    float turn_speed = turn_input * _ctrl_params.turn_speed_limit.get();
     if (fabsf(turn_speed) <= yaw_cmd_deadband) {
         return 0.0f;
     }
