@@ -39,7 +39,10 @@ public:
     AP_Fly_Wheel_Leg_SYS_Params(void);
 
     /* 左侧驱动舵机方向 (1 或 -1) */
-    AP_Int8 SERVO_DIR;
+    AP_Int8 SERVO_L_DIR;
+
+    /* 右侧驱动舵机方向 (1 或 -1) */
+    AP_Int8 SERVO_R_DIR;
 
     /* 左侧驱动舵机PWM偏移 (us) */
     AP_Int16 SERVO_L_OFS;

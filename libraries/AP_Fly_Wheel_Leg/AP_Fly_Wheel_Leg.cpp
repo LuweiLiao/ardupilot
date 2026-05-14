@@ -362,26 +362,38 @@ float AP_Fly_Wheel_Leg::get_radio_speed_target() const
 float AP_Fly_Wheel_Leg::get_radio_height_target() const
 {
     const int8_t height_channel = _channel_params.height_channel.get();
-    if (height_channel <= 0) return 0;
-    uint16_t height_pwm = hal.rcin->read(height_channel - 1);
-    if (height_pwm == 0) {
-        return 0.0f;
+    if (height_channel <= 0) {
+        return FWL_PWM_MIDDLE;
     }
-    return (float)height_pwm - (float)FWL_PWM_MIDDLE;
+
+    const uint16_t height_pwm = hal.rcin->read(height_channel - 1);
+    if (height_pwm == 0) {
+        return FWL_PWM_MIDDLE;
+    }
+
+    return constrain_float((float)height_pwm, 1400.0f, 1800.0f);
 }
 
 void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
 {
-    // 极简模式下腿部舵机固定在中位，只保留左右中心偏移用于机械校准。
-    const uint16_t pwm_min = get_leg_pwm_min();
-    const uint16_t pwm_max = get_leg_pwm_max();
+    // 直接 PWM 主动杆控制：高度通道给基准 PWM，左右方向/中心偏移用于机械校准。
+    const uint16_t pwm_min          = get_leg_pwm_min();
+    const uint16_t pwm_max          = get_leg_pwm_max();
+    const float    right_center_pwm = FWL_PWM_MIDDLE + _sys_params.SERVO_R_OFS.get();
+    const float    left_center_pwm  = FWL_PWM_MIDDLE + _sys_params.SERVO_L_OFS.get();
 
-    const float height = _sys_params.SERVO_DIR.get() * get_radio_height_target();
+    const float base_pwm_cmd   = get_radio_height_target();
+    const float base_signed_pwm = base_pwm_cmd - FWL_PWM_MIDDLE;
+    const float right_delta     = (float)_sys_params.SERVO_R_DIR.get() * base_signed_pwm;
+    const float left_delta      = (float)_sys_params.SERVO_L_DIR.get() * base_signed_pwm;
+    const auto  clamp_leg_pwm   = [pwm_min, pwm_max](float pwm) {
+        return (uint16_t)constrain_float(pwm, pwm_min, pwm_max);
+    };
 
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, constrain_float(height + FWL_PWM_MIDDLE, pwm_min, pwm_max));
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, constrain_float(-height + FWL_PWM_MIDDLE, pwm_min, pwm_max));
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, constrain_float(height + FWL_PWM_MIDDLE, pwm_min, pwm_max));
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, constrain_float(-height + FWL_PWM_MIDDLE, pwm_min, pwm_max));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, clamp_leg_pwm(right_center_pwm + right_delta));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, clamp_leg_pwm(left_center_pwm + left_delta));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, clamp_leg_pwm(left_center_pwm - left_delta));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, clamp_leg_pwm(right_center_pwm - right_delta));
 }
 
 void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)

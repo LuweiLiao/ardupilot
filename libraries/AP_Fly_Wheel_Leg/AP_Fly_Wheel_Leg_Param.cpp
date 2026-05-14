@@ -3,9 +3,10 @@
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Description: 左侧驱动舵机方向 (1 或 -1)
     // @Values: -1:Reverse, 1:Normal
-    AP_GROUPINFO("S_DIR", 1, AP_Fly_Wheel_Leg_SYS_Params, SERVO_DIR, 1),
+    AP_GROUPINFO("S_DIR", 1, AP_Fly_Wheel_Leg_SYS_Params, SERVO_L_DIR, 1),
     // @Description: 右侧驱动舵机方向 (1 或 -1)
     // @Values: -1:Reverse, 1:Normal
+    AP_GROUPINFO("S_R_DIR", 2, AP_Fly_Wheel_Leg_SYS_Params, SERVO_R_DIR, 1),
     // @Description: 左侧驱动舵机PWM偏移 (us)
     // @Units: us
     AP_GROUPINFO("S_L_OFS", 3, AP_Fly_Wheel_Leg_SYS_Params, SERVO_L_OFS, 0),
@@ -27,6 +28,8 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     AP_SUBGROUPINFO(pitch_rate_pid, "RAT_", 25, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
     AP_SUBGROUPINFO(speed_pid, "SPD_", 26, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
 
+    // @Description: 俯仰角度环比例增益，输出目标俯仰角速度
+    AP_GROUPINFO("PIT_P", 21, AP_Fly_Wheel_Leg_CTRL_Params, pitch_p, 1.0f),
     // @Description: 遥控通道映射到 pitch_target 的最大目标俯仰角
     // @Range: 1 30
     // @Units: deg
