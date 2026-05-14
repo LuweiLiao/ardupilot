@@ -39,12 +39,33 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Units: rad/s
     AP_GROUPINFO("SPD_LIM", 24, AP_Fly_Wheel_Leg_CTRL_Params, speed_limit, 30.0f),
     AP_GROUPINFO("TUN_LIM", 22, AP_Fly_Wheel_Leg_CTRL_Params, turn_speed_limit, 10.0f),
+    // @Description: 飞行模式下允许轮部零速平衡输出的最大下视测距高度
+    // @Units: cm
+    AP_GROUPINFO("FL_RF_CM", 20, AP_Fly_Wheel_Leg_CTRL_Params, flight_wheel_rf_cm, 20.0f),
+    // @Description: 飞行档离地/触地检测开关
+    AP_GROUPINFO("AIR_EN", 27, AP_Fly_Wheel_Leg_CTRL_Params, airborne_detect_enable, 1),
+    // @Description: 离地锁存所需的最大 Z 向比力，低于该值视为接近失重
+    AP_GROUPINFO("AIR_Z_G", 28, AP_Fly_Wheel_Leg_CTRL_Params, airborne_z_g_max, 0.30f),
+    // @Description: 触地判定的 Z 向比力冲击阈值
+    AP_GROUPINFO("AIR_TD_G", 29, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_z_g_trigger, 1.10f),
+    // @Description: 飞行档判定已离地的下视测距高度
+    // @Units: cm
+    AP_GROUPINFO("AIR_CM", 30, AP_Fly_Wheel_Leg_CTRL_Params, airborne_latch_rf_cm, 60.0f),
+    // @Description: 触地判定的向上加速度阈值
+    // @Units: m/s/s
+    AP_GROUPINFO("TD_AZ_M", 31, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_az_up_ms2, 15.0f),
+    // @Description: 触地后冻结轮部积分项的时间
+    // @Units: ms
+    AP_GROUPINFO("TD_I_MS", 32, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_integrator_hold_ms, 3000),
+    // @Description: 下视测距一阶低通滤波频率
+    // @Units: Hz
+    AP_GROUPINFO("RF_HZ", 33, AP_Fly_Wheel_Leg_CTRL_Params, rf_lpf_hz, 0.0f),
 
     AP_GROUPEND
 };
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
-    // @Description: 轮部紧急上锁通道号；设为-1时禁用。通道低位(<=1300us)停轮并复位控制器，中位/高位允许自平衡输出
+    // @Description: 三段模式通道号；设为-1时默认轮腿控制。低位(<=1300us)上锁停轮并禁飞，中位(1300~1700us)轮腿控制，高位(>1700us)飞行模式
     AP_GROUPINFO("LOCK_CH", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, emergency_lock_channel, -1),
     // 索引 2-8 原为腿高/油门/偏航/速度/转向相关参数；极简模式下不再复用。
     // @Description: 最小PWM输出值 (μs)

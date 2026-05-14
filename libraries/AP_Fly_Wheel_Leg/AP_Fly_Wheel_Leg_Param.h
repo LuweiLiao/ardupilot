@@ -69,6 +69,14 @@ public:
     AP_Float pitch_limit_deg;
     AP_Float speed_limit;
     AP_Float turn_speed_limit;
+    AP_Float flight_wheel_rf_cm;
+    AP_Int8  airborne_detect_enable;
+    AP_Float airborne_z_g_max;
+    AP_Float touchdown_z_g_trigger;
+    AP_Float airborne_latch_rf_cm;
+    AP_Float touchdown_az_up_ms2;
+    AP_Int16 touchdown_integrator_hold_ms;
+    AP_Float rf_lpf_hz;
 
 
     AC_PID pitch_rate_pid {

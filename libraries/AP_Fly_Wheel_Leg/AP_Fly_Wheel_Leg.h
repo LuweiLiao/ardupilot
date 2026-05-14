@@ -8,6 +8,7 @@
 #include <AP_Motors/AP_Motors.h>
 #include <AP_Param/AP_Param.h>
 #include <AP_RangeFinder/AP_RangeFinder.h>
+#include <Filter/LowPassFilter.h>
 #include <SRV_Channel/SRV_Channel.h>
 
 extern const AP_HAL::HAL& hal;
@@ -25,6 +26,12 @@ class AP_Fly_Wheel_Leg_DamiaoCAN;
  */
 class AP_Fly_Wheel_Leg {
 public:
+    enum WheelControlMode : int8_t {
+        WheelControlMode_Stop = 0,
+        WheelControlMode_Ground,
+        WheelControlMode_Flight,
+    };
+
     // 后端状态结构体（仿照 AP_QuadRuped::QuadRuped_State）
     struct Fly_Wheel_Leg_State {
         uint64_t last_time_us;       // 上次更新时间戳，单位 us，用于高频控制周期 dt 计算
@@ -62,6 +69,7 @@ private:
     Fly_Wheel_Leg_State _state;
 
     bool _wheel_control_enabled;
+    WheelControlMode _wheel_control_mode;
 
     // 自平衡内部状态
     float    wheel_speed_target; // 极简模式固定为 0 的目标轮速 (rad/s)
@@ -84,6 +92,14 @@ private:
     float    _pitch_angle_p_term;     // 角度慢环 P 项，单位 rad/s
     float    _pitch_rate_p_term;      // 角速度 PID 输出，单位为等效目标轮速 (rad/s)
     float    _height;
+    bool     _wheel_airborne_inhibit;
+    uint32_t _last_touchdown_ms;
+    float    _accel_z_mss;
+    float    _accel_z_ef_g;
+    uint16_t _down_rf_cm;
+    bool     _down_rf_healthy;
+    float    _down_rf_cm_filt;
+    LowPassFilterFloat _rf_lpf;
 
     AP_Fly_Wheel_Leg_DamiaoCAN* _damiao_can;
 
@@ -98,10 +114,18 @@ private:
 
     void     reset_controllers();
     void     update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
-                                       float wheel_speed_rad_s, float dt_s);
+                                       float wheel_speed_rad_s, float dt_s,
+                                       bool hold_integrator);
     float    update_dt(uint64_t now_us);
     void     get_attitude_and_wheel_feedback();
+    void     update_rangefinder_feedback(float dt_s);
+    bool     flight_wheel_range_blocked() const;
+    bool     flight_integrator_hold(uint32_t now_ms) const;
+    void     reset_wheel_air_state();
+    void     update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active);
+    void     force_disarm_on_touchdown();
     void     send_wheel_outputs(bool wheel_output_enabled);
+    void     inhibit_rotor_outputs();
     void     write_log_if_needed(uint64_t now_us);
     void     write_leg_pwm_outputs();
     float    get_body_wheel_speed();
