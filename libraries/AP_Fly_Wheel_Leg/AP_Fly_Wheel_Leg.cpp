@@ -577,6 +577,10 @@ float AP_Fly_Wheel_Leg::get_radio_height_target() const
 
 bool AP_Fly_Wheel_Leg::get_radio_balance_mix_enabled() const
 {
+    if (_wheel_control_mode != WheelControlMode_Ground) {
+        return false;
+    }
+
     const int8_t mix_channel = _channel_params.balance_mix_channel.get();
     if (mix_channel <= 0) {
         return false;
@@ -593,6 +597,19 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
     const uint16_t pwm_max          = get_leg_pwm_max();
     const float    right_center_pwm = FWL_PWM_MIDDLE + _sys_params.SERVO_R_OFS.get();
     const float    left_center_pwm  = FWL_PWM_MIDDLE + _sys_params.SERVO_L_OFS.get();
+    const auto     clamp_leg_pwm    = [pwm_min, pwm_max](float pwm) {
+        return (uint16_t)constrain_float(pwm, pwm_min, pwm_max);
+    };
+
+    if (_wheel_control_mode == WheelControlMode_Flight) {
+        _leg_balance_pwm        = 0.0f;
+        _leg_pid_saturated_last = false;
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, clamp_leg_pwm(right_center_pwm));
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, clamp_leg_pwm(left_center_pwm));
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, clamp_leg_pwm(left_center_pwm));
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, clamp_leg_pwm(right_center_pwm));
+        return;
+    }
 
     const float base_pwm_cmd     = get_radio_height_target();
     const float base_signed_pwm  = base_pwm_cmd - FWL_PWM_MIDDLE;
@@ -602,9 +619,6 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
     const float left_rear_delta  = (float)_sys_params.SERVO_L_DIR.get() * rear_signed_pwm;
     const float right_front_delta = (float)_sys_params.SERVO_R_DIR.get() * front_signed_pwm;
     const float left_front_delta  = (float)_sys_params.SERVO_L_DIR.get() * front_signed_pwm;
-    const auto  clamp_leg_pwm   = [pwm_min, pwm_max](float pwm) {
-        return (uint16_t)constrain_float(pwm, pwm_min, pwm_max);
-    };
 
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, clamp_leg_pwm(right_center_pwm + right_rear_delta));
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, clamp_leg_pwm(left_center_pwm + left_rear_delta));
