@@ -16,6 +16,7 @@ public:
     AP_Int8  height_channel;
     AP_Int8  turn_channel;
     AP_Int8  balance_mix_channel;
+    AP_Int8  roll_target_channel;
 
     AP_Float pwm_min;
     AP_Float pwm_max;
@@ -82,6 +83,9 @@ public:
     AP_Float balance_mix_ratio;
     AP_Int8  leg_balance_dir;
     AP_Int16 unlock_integrator_hold_ms;
+    AP_Float roll_limit_deg;
+    AP_Float roll_balance_pwm_max;
+    AP_Int8  roll_balance_dir;
 
 
     AC_PID pitch_rate_pid {
@@ -115,6 +119,21 @@ public:
     };
 
     AC_PID leg_pid {
+        AC_PID::Defaults {
+            .p         = 0.0f,
+            .i         = 0.0f,
+            .d         = 0.0f,
+            .ff        = 0.0f,
+            .imax      = 200.0f,
+            .filt_T_hz = 10.0f,
+            .filt_E_hz = 10.0f,
+            .filt_D_hz = 10.0f,
+            .srmax     = 0,
+            .srtau     = 1.0f,
+            .dff       = 0.0f }
+    };
+
+    AC_PID roll_pid {
         AC_PID::Defaults {
             .p         = 0.0f,
             .i         = 0.0f,

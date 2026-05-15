@@ -21,7 +21,7 @@ constexpr uint32_t FWL_ANGLE_LOOP_PERIOD_US = 2500U;  // 角度慢环 400Hz，�
 constexpr uint16_t FWL_PWM_MIN               = 1000;
 constexpr uint16_t FWL_PWM_MIDDLE            = 1500;
 constexpr uint16_t FWL_PWM_MAX               = 2000;
-constexpr uint16_t FWL_RC_DEADZONE           = 50;
+constexpr uint16_t FWL_RC_DEADZONE           = 20;
 constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
 
@@ -71,7 +71,9 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , wheel_speed_target(0.0f)
     , pitch_target(0.0f)
     , pitch_rate_target(0.0f)
+    , roll_target(0.0f)
     , pitch(0.0f)
+    , roll(0.0f)
     , pitch_rate(0.0f)
     , wheel_speed(0.0f)
     , initialised(false)
@@ -89,6 +91,8 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _pitch_rate_p_term(0.0f)
     , _leg_balance_pwm(0.0f)
     , _leg_pid_saturated_last(false)
+    , _roll_balance_pwm(0.0f)
+    , _roll_pid_saturated_last(false)
     , _wheel_airborne_inhibit(false)
     , _last_touchdown_ms(0)
     , _last_unlock_ms(0)
@@ -231,28 +235,33 @@ void AP_Fly_Wheel_Leg::read_radio_input()
 
 void AP_Fly_Wheel_Leg::reset_controllers()
 {
-    wheel_speed_target      = 0.0f;
-    _left_wheel_speed_body  = 0.0f;
-    _right_wheel_speed_body = 0.0f;
-    _left_wheel_speed_cmd   = 0.0f;
-    _right_wheel_speed_cmd  = 0.0f;
-    _speed_error_integral   = 0.0f;
-    _speed_output           = 0.0f;
-    _angle_output           = 0.0f;
-    _speed_p_term           = 0.0f;
-    _speed_i_term           = 0.0f;
-    _pitch_angle_p_term     = 0.0f;
-    _pitch_rate_p_term      = 0.0f;
-    _leg_balance_pwm        = 0.0f;
-    _leg_pid_saturated_last = false;
-    pitch_target            = 0.0f;
-    pitch_rate_target       = 0.0f;
+    wheel_speed_target       = 0.0f;
+    _left_wheel_speed_body   = 0.0f;
+    _right_wheel_speed_body  = 0.0f;
+    _left_wheel_speed_cmd    = 0.0f;
+    _right_wheel_speed_cmd   = 0.0f;
+    _speed_error_integral    = 0.0f;
+    _speed_output            = 0.0f;
+    _angle_output            = 0.0f;
+    _speed_p_term            = 0.0f;
+    _speed_i_term            = 0.0f;
+    _pitch_angle_p_term      = 0.0f;
+    _pitch_rate_p_term       = 0.0f;
+    _leg_balance_pwm         = 0.0f;
+    _leg_pid_saturated_last  = false;
+    _roll_balance_pwm        = 0.0f;
+    _roll_pid_saturated_last = false;
+    pitch_target             = 0.0f;
+    pitch_rate_target        = 0.0f;
+    roll_target              = 0.0f;
     _ctrl_params.pitch_rate_pid.reset_I();
     _ctrl_params.pitch_rate_pid.reset_filter();
     _ctrl_params.speed_pid.reset_I();
     _ctrl_params.speed_pid.reset_filter();
     _ctrl_params.leg_pid.reset_I();
     _ctrl_params.leg_pid.reset_filter();
+    _ctrl_params.roll_pid.reset_I();
+    _ctrl_params.roll_pid.reset_filter();
 }
 
 float AP_Fly_Wheel_Leg::turn()
@@ -295,6 +304,7 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         _ctrl_params.speed_pid.reset_I();
         _ctrl_params.pitch_rate_pid.reset_I();
         _ctrl_params.leg_pid.reset_I();
+        _ctrl_params.roll_pid.reset_I();
     }
 
     // 速度环：固定零目标轮速 -> 等效轮速输出。
@@ -329,19 +339,35 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
 
     float wheel_balance_output = _angle_output;
     if (get_radio_balance_mix_enabled()) {
-        const float leg_mix_gain       = constrain_float(_ctrl_params.balance_mix_ratio.get(), 0.0f, 1.0f);
-        const float leg_pwm_max        = MAX(0.0f, _ctrl_params.leg_balance_pwm_max.get());
-        const int8_t leg_dir           = (_ctrl_params.leg_balance_dir.get() < 0) ? -1 : 1;
-        const bool leg_hold_integrator = hold_integrator || _leg_pid_saturated_last;
-        const float leg_pid_out        = _ctrl_params.leg_pid.update_all(pitch_target, pitch_rad, safe_dt, leg_hold_integrator);
-        const float leg_pwm_unclamped  = leg_mix_gain * (float)leg_dir * leg_pid_out;
-        _leg_balance_pwm               = constrain_float(leg_pwm_unclamped, -leg_pwm_max, leg_pwm_max);
-        _leg_pid_saturated_last        = fabsf(leg_pwm_unclamped) >= leg_pwm_max;
+        const float  leg_mix_gain        = constrain_float(_ctrl_params.balance_mix_ratio.get(), 0.0f, 1.0f);
+        const float  leg_pwm_max         = MAX(0.0f, _ctrl_params.leg_balance_pwm_max.get());
+        const int8_t leg_dir             = (_ctrl_params.leg_balance_dir.get() < 0) ? -1 : 1;
+        const bool   leg_hold_integrator = hold_integrator || _leg_pid_saturated_last;
+        const float  leg_pid_out         = _ctrl_params.leg_pid.update_all(pitch_target, pitch_rad, safe_dt, leg_hold_integrator);
+        const float  leg_pwm_unclamped   = leg_mix_gain * (float)leg_dir * leg_pid_out;
+        _leg_balance_pwm                 = constrain_float(leg_pwm_unclamped, -leg_pwm_max, leg_pwm_max);
+        _leg_pid_saturated_last          = fabsf(leg_pwm_unclamped) >= leg_pwm_max;
     } else {
         _leg_balance_pwm        = 0.0f;
         _leg_pid_saturated_last = false;
         _ctrl_params.leg_pid.reset_I();
         _ctrl_params.leg_pid.reset_filter();
+    }
+
+    if (_wheel_control_mode == WheelControlMode_Ground) {
+        roll_target                     = get_radio_roll_target();
+        const float  roll_pwm_max       = MAX(0.0f, _ctrl_params.roll_balance_pwm_max.get());
+        const int8_t roll_dir           = (_ctrl_params.roll_balance_dir.get() < 0) ? -1 : 1;
+        const float  roll_pid_out       = _ctrl_params.roll_pid.update_all(roll_target, roll, safe_dt);
+        const float  roll_pwm_unclamped = (float)roll_dir * roll_pid_out;
+        _roll_balance_pwm               = constrain_float(roll_pwm_unclamped, -roll_pwm_max, roll_pwm_max);
+        _roll_pid_saturated_last        = fabsf(roll_pwm_unclamped) >= roll_pwm_max;
+    } else {
+        roll_target              = 0.0f;
+        _roll_balance_pwm        = 0.0f;
+        _roll_pid_saturated_last = false;
+        _ctrl_params.roll_pid.reset_I();
+        _ctrl_params.roll_pid.reset_filter();
     }
 
     const float yaw_speed = turn();
@@ -365,6 +391,7 @@ float AP_Fly_Wheel_Leg::update_dt(uint64_t now_us)
 void AP_Fly_Wheel_Leg::get_attitude_and_wheel_feedback()
 {
     const Vector3f& gyro_rad = _ahrs->get_gyro();
+    roll                     = _ahrs->roll;
     pitch                    = _ahrs->pitch;
     pitch_rate               = gyro_rad.y;
     wheel_speed              = get_body_wheel_speed();
@@ -443,8 +470,8 @@ void AP_Fly_Wheel_Leg::reset_wheel_air_state()
 void AP_Fly_Wheel_Leg::update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active)
 {
     const Vector3f& accel_body = AP::ins().get_accel();
-    _accel_z_mss              = accel_body.z;
-    _accel_z_ef_g             = fabsf(_accel_z_mss) / GRAVITY_MSS;
+    _accel_z_mss               = accel_body.z;
+    _accel_z_ef_g              = fabsf(_accel_z_mss) / GRAVITY_MSS;
 
     if (!wheel_control_enabled || !flight_mode_active) {
         reset_wheel_air_state();
@@ -538,6 +565,28 @@ float AP_Fly_Wheel_Leg::get_radio_pitch_target() const
     return pitch_input * radians(_ctrl_params.pitch_limit_deg.get());
 }
 
+float AP_Fly_Wheel_Leg::get_radio_roll_target() const
+{
+    const int8_t roll_channel = _channel_params.roll_target_channel.get();
+    if (roll_channel <= 0) {
+        return 0.0f;
+    }
+
+    uint16_t roll_pwm = hal.rcin->read(roll_channel - 1);
+    if (roll_pwm == 0) {
+        return 0.0f;
+    }
+
+    if (roll_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE && roll_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
+        roll_pwm = FWL_PWM_MIDDLE;
+    }
+
+    const float roll_input = constrain_float(((float)roll_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
+                                             -1.0f,
+                                             1.0f);
+    return roll_input * _ctrl_params.roll_limit_deg.get();
+}
+
 float AP_Fly_Wheel_Leg::get_radio_speed_target() const
 {
     const int8_t speed_channel = _channel_params.speed_target_channel.get();
@@ -611,14 +660,18 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
         return;
     }
 
-    const float base_pwm_cmd     = get_radio_height_target();
-    const float base_signed_pwm  = base_pwm_cmd - FWL_PWM_MIDDLE;
-    const float rear_signed_pwm  = base_signed_pwm + _leg_balance_pwm;
-    const float front_signed_pwm = base_signed_pwm - _leg_balance_pwm;
-    const float right_rear_delta = (float)_sys_params.SERVO_R_DIR.get() * rear_signed_pwm;
-    const float left_rear_delta  = (float)_sys_params.SERVO_L_DIR.get() * rear_signed_pwm;
-    const float right_front_delta = (float)_sys_params.SERVO_R_DIR.get() * front_signed_pwm;
-    const float left_front_delta  = (float)_sys_params.SERVO_L_DIR.get() * front_signed_pwm;
+    const float base_pwm_cmd       = get_radio_height_target();
+    const float base_signed_pwm    = base_pwm_cmd - FWL_PWM_MIDDLE;
+    const float rear_signed_pwm    = base_signed_pwm + _leg_balance_pwm;
+    const float front_signed_pwm   = base_signed_pwm - _leg_balance_pwm;
+    const float right_rear_signed  = rear_signed_pwm + _roll_balance_pwm;
+    const float left_rear_signed   = rear_signed_pwm - _roll_balance_pwm;
+    const float right_front_signed = front_signed_pwm + _roll_balance_pwm;
+    const float left_front_signed  = front_signed_pwm - _roll_balance_pwm;
+    const float right_rear_delta   = (float)_sys_params.SERVO_R_DIR.get() * right_rear_signed;
+    const float left_rear_delta    = (float)_sys_params.SERVO_L_DIR.get() * left_rear_signed;
+    const float right_front_delta  = (float)_sys_params.SERVO_R_DIR.get() * right_front_signed;
+    const float left_front_delta   = (float)_sys_params.SERVO_L_DIR.get() * left_front_signed;
 
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, clamp_leg_pwm(right_center_pwm + right_rear_delta));
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, clamp_leg_pwm(left_center_pwm + left_rear_delta));
@@ -685,6 +738,9 @@ void AP_Fly_Wheel_Leg::force_disarm_on_touchdown()
 // @Field: SpdO: Speed loop output in rad/s
 // @Field: PitT: Pitch loop target in radians
 // @Field: Pit: Pitch loop feedback in radians
+// @Field: RolT: Roll target in radians
+// @Field: Rol: Roll feedback in radians
+// @Field: RolP: Roll leg PWM correction in us
 // @Field: RateT: Pitch rate target in deg/s
 // @Field: RateO: Pitch rate PID output
 // @Field: CmdL: Left wheel command in rad/s
@@ -701,12 +757,12 @@ void AP_Fly_Wheel_Leg::force_disarm_on_touchdown()
 void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
 {
 #if HAL_LOGGING_ENABLED
-    const bool range_blocked   = flight_wheel_range_blocked();
-    const uint32_t now_ms      = AP_HAL::millis();
-    const bool integrator_hold = flight_integrator_hold(now_ms) || unlock_integrator_hold(now_ms);
+    const bool     range_blocked   = flight_wheel_range_blocked();
+    const uint32_t now_ms          = AP_HAL::millis();
+    const bool     integrator_hold = flight_integrator_hold(now_ms) || unlock_integrator_hold(now_ms);
     AP::logger().Write("FWLD",
-                       "TimeUS,SpdT,Spd,SpdP,SpdI,SpdD,SpdO,PitT,Pit,RateT,RateO,Rate,CmdL,CmdR,Mode,Rf,RfF,RfOK,AccZ,AzG,Air,RBlk,IHold",
-                       "Qffffffffffffffffffffff",
+                       "TimeUS,SpdT,Spd,SpdP,SpdI,SpdD,SpdO,PitT,Pit,RolT,Rol,RolP,RateT,RateO,Rate,CmdL,CmdR,Mode,Rf,RfF,RfOK,AccZ,AzG,Air,RBlk,IHold",
+                       "Qfffffffffffffffffffffffff",
                        now_us,
                        wheel_speed_target,
                        wheel_speed,
@@ -716,6 +772,9 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
                        _speed_output,
                        pitch_target,
                        pitch,
+                       roll_target,
+                       roll,
+                       _roll_balance_pwm,
                        pitch_rate_target,
                        _pitch_rate_p_term,
                        degrees(pitch_rate),

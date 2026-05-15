@@ -28,6 +28,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     AP_SUBGROUPINFO(pitch_rate_pid, "RAT_", 25, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
     AP_SUBGROUPINFO(speed_pid, "SPD_", 26, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
     AP_SUBGROUPINFO(leg_pid, "LEG_", 34, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
+    AP_SUBGROUPINFO(roll_pid, "ROL_", 39, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
 
     // @Description: 俯仰角度环比例增益，输出目标俯仰角速度
     AP_GROUPINFO("PIT_P", 21, AP_Fly_Wheel_Leg_CTRL_Params, pitch_p, 1.0f),
@@ -73,6 +74,16 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Description: 从上锁切到解锁后冻结轮腿积分项的时间
     // @Units: ms
     AP_GROUPINFO("UNL_I_MS", 38, AP_Fly_Wheel_Leg_CTRL_Params, unlock_integrator_hold_ms, 3000),
+    // @Description: 遥控通道映射到 roll_target 的最大目标滚转角
+    // @Range: 1 30
+    // @Units: deg
+    AP_GROUPINFO("ROL_LIM", 40, AP_Fly_Wheel_Leg_CTRL_Params, roll_limit_deg, 10.0f),
+    // @Description: 滚转腿控 PWM 修正量绝对值上限
+    // @Units: us
+    AP_GROUPINFO("ROL_PWM", 41, AP_Fly_Wheel_Leg_CTRL_Params, roll_balance_pwm_max, 200.0f),
+    // @Description: 滚转腿控方向
+    // @Values: -1:Reverse, 1:Normal
+    AP_GROUPINFO("ROL_DIR", 42, AP_Fly_Wheel_Leg_CTRL_Params, roll_balance_dir, 1),
 
     AP_GROUPEND
 };
@@ -96,6 +107,8 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("TUN_CH", 14, AP_Fly_Wheel_Leg_CHANNEL_Params, turn_channel, -1),
     // @Description: 腿轮平衡混控开关通道；高位(>1700us)开启，低/中位关闭
     AP_GROUPINFO("MIX_CH", 15, AP_Fly_Wheel_Leg_CHANNEL_Params, balance_mix_channel, -1),
+    // @Description: roll_target 遥控输入通道号；设为-1时保持目标滚转角为 0
+    AP_GROUPINFO("ROL_CH", 16, AP_Fly_Wheel_Leg_CHANNEL_Params, roll_target_channel, -1),
     AP_GROUPEND
 };
 

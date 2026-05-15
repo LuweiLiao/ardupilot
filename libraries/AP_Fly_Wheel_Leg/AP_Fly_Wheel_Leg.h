@@ -75,7 +75,9 @@ private:
     float    wheel_speed_target; // 极简模式固定为 0 的目标轮速 (rad/s)
     float    pitch_target;       // 目标俯仰角 (rad)，可由遥控通道映射
     float    pitch_rate_target;  // 角度慢环输出的目标俯仰角速度 (rad/s)
+    float    roll_target;        // 目标滚转角 (rad)，可由遥控通道映射
     float    pitch;              // 当前俯仰角 (rad)
+    float    roll;               // 当前滚转角 (rad)
     float    pitch_rate;         // 当前俯仰角速率 (rad/s)
     float    wheel_speed;        // 机体前进方向平均轮速 (rad/s)
     bool     initialised;
@@ -93,6 +95,8 @@ private:
     float    _pitch_rate_p_term;      // 角速度 PID 输出，单位为等效目标轮速 (rad/s)
     float    _leg_balance_pwm;        // 腿部平衡 PWM 修正量
     bool     _leg_pid_saturated_last; // 上一拍腿部 PID 是否限幅
+    float    _roll_balance_pwm;       // 滚转腿控 PWM 修正量
+    bool     _roll_pid_saturated_last;// 上一拍滚转 PID 是否限幅
     float    _height;
     bool     _wheel_airborne_inhibit;
     uint32_t _last_touchdown_ms;
@@ -134,6 +138,7 @@ private:
     void     write_leg_pwm_outputs();
     float    get_body_wheel_speed();
     float    get_radio_pitch_target() const;
+    float    get_radio_roll_target() const;
     float    get_radio_speed_target() const;
     float    get_radio_height_target() const;
     bool     get_radio_balance_mix_enabled() const;
