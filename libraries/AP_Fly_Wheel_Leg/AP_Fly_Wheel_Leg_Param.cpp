@@ -27,6 +27,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
 
     AP_SUBGROUPINFO(pitch_rate_pid, "RAT_", 25, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
     AP_SUBGROUPINFO(speed_pid, "SPD_", 26, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
+    AP_SUBGROUPINFO(leg_pid, "LEG_", 34, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
 
     // @Description: 俯仰角度环比例增益，输出目标俯仰角速度
     AP_GROUPINFO("PIT_P", 21, AP_Fly_Wheel_Leg_CTRL_Params, pitch_p, 1.0f),
@@ -60,6 +61,18 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Description: 下视测距一阶低通滤波频率
     // @Units: Hz
     AP_GROUPINFO("RF_HZ", 33, AP_Fly_Wheel_Leg_CTRL_Params, rf_lpf_hz, 0.0f),
+    // @Description: 混控开启时腿部平衡 PWM 修正量绝对值上限
+    // @Units: us
+    AP_GROUPINFO("LEG_PWM", 35, AP_Fly_Wheel_Leg_CTRL_Params, leg_balance_pwm_max, 200.0f),
+    // @Description: 混控开启时腿部平衡幅度系数，轮部俯仰控制保持完整输出
+    // @Range: 0 1
+    AP_GROUPINFO("MIX_RAT", 37, AP_Fly_Wheel_Leg_CTRL_Params, balance_mix_ratio, 0.5f),
+    // @Description: 混控开启时腿部平衡方向
+    // @Values: -1:Reverse, 1:Normal
+    AP_GROUPINFO("LEG_DIR", 36, AP_Fly_Wheel_Leg_CTRL_Params, leg_balance_dir, 1),
+    // @Description: 从上锁切到解锁后冻结轮腿积分项的时间
+    // @Units: ms
+    AP_GROUPINFO("UNL_I_MS", 38, AP_Fly_Wheel_Leg_CTRL_Params, unlock_integrator_hold_ms, 3000),
 
     AP_GROUPEND
 };
@@ -81,6 +94,8 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("SPD_CH", 12, AP_Fly_Wheel_Leg_CHANNEL_Params, speed_target_channel, -1),
     AP_GROUPINFO("HEG_CH", 13, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
     AP_GROUPINFO("TUN_CH", 14, AP_Fly_Wheel_Leg_CHANNEL_Params, turn_channel, -1),
+    // @Description: 腿轮平衡混控开关通道；高位(>1700us)开启，低/中位关闭
+    AP_GROUPINFO("MIX_CH", 15, AP_Fly_Wheel_Leg_CHANNEL_Params, balance_mix_channel, -1),
     AP_GROUPEND
 };
 

@@ -91,9 +91,12 @@ private:
     float    _speed_i_term;           // 速度环 I 项
     float    _pitch_angle_p_term;     // 角度慢环 P 项，单位 rad/s
     float    _pitch_rate_p_term;      // 角速度 PID 输出，单位为等效目标轮速 (rad/s)
+    float    _leg_balance_pwm;        // 腿部平衡 PWM 修正量
+    bool     _leg_pid_saturated_last; // 上一拍腿部 PID 是否限幅
     float    _height;
     bool     _wheel_airborne_inhibit;
     uint32_t _last_touchdown_ms;
+    uint32_t _last_unlock_ms;
     float    _accel_z_mss;
     float    _accel_z_ef_g;
     uint16_t _down_rf_cm;
@@ -121,6 +124,7 @@ private:
     void     update_rangefinder_feedback(float dt_s);
     bool     flight_wheel_range_blocked() const;
     bool     flight_integrator_hold(uint32_t now_ms) const;
+    bool     unlock_integrator_hold(uint32_t now_ms) const;
     void     reset_wheel_air_state();
     void     update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active);
     void     force_disarm_on_touchdown();
@@ -132,6 +136,7 @@ private:
     float    get_radio_pitch_target() const;
     float    get_radio_speed_target() const;
     float    get_radio_height_target() const;
+    bool     get_radio_balance_mix_enabled() const;
     float    turn();
     uint16_t get_leg_pwm_min() const;
     uint16_t get_leg_pwm_max() const;
