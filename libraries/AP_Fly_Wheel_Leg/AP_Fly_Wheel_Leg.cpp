@@ -94,6 +94,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _roll_balance_pwm(0.0f)
     , _roll_pid_saturated_last(false)
     , _wheel_airborne_inhibit(false)
+    , _rotor_ground_output_max(0.0f)
     , _last_touchdown_ms(0)
     , _last_unlock_ms(0)
     , _accel_z_mss(0.0f)
@@ -119,6 +120,8 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors, RangeFinder& 
     _ahrs        = &ahrs;
     _motors      = &motors;
     _rangefinder = &rangefinder;
+    static_cast<AP_MotorsMulticopter&>(motors).set_thrust_compensation_callback(
+        FUNCTOR_BIND_MEMBER(&AP_Fly_Wheel_Leg::limit_rotor_ground_thrust, void, float *, uint8_t));
 
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS
     _damiao_can = NEW_NOTHROW AP_Fly_Wheel_Leg_DamiaoCAN(_damiao_params);
@@ -190,8 +193,12 @@ void AP_Fly_Wheel_Leg::update()
 
     const bool wheel_output_enabled = wheel_base_enabled && !wheel_airborne_inhibit && !flight_range_blocked;
     send_wheel_outputs(wheel_output_enabled);
-    if (_wheel_control_mode != WheelControlMode_Flight) {
+    // 旋翼输出调度：Stop→SHUT_DOWN；Ground→辅助油门限幅；Flight→不干预
+    if (_wheel_control_mode == WheelControlMode_Stop) {
         inhibit_rotor_outputs();
+    } else if (_wheel_control_mode == WheelControlMode_Ground && wheel_base_enabled
+               && _ctrl_params.assist_hover_limit.get() > 0.0f) {
+        apply_rotor_ground_throttle_max(_ctrl_params.assist_hover_limit.get());
     }
     write_log_if_needed(now_us);
 }
@@ -701,12 +708,46 @@ void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)
 #endif
 }
 
+void AP_Fly_Wheel_Leg::apply_rotor_ground_throttle_max(float hover_limit)
+{
+    if (_motors == nullptr) {
+        return;
+    }
+
+    const float stick_limit = constrain_float(hover_limit, 0.0f, 1.0f);
+    const float thr_max     = constrain_float(_motors->get_throttle_hover() * stick_limit, 0.0f, 1.0f);
+    const float thr_out     = MIN(_motors->get_throttle(), thr_max);
+
+    const float output_limit = constrain_float(_ctrl_params.assist_output_limit.get(), 0.0f, 1.0f);
+    _rotor_ground_output_max = constrain_float(_motors->get_throttle_hover() * output_limit, 0.0f, 1.0f);
+    _motors->set_throttle(thr_out);
+    if (thr_out > 0.0f) {
+        _motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
+    }
+}
+
+void AP_Fly_Wheel_Leg::limit_rotor_ground_thrust(float *thrust, uint8_t num_motors)
+{
+    if (_wheel_control_mode != WheelControlMode_Ground
+        || _ctrl_params.assist_hover_limit.get() <= 0.0f
+        || _ctrl_params.assist_output_limit.get() <= 0.0f
+        || _rotor_ground_output_max <= 0.0f) {
+        return;
+    }
+
+    const float thrust_max = constrain_float(_rotor_ground_output_max, 0.0f, 1.0f);
+    for (uint8_t i = 0; i < num_motors; i++) {
+        thrust[i] = constrain_float(thrust[i], 0.0f, thrust_max);
+    }
+}
+
 void AP_Fly_Wheel_Leg::inhibit_rotor_outputs()
 {
     if (_motors == nullptr) {
         return;
     }
 
+    _rotor_ground_output_max = 0.0f;
     _motors->set_throttle(0.0f);
     _motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
 }

@@ -87,6 +87,10 @@ public:
     AP_Float roll_balance_pwm_max;
     AP_Int8  roll_balance_dir;
 
+    // Ground 档摇杆基础油门上限 = 该比例 × MOT_THST_HOVER；0=不限制
+    AP_Float assist_hover_limit;
+    // Ground 档混控后单电机输出上限 = 该比例 × MOT_THST_HOVER；0=不限制
+    AP_Float assist_output_limit;
 
     AC_PID pitch_rate_pid {
         AC_PID::Defaults {

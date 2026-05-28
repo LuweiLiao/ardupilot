@@ -84,6 +84,12 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Description: 滚转腿控方向
     // @Values: -1:Reverse, 1:Normal
     AP_GROUPINFO("ROL_DIR", 42, AP_Fly_Wheel_Leg_CTRL_Params, roll_balance_dir, 1),
+    // @Description: Ground 档摇杆基础油门上限，为 MOT_THST_HOVER 的比例；实际基础油门取 min(飞行模式输出, 该上限)；0=关闭限制
+    // @Range: 0 1
+    AP_GROUPINFO("THR_ASST", 43, AP_Fly_Wheel_Leg_CTRL_Params, assist_hover_limit, 0.3f),
+    // @Description: Ground 档混控后单电机输出上限，为 MOT_THST_HOVER 的比例；姿态补偿后的每个旋翼输出不超过该上限；0=关闭限制
+    // @Range: 0 1
+    AP_GROUPINFO("THR_MAX", 44, AP_Fly_Wheel_Leg_CTRL_Params, assist_output_limit, 0.5f),
 
     AP_GROUPEND
 };

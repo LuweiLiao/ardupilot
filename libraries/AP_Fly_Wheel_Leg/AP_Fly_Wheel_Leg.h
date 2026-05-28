@@ -6,6 +6,7 @@
 #include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Motors/AP_Motors.h>
+#include <AP_Motors/AP_MotorsMulticopter.h>
 #include <AP_Param/AP_Param.h>
 #include <AP_RangeFinder/AP_RangeFinder.h>
 #include <Filter/LowPassFilter.h>
@@ -50,6 +51,11 @@ public:
 
     // 主更新循环 - 需要周期性调用
     void update();
+
+    // Ground 档旋翼辅助会让电机在地面进入推力输出状态，供 Copter 着陆检测识别该特殊工况。
+    bool ground_rotor_assist_active() const {
+        return _wheel_control_mode == WheelControlMode_Ground && _ctrl_params.assist_hover_limit.get() > 0.0f;
+    }
 
     // 参数表定义
     static const struct AP_Param::GroupInfo var_info[];
@@ -99,6 +105,7 @@ private:
     bool     _roll_pid_saturated_last;// 上一拍滚转 PID 是否限幅
     float    _height;
     bool     _wheel_airborne_inhibit;
+    float    _rotor_ground_output_max;
     uint32_t _last_touchdown_ms;
     uint32_t _last_unlock_ms;
     float    _accel_z_mss;
@@ -133,6 +140,8 @@ private:
     void     update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active);
     void     force_disarm_on_touchdown();
     void     send_wheel_outputs(bool wheel_output_enabled);
+    void     apply_rotor_ground_throttle_max(float hover_limit);
+    void     limit_rotor_ground_thrust(float *thrust, uint8_t num_motors);
     void     inhibit_rotor_outputs();
     void     write_log_if_needed(uint64_t now_us);
     void     write_leg_pwm_outputs();
