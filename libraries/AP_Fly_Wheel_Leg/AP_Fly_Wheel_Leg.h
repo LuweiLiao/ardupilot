@@ -57,6 +57,24 @@ public:
         return _wheel_control_mode == WheelControlMode_Ground && _ctrl_params.assist_hover_limit.get() > 0.0f;
     }
 
+    // 当前是否处于飞轮腿 Ground 档。
+    bool ground_mode_active() const {
+        return _wheel_control_mode == WheelControlMode_Ground;
+    }
+
+    // Ground 档是否启用 Stabilize x 方向位置闭环。
+    bool ground_x_position_hold_active() const {
+        if (_wheel_control_mode != WheelControlMode_Ground) {
+            return false;
+        }
+        const int8_t channel = _channel_params.x_pos_hold_channel.get();
+        if (channel <= 0) {
+            return false;
+        }
+        const uint16_t pwm = hal.rcin->read(channel - 1);
+        return pwm > 1700;
+    }
+
     // 参数表定义
     static const struct AP_Param::GroupInfo var_info[];
 

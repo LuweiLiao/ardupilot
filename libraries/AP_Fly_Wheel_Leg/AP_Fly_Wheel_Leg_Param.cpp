@@ -115,6 +115,8 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("MIX_CH", 15, AP_Fly_Wheel_Leg_CHANNEL_Params, balance_mix_channel, -1),
     // @Description: roll_target 遥控输入通道号；设为-1时保持目标滚转角为 0
     AP_GROUPINFO("ROL_CH", 16, AP_Fly_Wheel_Leg_CHANNEL_Params, roll_target_channel, -1),
+    // @Description: Ground 档 Stabilize x 方向位置闭环开关通道；高位(>1700us)启用，低/中位使用普通 Stabilize pitch 杆
+    AP_GROUPINFO("XPOS_CH", 17, AP_Fly_Wheel_Leg_CHANNEL_Params, x_pos_hold_channel, -1),
     AP_GROUPEND
 };
 

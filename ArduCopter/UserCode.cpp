@@ -27,7 +27,21 @@ void Copter::userhook_FastLoop()
 #ifdef USERHOOK_50HZLOOP
 void Copter::userhook_50Hz()
 {
-    // put your 50Hz code here
+    static uint32_t last_flight_state_report_ms;
+    static int8_t   last_flying_state = -1;
+
+    const bool    flying = !ap.land_complete;
+    const int8_t  flying_state = flying ? 1 : 0;
+    const uint32_t now_ms = AP_HAL::millis();
+
+    if (flying_state != last_flying_state || now_ms - last_flight_state_report_ms >= 1000U) {
+        last_flying_state = flying_state;
+        last_flight_state_report_ms = now_ms;
+        gcs().send_text(MAV_SEVERITY_INFO,
+                        "[FWL] %s lc=%d",
+                        flying ? "TAKEOFF" : "NOT_TAKEOFF",
+                        (int)ap.land_complete);
+    }
 }
 #endif
 

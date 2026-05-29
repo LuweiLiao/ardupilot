@@ -1661,6 +1661,7 @@ protected:
 
 private:
 
+    bool fwl_ground_loiter_target_inited = false;
 };
 
 #if FRAME_CONFIG == HELI_FRAME

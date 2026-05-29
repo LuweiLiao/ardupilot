@@ -17,6 +17,7 @@ public:
     AP_Int8  turn_channel;
     AP_Int8  balance_mix_channel;
     AP_Int8  roll_target_channel;
+    AP_Int8  x_pos_hold_channel;
 
     AP_Float pwm_min;
     AP_Float pwm_max;
