@@ -408,7 +408,8 @@ void Copter::update_flight_mode()
 #if AP_RANGEFINDER_ENABLED
     surface_tracking.invalidate_for_logging();  // invalidate surface tracking alt, flight mode will set to true if used
 #endif
-    attitude_control->landed_gain_reduction(copter.ap.land_complete); // Adjust gains when landed to attenuate ground oscillation
+    const bool apply_landed_gain = copter.ap.land_complete && !copter.flywheel_leg.ground_preserve_rotor_integrator();
+    attitude_control->landed_gain_reduction(apply_landed_gain); // Adjust gains when landed to attenuate ground oscillation
 
     flightmode->run();
 }
@@ -577,7 +578,9 @@ void Mode::make_safe_ground_handling(bool force_throttle_unlimited)
     }
 
     // aircraft is landed, integrator terms must be reset regardless of spool state
-    attitude_control->reset_rate_controller_I_terms_smoothly();
+    if (!copter.flywheel_leg.ground_preserve_rotor_integrator()) {
+        attitude_control->reset_rate_controller_I_terms_smoothly();
+    }
  
     switch (motors->get_spool_state()) {
     case AP_Motors::SpoolState::SHUT_DOWN:

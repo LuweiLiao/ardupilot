@@ -84,13 +84,26 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Description: 滚转腿控方向
     // @Values: -1:Reverse, 1:Normal
     AP_GROUPINFO("ROL_DIR", 42, AP_Fly_Wheel_Leg_CTRL_Params, roll_balance_dir, 1),
-    // @Description: Ground 档摇杆基础油门上限，为 MOT_THST_HOVER 的比例；实际基础油门取 min(飞行模式输出, 该上限)；0=关闭限制
+    // @Description: Ground 档旋翼辅助开关；大于 0 时允许 Ground 旋翼辅助输出，不限制总输出
     // @Range: 0 1
     AP_GROUPINFO("THR_ASST", 43, AP_Fly_Wheel_Leg_CTRL_Params, assist_hover_limit, 0.3f),
-    // @Description: Ground 档混控后单电机输出上限，为 MOT_THST_HOVER 的比例；姿态补偿后的每个旋翼输出不超过该上限；0=关闭限制
-    // @Range: 0 1
-    AP_GROUPINFO("THR_MAX", 44, AP_Fly_Wheel_Leg_CTRL_Params, assist_output_limit, 0.5f),
-
+    // @Description: Ground 档旋翼油门输入映射；油门杆中位对应的四电机 RawS 目标值，0=中位无油门，4=中位满推力
+    // @Range: 0 4
+    AP_GROUPINFO("THR_MAX", 44, AP_Fly_Wheel_Leg_CTRL_Params, assist_output_limit, 1.35f),
+    // @Description: 右腿单腿抬起：旋钮满量程时右侧舵机 PWM 偏移上限(三档，当前代码未限幅)
+    // @Units: us
+    // @Range: 0 500
+    AP_GROUPINFO("RLFT_PWM", 45, AP_Fly_Wheel_Leg_CTRL_Params, right_leg_lift_pwm_max, 400.0f),
+    // @Description: 右腿抬高 PWM 偏移方向(Stop/Ground/Flight)
+    // @Values: -1:Reverse, 1:Normal
+    AP_GROUPINFO("RLFT_DIR", 46, AP_Fly_Wheel_Leg_CTRL_Params, right_leg_lift_dir, 1),
+    // @Description: 轮部航向角闭环比例增益，航向误差(rad)到左右轮差速命令(rad/s)
+    AP_GROUPINFO("YAW_P", 47, AP_Fly_Wheel_Leg_CTRL_Params, yaw_p, 8.0f),
+    // @Description: 轮部航向角速度阻尼增益，角速度误差(rad/s)到左右轮差速命令(rad/s)
+    AP_GROUPINFO("YAW_D", 48, AP_Fly_Wheel_Leg_CTRL_Params, yaw_d, 0.5f),
+    // @Description: 轮部航向闭环输出的最大左右轮差速命令
+    // @Units: rad/s
+    AP_GROUPINFO("YAW_LIM", 49, AP_Fly_Wheel_Leg_CTRL_Params, yaw_turn_limit, 10.0f),
     AP_GROUPEND
 };
 
@@ -109,6 +122,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Description: pitch_target 遥控输入通道号；设为-1时使用速度环生成 pitch_target
     AP_GROUPINFO("PIT_CH", 11, AP_Fly_Wheel_Leg_CHANNEL_Params, pitch_target_channel, -1),
     AP_GROUPINFO("SPD_CH", 12, AP_Fly_Wheel_Leg_CHANNEL_Params, speed_target_channel, -1),
+    // @Description: 总高度通道；PWM 限幅 1400~2000us 直接对应 lb/rf，lf/rb=3000-H（关于1500us镜像）
     AP_GROUPINFO("HEG_CH", 13, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
     AP_GROUPINFO("TUN_CH", 14, AP_Fly_Wheel_Leg_CHANNEL_Params, turn_channel, -1),
     // @Description: 腿轮平衡混控开关通道；高位(>1700us)开启，低/中位关闭
@@ -117,6 +131,8 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("ROL_CH", 16, AP_Fly_Wheel_Leg_CHANNEL_Params, roll_target_channel, -1),
     // @Description: Ground 档 Stabilize x 方向位置闭环开关通道；高位(>1700us)启用，低/中位使用普通 Stabilize pitch 杆
     AP_GROUPINFO("XPOS_CH", 17, AP_Fly_Wheel_Leg_CHANNEL_Params, x_pos_hold_channel, -1),
+    // @Description: 右腿单腿抬起旋钮(三档)；通道1000~2000线性映射为有效1000~1500后算偏移；rf减偏移，rb与rf关于1500镜像
+    AP_GROUPINFO("RLFT_CH", 18, AP_Fly_Wheel_Leg_CHANNEL_Params, right_leg_lift_channel, -1),
     AP_GROUPEND
 };
 

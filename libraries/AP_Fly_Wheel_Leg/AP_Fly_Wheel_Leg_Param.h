@@ -18,6 +18,7 @@ public:
     AP_Int8  balance_mix_channel;
     AP_Int8  roll_target_channel;
     AP_Int8  x_pos_hold_channel;
+    AP_Int8  right_leg_lift_channel;
 
     AP_Float pwm_min;
     AP_Float pwm_max;
@@ -88,11 +89,20 @@ public:
     AP_Float roll_balance_pwm_max;
     AP_Int8  roll_balance_dir;
 
-    // Ground 档摇杆基础油门上限 = 该比例 × MOT_THST_HOVER；0=不限制
+    // Ground 档旋翼辅助开关；大于 0 时允许 Ground 旋翼辅助输出
     AP_Float assist_hover_limit;
-    // Ground 档混控后单电机输出上限 = 该比例 × MOT_THST_HOVER；0=不限制
+    // Ground 档旋翼油门输入映射：油门中位对应的四电机 RawS
     AP_Float assist_output_limit;
-
+    // Ground 档右腿抬高旋钮：满量程时叠加到右侧舵机 PWM 的偏移上限 (us)
+    AP_Float right_leg_lift_pwm_max;
+    // Ground 档右腿抬高方向 (1 或 -1)
+    AP_Int8  right_leg_lift_dir;
+    // 轮部航向角闭环 P 增益，输出左右轮差速量
+    AP_Float yaw_p;
+    // 轮部航向角速度阻尼增益，输出左右轮差速量
+    AP_Float yaw_d;
+    // 轮部航向闭环输出的最大左右轮差速量
+    AP_Float yaw_turn_limit;
     AC_PID pitch_rate_pid {
         AC_PID::Defaults {
             .p         = 0.0f,

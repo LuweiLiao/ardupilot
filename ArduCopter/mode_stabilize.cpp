@@ -8,9 +8,6 @@
 // should be called at 100hz or more
 void ModeStabilize::run()
 {
-    const bool fwl_ground_mode       = copter.flywheel_leg.ground_mode_active();
-    const bool fwl_ground_x_pos_hold = copter.flywheel_leg.ground_x_position_hold_active();
-
     // apply simple mode transform to pilot inputs
     update_simple_mode();
 
@@ -18,26 +15,8 @@ void ModeStabilize::run()
     float target_roll, target_pitch;
     get_pilot_desired_lean_angles(target_roll, target_pitch, copter.aparm.angle_max, copter.aparm.angle_max);
 
-    if (fwl_ground_x_pos_hold) {
-        if (!fwl_ground_loiter_target_inited) {
-            loiter_nav->init_target();
-            fwl_ground_loiter_target_inited = true;
-        }
-        // Ground 档只把 pitch 杆交给 Loiter 作为前后移动命令，松杆后由位置环定点。
-        loiter_nav->set_pilot_desired_acceleration(0.0f, target_pitch);
-        loiter_nav->update(false);
-        target_pitch = loiter_nav->get_pitch();
-    } else {
-        fwl_ground_loiter_target_inited = false;
-    }
-
     // get pilot's desired yaw rate
     float target_yaw_rate = get_pilot_desired_yaw_rate();
-
-    if (fwl_ground_mode) {
-        // Ground 档偏航由 FWL_TUN_CH 驱动轮腿差速，禁止旋翼响应遥控 yaw
-        target_yaw_rate = 0.0f;
-    }
 
     if (!motors->armed()) {
         // Motors should be Stopped
@@ -59,14 +38,16 @@ void ModeStabilize::run()
     case AP_Motors::SpoolState::SHUT_DOWN:
         // Motors Stopped
         attitude_control->reset_yaw_target_and_rate();
-        attitude_control->reset_rate_controller_I_terms();
+        if (!copter.flywheel_leg.ground_preserve_rotor_integrator()) {
+            attitude_control->reset_rate_controller_I_terms();
+        }
         pilot_desired_throttle = 0.0f;
         break;
 
     case AP_Motors::SpoolState::GROUND_IDLE:
         // Landed
         attitude_control->reset_yaw_target_and_rate();
-        if (!fwl_ground_mode) {
+        if (!copter.flywheel_leg.ground_preserve_rotor_integrator()) {
             attitude_control->reset_rate_controller_I_terms_smoothly();
         }
         pilot_desired_throttle = 0.0f;
@@ -76,10 +57,6 @@ void ModeStabilize::run()
         // clear landing flag above zero throttle
         if (!motors->limit.throttle_lower) {
             set_land_complete(false);
-        }
-        if (fwl_ground_mode) {
-            // 跟随机体航向，避免航向保持与轮腿差速转向对抗
-            attitude_control->reset_yaw_target_and_rate();
         }
         break;
 

@@ -62,6 +62,11 @@ public:
         return _wheel_control_mode == WheelControlMode_Ground;
     }
 
+    // Ground 档轮腿控制中：不按“在地面/未起飞”(land_complete) 惯例清零旋翼角速度环积分
+    bool ground_preserve_rotor_integrator() const {
+        return _wheel_control_mode == WheelControlMode_Ground && _wheel_control_enabled;
+    }
+
     // Ground 档是否启用 Stabilize x 方向位置闭环。
     bool ground_x_position_hold_active() const {
         if (_wheel_control_mode != WheelControlMode_Ground) {
@@ -71,9 +76,21 @@ public:
         if (channel <= 0) {
             return false;
         }
-        const uint16_t pwm = hal.rcin->read(channel - 1);
-        return pwm > 1700;
+        return hal.rcin->read(channel - 1) > 1700;
     }
+
+    // Ground 档旋翼 yaw 辅助：复用轮部航向闭环输出，单位 centi-deg/s。
+    float ground_rotor_yaw_rate_cd() const {
+        if (!ground_rotor_assist_active()) {
+            return 0.0f;
+        }
+        const float yaw_rate_limit_rad_s = radians(MAX(0.0f, _ctrl_params.turn_speed_limit.get()));
+        const float yaw_rate_rad_s = constrain_float(_yaw_turn_output, -yaw_rate_limit_rad_s, yaw_rate_limit_rad_s);
+        return degrees(yaw_rate_rad_s) * 100.0f;
+    }
+
+    // Ground 档旋翼油门输入映射：油门中位对应 FWL_CTL_THR_MAX 指定的 RawS。
+    float map_ground_rotor_throttle(float throttle_in) const;
 
     // 参数表定义
     static const struct AP_Param::GroupInfo var_info[];
@@ -100,9 +117,14 @@ private:
     float    pitch_target;       // 目标俯仰角 (rad)，可由遥控通道映射
     float    pitch_rate_target;  // 角度慢环输出的目标俯仰角速度 (rad/s)
     float    roll_target;        // 目标滚转角 (rad)，可由遥控通道映射
+    float    yaw_target;         // 目标航向角 (rad)，由转向杆积分得到
     float    pitch;              // 当前俯仰角 (rad)
     float    roll;               // 当前滚转角 (rad)
+    float    yaw;                // 当前航向角 (rad)
     float    pitch_rate;         // 当前俯仰角速率 (rad/s)
+    float    yaw_rate;           // 当前偏航角速率 (rad/s)
+    bool     yaw_target_valid;   // 是否已捕获轮部闭环航向目标
+    float    _yaw_turn_output;   // 统一航向闭环输出，轮部差速/旋翼 yaw 共用 (rad/s)
     float    wheel_speed;        // 机体前进方向平均轮速 (rad/s)
     bool     initialised;
     uint64_t _last_log_us;            // 上次 FWLD 日志时间
@@ -120,10 +142,16 @@ private:
     float    _leg_balance_pwm;        // 腿部平衡 PWM 修正量
     bool     _leg_pid_saturated_last; // 上一拍腿部 PID 是否限幅
     float    _roll_balance_pwm;       // 滚转腿控 PWM 修正量
+    float    _right_leg_lift_pwm;     // Ground 档 RLFT 通道相对 1500us 的偏移 (us)
     bool     _roll_pid_saturated_last;// 上一拍滚转 PID 是否限幅
     float    _height;
     bool     _wheel_airborne_inhibit;
     float    _rotor_ground_output_max;
+    float    _rotor_thrust_raw[4];     // 旋翼混控后、总升力限制前的归一化推力
+    float    _rotor_thrust_limited[4]; // 总升力限制后的归一化推力
+    float    _rotor_thrust_sum_raw;
+    float    _rotor_thrust_sum_limited;
+    float    _rotor_thrust_scale;
     uint32_t _last_touchdown_ms;
     uint32_t _last_unlock_ms;
     float    _accel_z_mss;
@@ -168,8 +196,11 @@ private:
     float    get_radio_roll_target() const;
     float    get_radio_speed_target() const;
     float    get_radio_height_target() const;
+    float    get_radio_right_leg_lift_offset_pwm() const;
     bool     get_radio_balance_mix_enabled() const;
     float    turn();
+    float    get_radio_yaw_rate_target() const;
+    float    update_yaw_turn_output(float dt_s);
     uint16_t get_leg_pwm_min() const;
     uint16_t get_leg_pwm_max() const;
     void     write_log(uint64_t now_us) const;

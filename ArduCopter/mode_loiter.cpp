@@ -2,6 +2,10 @@
 
 #if MODE_LOITER_ENABLED
 
+namespace {
+constexpr float FWL_GROUND_LOITER_PILOT_NEUTRAL_CD = 100.0f; // 俯仰/滚转杆量死区 (cd)
+}
+
 /*
  * Init and run calls for loiter flight mode
  */
@@ -23,7 +27,13 @@ bool ModeLoiter::init(bool ignore_checks)
         // clear out pilot desired acceleration in case radio failsafe event occurs and we do not switch to RTL for some reason
         loiter_nav->clear_pilot_desired_acceleration();
     }
-    loiter_nav->init_target();
+    loiter_nav->init_target(inertial_nav.get_position_xy_cm());
+    fwl_ground_x_hold_inited = false;
+    fwl_ground_pilot_was_neutral = false;
+    fwl_ground_body_x_odom_reset();
+    if (copter.flywheel_leg.ground_mode_active()) {
+        pos_control->relax_z_controller(0.0f);
+    }
 
     // initialise the vertical position controller
     if (!pos_control->is_active_z()) {
@@ -45,6 +55,9 @@ bool ModeLoiter::init(bool ignore_checks)
 bool ModeLoiter::do_precision_loiter()
 {
     if (!_precision_loiter_enabled) {
+        return false;
+    }
+    if (copter.flywheel_leg.ground_x_position_hold_active()) {
         return false;
     }
     if (copter.ap.land_complete_maybe) {
@@ -79,6 +92,130 @@ void ModeLoiter::precision_loiter_xy()
 }
 #endif
 
+// 机体系 X 里程：仅用 NE 位移在机头方向上的投影积分，与航向转角解耦
+void ModeLoiter::fwl_ground_body_x_odom_reset()
+{
+    fwl_body_x_odom_cm = 0.0f;
+    fwl_body_x_anchor_cm = 0.0f;
+    fwl_body_odom_last_ne.zero();
+    fwl_body_x_odom_inited = false;
+}
+
+void ModeLoiter::fwl_ground_body_x_odom_update()
+{
+    const Vector2f curr_pos = inertial_nav.get_position_xy_cm();
+    if (!fwl_body_x_odom_inited) {
+        fwl_body_odom_last_ne = curr_pos;
+        fwl_body_x_odom_inited = true;
+        return;
+    }
+
+    const Vector2f delta_ne = curr_pos - fwl_body_odom_last_ne;
+    fwl_body_odom_last_ne = curr_pos;
+    const Vector2f delta_body = copter.ahrs.earth_to_body2D(delta_ne);
+    fwl_body_x_odom_cm += delta_body.x;
+}
+
+void ModeLoiter::fwl_ground_body_x_reanchor()
+{
+    fwl_ground_body_x_odom_update();
+    fwl_body_x_anchor_cm = fwl_body_x_odom_cm;
+    pos_control->init_xy_controller_stopping_point();
+}
+
+// 仅机体系 X 位置误差 -> pitch；横向与航向不参与
+float ModeLoiter::fwl_ground_body_x_pitch_cd(float pilot_pitch_cd) const
+{
+    const float err_x_cm = fwl_body_x_anchor_cm - fwl_body_x_odom_cm;
+    const Vector2f curr_pos = inertial_nav.get_position_xy_cm();
+    const Vector2f target_ne = curr_pos + copter.ahrs.body_to_earth2D(Vector2f(err_x_cm, 0.0f));
+    pos_control->set_pos_desired_xy_cm(target_ne);
+    pos_control->update_xy_controller();
+
+    float pitch_cd = pos_control->get_pitch_cd();
+    const float angle_max_cd = loiter_nav->get_angle_max_cd();
+    return constrain_float(pitch_cd + pilot_pitch_cd, -angle_max_cd, angle_max_cd);
+}
+
+// FWL Ground 档在 Loiter 模式下的专用运行逻辑：无 Z 高度闭环；XPOS 时仅机体系 X（前向）位置闭环
+void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, float target_yaw_rate)
+{
+    const bool fwl_ground_x_pos_hold = copter.flywheel_leg.ground_x_position_hold_active();
+    const bool fwl_rotor_yaw_assist = copter.flywheel_leg.ground_rotor_assist_active();
+
+    pos_control->relax_z_controller(0.0f);
+
+    if (!motors->armed()) {
+        motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
+    } else if (copter.ap.throttle_zero
+               || (copter.air_mode == AirMode::AIRMODE_ENABLED && motors->get_spool_state() == AP_Motors::SpoolState::SHUT_DOWN)) {
+        motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::GROUND_IDLE);
+    } else {
+        motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
+    }
+
+    float pilot_throttle = get_pilot_desired_throttle();
+
+    switch (motors->get_spool_state()) {
+    case AP_Motors::SpoolState::SHUT_DOWN:
+        attitude_control->reset_yaw_target_and_rate();
+        attitude_control->reset_rate_controller_I_terms();
+        pilot_throttle = 0.0f;
+        fwl_ground_x_hold_inited = false;
+        fwl_ground_pilot_was_neutral = false;
+        fwl_ground_body_x_odom_reset();
+        break;
+
+    case AP_Motors::SpoolState::GROUND_IDLE:
+        attitude_control->reset_yaw_target_and_rate();
+        pilot_throttle = 0.0f;
+        fwl_ground_x_hold_inited = false;
+        fwl_ground_pilot_was_neutral = false;
+        fwl_ground_body_x_odom_reset();
+        break;
+
+    case AP_Motors::SpoolState::THROTTLE_UNLIMITED:
+        if (!motors->limit.throttle_lower) {
+            set_land_complete(false);
+        }
+        if (!fwl_rotor_yaw_assist) {
+            attitude_control->reset_yaw_target_and_rate();
+        }
+        break;
+
+    case AP_Motors::SpoolState::SPOOLING_UP:
+    case AP_Motors::SpoolState::SPOOLING_DOWN:
+        break;
+    }
+
+    const float yaw_rate_target = fwl_rotor_yaw_assist ? copter.flywheel_leg.ground_rotor_yaw_rate_cd() : target_yaw_rate;
+
+    if (fwl_ground_x_pos_hold) {
+        const bool pilot_neutral = (fabsf(target_roll) < FWL_GROUND_LOITER_PILOT_NEUTRAL_CD)
+                                   && (fabsf(target_pitch) < FWL_GROUND_LOITER_PILOT_NEUTRAL_CD);
+        if (!fwl_ground_x_hold_inited) {
+            fwl_ground_body_x_odom_reset();
+            fwl_ground_body_x_reanchor();
+            fwl_ground_x_hold_inited = true;
+        } else if (pilot_neutral && !fwl_ground_pilot_was_neutral) {
+            fwl_ground_body_x_reanchor();
+        }
+        fwl_ground_pilot_was_neutral = pilot_neutral;
+
+        fwl_ground_body_x_odom_update();
+        const float pitch_cd = pilot_neutral ? fwl_ground_body_x_pitch_cd(0.0f) : target_pitch;
+        attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, pitch_cd, yaw_rate_target);
+    } else {
+        fwl_ground_x_hold_inited = false;
+        fwl_ground_pilot_was_neutral = false;
+        fwl_ground_body_x_odom_reset();
+        loiter_nav->clear_pilot_desired_acceleration();
+        attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, target_pitch, yaw_rate_target);
+    }
+
+    attitude_control->set_throttle_out(copter.flywheel_leg.map_ground_rotor_throttle(pilot_throttle), true, g.throttle_filt);
+}
+
 // loiter_run - runs the loiter controller
 // should be called at 100hz or more
 void ModeLoiter::run()
@@ -98,15 +235,19 @@ void ModeLoiter::run()
         // convert pilot input to lean angles
         get_pilot_desired_lean_angles(target_roll, target_pitch, loiter_nav->get_angle_max_cd(), attitude_control->get_althold_lean_angle_max_cd());
 
-        // process pilot's roll and pitch input
-        loiter_nav->set_pilot_desired_acceleration(target_roll, target_pitch);
-
         // get pilot's desired yaw rate
         target_yaw_rate = get_pilot_desired_yaw_rate();
+
+        if (copter.flywheel_leg.ground_mode_active()) {
+            run_fwl_ground_loiter(target_roll, target_pitch, 0.0f);
+            return;
+        }
 
         // get pilot desired climb rate
         target_climb_rate = get_pilot_desired_climb_rate(channel_throttle->get_control_in());
         target_climb_rate = constrain_float(target_climb_rate, -get_pilot_speed_dn(), g.pilot_speed_up);
+
+        loiter_nav->set_pilot_desired_acceleration(target_roll, target_pitch);
     } else {
         // clear out pilot desired acceleration in case radio failsafe event occurs and we do not switch to RTL for some reason
         loiter_nav->clear_pilot_desired_acceleration();
@@ -117,6 +258,15 @@ void ModeLoiter::run()
         loiter_nav->soften_for_landing();
     }
 
+    // run loiter xy controller and output roll/pitch (or thrust vector) to attitude controller
+    const auto loiter_update_xy = [&]() {
+        loiter_nav->update();
+    };
+
+    const auto loiter_output_attitude = [&]() {
+        attitude_control->input_thrust_vector_rate_heading(loiter_nav->get_thrust_vector(), target_yaw_rate, false);
+    };
+
     // Loiter State Machine Determination
     AltHoldModeState loiter_state = get_alt_hold_state(target_climb_rate);
 
@@ -124,11 +274,14 @@ void ModeLoiter::run()
     switch (loiter_state) {
 
     case AltHoldModeState::MotorStopped:
-        attitude_control->reset_rate_controller_I_terms();
+        if (!copter.flywheel_leg.ground_preserve_rotor_integrator()) {
+            attitude_control->reset_rate_controller_I_terms();
+        }
         attitude_control->reset_yaw_target_and_rate();
         pos_control->relax_z_controller(0.0f);   // forces throttle output to decay to zero
         loiter_nav->init_target();
-        attitude_control->input_thrust_vector_rate_heading(loiter_nav->get_thrust_vector(), target_yaw_rate, false);
+        loiter_update_xy();
+        loiter_output_attitude();
         break;
 
     case AltHoldModeState::Landed_Ground_Idle:
@@ -136,9 +289,12 @@ void ModeLoiter::run()
         FALLTHROUGH;
 
     case AltHoldModeState::Landed_Pre_Takeoff:
-        attitude_control->reset_rate_controller_I_terms_smoothly();
+        if (!copter.flywheel_leg.ground_preserve_rotor_integrator()) {
+            attitude_control->reset_rate_controller_I_terms_smoothly();
+        }
         loiter_nav->init_target();
-        attitude_control->input_thrust_vector_rate_heading(loiter_nav->get_thrust_vector(), target_yaw_rate, false);
+        loiter_update_xy();
+        loiter_output_attitude();
         pos_control->relax_z_controller(0.0f);   // forces throttle output to decay to zero
         break;
 
@@ -155,10 +311,10 @@ void ModeLoiter::run()
         takeoff.do_pilot_takeoff(target_climb_rate);
 
         // run loiter controller
-        loiter_nav->update();
+        loiter_update_xy();
 
         // call attitude controller
-        attitude_control->input_thrust_vector_rate_heading(loiter_nav->get_thrust_vector(), target_yaw_rate, false);
+        loiter_output_attitude();
         break;
 
     case AltHoldModeState::Flying:
@@ -179,14 +335,14 @@ void ModeLoiter::run()
         }
         // run loiter controller if we are not doing prec loiter
         if (!_precision_loiter_active) {
-            loiter_nav->update();
+            loiter_update_xy();
         }
 #else
-        loiter_nav->update();
+        loiter_update_xy();
 #endif
 
         // call attitude controller
-        attitude_control->input_thrust_vector_rate_heading(loiter_nav->get_thrust_vector(), target_yaw_rate, false);
+        loiter_output_attitude();
 
         // get avoidance adjusted climb rate
         target_climb_rate = get_avoidance_adjusted_climbrate(target_climb_rate);
