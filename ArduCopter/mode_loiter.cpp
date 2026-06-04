@@ -142,6 +142,11 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
 {
     const bool fwl_ground_x_pos_hold = copter.flywheel_leg.ground_x_position_hold_active();
     const bool fwl_rotor_yaw_assist = copter.flywheel_leg.ground_rotor_assist_active();
+    const bool fwl_ground_z_hold = copter.flywheel_leg.ground_z_hold_enabled();
+
+    if (!fwl_ground_z_hold) {
+        pos_control->relax_z_controller(0.0f);
+    }
 
     if (!motors->armed()) {
         motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
@@ -157,6 +162,18 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
 
     float target_climb_rate = get_pilot_desired_climb_rate(throttle_control);
     target_climb_rate = constrain_float(target_climb_rate, -get_pilot_speed_dn(), g.pilot_speed_up);
+
+    int16_t mid_stick = copter.get_throttle_mid();
+    if (mid_stick <= 0 || mid_stick >= 1000) {
+        mid_stick = 500;
+    }
+
+    float pilot_throttle;
+    if (throttle_control < mid_stick) {
+        pilot_throttle = (float)throttle_control * 0.5f / (float)mid_stick;
+    } else {
+        pilot_throttle = 0.5f + (float)(throttle_control - mid_stick) * 0.5f / (float)(1000 - mid_stick);
+    }
 
     switch (motors->get_spool_state()) {
     case AP_Motors::SpoolState::SHUT_DOWN:
@@ -184,6 +201,9 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
         }
         if (!fwl_rotor_yaw_assist) {
             attitude_control->reset_yaw_target_and_rate();
+        }
+        if (!fwl_ground_z_hold) {
+            break;
         }
 #if AP_RANGEFINDER_ENABLED
         copter.surface_tracking.update_surface_offset();
@@ -233,7 +253,12 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
         attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, target_pitch, yaw_rate_target);
     }
 
-    pos_control->update_z_controller();
+    if (fwl_ground_z_hold) {
+        pos_control->update_z_controller();
+    } else {
+        copter.flywheel_leg.clear_ground_body_height_target();
+        attitude_control->set_throttle_out(copter.flywheel_leg.map_ground_rotor_throttle(pilot_throttle), true, g.throttle_filt);
+    }
 }
 
 // loiter_run - runs the loiter controller

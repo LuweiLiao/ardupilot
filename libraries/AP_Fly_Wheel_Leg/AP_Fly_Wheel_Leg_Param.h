@@ -109,6 +109,8 @@ public:
     AP_Float mid_stand_throttle;
     // Ground 档旋翼油门输入映射：油门满杆对应的最大基础油门
     AP_Float max_stand_throttle;
+    // Ground Loiter 使用 Z 高度闭环；0=手动旋翼辅助，1=高度闭环
+    AP_Int8  ground_z_hold_enable;
     // Ground 档右腿抬高方向 (1 或 -1)
     AP_Int8  right_leg_lift_dir;
     // 轮部航向角闭环 P 增益，输出左右轮差速量

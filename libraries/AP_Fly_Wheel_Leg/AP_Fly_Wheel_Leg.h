@@ -91,6 +91,7 @@ public:
 
     // Ground 档旋翼油门输入映射：油门中位/满杆分别对应 FWL_CTL_MID_THR/FWL_CTL_MAX_THR。
     float map_ground_rotor_throttle(float throttle_in) const;
+    bool ground_z_hold_enabled() const { return _ctrl_params.ground_z_hold_enable.get() > 0; }
 
     void set_ground_body_height_target_mm(float height_mm);
     void clear_ground_body_height_target();

@@ -111,6 +111,9 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Description: Ground 档旋翼油门输入映射；油门杆满杆对应的最大基础油门，0=满杆无油门，1=满杆满推力
     // @Range: 0 1
     AP_GROUPINFO("MAX_THR", 50, AP_Fly_Wheel_Leg_CTRL_Params, max_stand_throttle, 0.35f),
+    // @Description: Ground Loiter 下是否使用 Z 高度闭环；关闭时使用 MID_THR/MAX_THR 手动旋翼辅助油门
+    // @Values: 0:ManualAssist, 1:ZHold
+    AP_GROUPINFO("Z_HOLD", 51, AP_Fly_Wheel_Leg_CTRL_Params, ground_z_hold_enable, 1),
     // 索引 45 原为 RLFT_PWM；RLFT 现在直接使用通道映射，不再需要独立偏移上限。
     // @Description: 右腿抬高 PWM 偏移方向(Stop/Ground/Flight)
     // @Values: -1:Reverse, 1:Normal
