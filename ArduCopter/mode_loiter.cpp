@@ -154,7 +154,21 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
         motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
     }
 
-    float pilot_throttle = get_pilot_desired_throttle();
+    int16_t throttle_control = channel_throttle->get_control_in();
+    throttle_control = constrain_int16(throttle_control, 0, 1000);
+
+    int16_t mid_stick = copter.get_throttle_mid();
+    if (mid_stick <= 0 || mid_stick >= 1000) {
+        mid_stick = 500;
+    }
+
+    // FWL Ground 使用油门杆几何中位，不套用空中悬停油门曲线。
+    float pilot_throttle;
+    if (throttle_control < mid_stick) {
+        pilot_throttle = (float)throttle_control * 0.5f / (float)mid_stick;
+    } else {
+        pilot_throttle = 0.5f + (float)(throttle_control - mid_stick) * 0.5f / (float)(1000 - mid_stick);
+    }
 
     switch (motors->get_spool_state()) {
     case AP_Motors::SpoolState::SHUT_DOWN:

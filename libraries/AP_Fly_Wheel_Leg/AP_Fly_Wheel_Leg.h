@@ -52,9 +52,9 @@ public:
     // 主更新循环 - 需要周期性调用
     void update();
 
-    // Ground 档旋翼辅助会让电机在地面进入推力输出状态，供 Copter 着陆检测识别该特殊工况。
+    // Ground 档默认启用旋翼辅助，会让电机在地面进入推力输出状态，供 Copter 着陆检测识别该特殊工况。
     bool ground_rotor_assist_active() const {
-        return _wheel_control_mode == WheelControlMode_Ground && _ctrl_params.assist_hover_limit.get() > 0.0f;
+        return _wheel_control_mode == WheelControlMode_Ground;
     }
 
     // 当前是否处于飞轮腿 Ground 档。
@@ -89,7 +89,7 @@ public:
         return degrees(yaw_rate_rad_s) * 100.0f;
     }
 
-    // Ground 档旋翼油门输入映射：油门中位对应 FWL_CTL_THR_MAX 指定的 RawS。
+    // Ground 档旋翼油门输入映射：油门中位/满杆分别对应 FWL_CTL_MID_THR/FWL_CTL_MAX_THR。
     float map_ground_rotor_throttle(float throttle_in) const;
 
     // 参数表定义
@@ -144,9 +144,8 @@ private:
     float    _roll_balance_pwm;       // 滚转腿控 PWM 修正量
     float    _right_leg_lift_pwm;     // Ground 档 RLFT 通道相对 1500us 的偏移 (us)
     bool     _roll_pid_saturated_last;// 上一拍滚转 PID 是否限幅
-    float    _height;
     bool     _wheel_airborne_inhibit;
-    float    _rotor_ground_output_max;
+    float    _rotor_ground_mid_throttle;
     float    _rotor_thrust_raw[4];     // 旋翼混控后、总升力限制前的归一化推力
     float    _rotor_thrust_limited[4]; // 总升力限制后的归一化推力
     float    _rotor_thrust_sum_raw;
@@ -186,7 +185,7 @@ private:
     void     update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active);
     void     force_disarm_on_touchdown();
     void     send_wheel_outputs(bool wheel_output_enabled);
-    void     apply_rotor_ground_throttle_max(float hover_limit);
+    void     apply_rotor_ground_assist();
     void     limit_rotor_ground_thrust(float *thrust, uint8_t num_motors);
     void     inhibit_rotor_outputs();
     void     write_log_if_needed(uint64_t now_us);

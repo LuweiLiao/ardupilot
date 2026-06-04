@@ -113,7 +113,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _right_leg_lift_pwm(0.0f)
     , _roll_pid_saturated_last(false)
     , _wheel_airborne_inhibit(false)
-    , _rotor_ground_output_max(0.0f)
+    , _rotor_ground_mid_throttle(0.0f)
     , _rotor_thrust_raw {}
     , _rotor_thrust_limited {}
     , _rotor_thrust_sum_raw(0.0f)
@@ -220,9 +220,8 @@ void AP_Fly_Wheel_Leg::update()
     // 旋翼输出调度：Stop→SHUT_DOWN；Ground→允许辅助旋翼输出；Flight→不干预
     if (_wheel_control_mode == WheelControlMode_Stop) {
         inhibit_rotor_outputs();
-    } else if (_wheel_control_mode == WheelControlMode_Ground && wheel_base_enabled
-               && _ctrl_params.assist_hover_limit.get() > 0.0f) {
-        apply_rotor_ground_throttle_max(_ctrl_params.assist_hover_limit.get());
+    } else if (_wheel_control_mode == WheelControlMode_Ground && wheel_base_enabled) {
+        apply_rotor_ground_assist();
     }
     write_log_if_needed(now_us);
 }
@@ -834,25 +833,22 @@ float AP_Fly_Wheel_Leg::map_ground_rotor_throttle(float throttle_in) const
     }
 
     const float throttle = constrain_float(throttle_in, 0.0f, 1.0f);
-    const float mid_raw_sum = MAX(0.0f, _ctrl_params.assist_output_limit.get());
-    const float mid_throttle = constrain_float(mid_raw_sum / (float)FWL_ROTOR_MOTOR_COUNT, 0.0f, 1.0f);
+    const float mid_throttle = constrain_float(_ctrl_params.mid_stand_throttle.get(), 0.0f, 1.0f);
+    const float max_throttle = MAX(mid_throttle, constrain_float(_ctrl_params.max_stand_throttle.get(), 0.0f, 1.0f));
 
     if (throttle <= 0.5f) {
         return throttle * 2.0f * mid_throttle;
     }
-    return mid_throttle + (throttle - 0.5f) * 2.0f * (1.0f - mid_throttle);
+    return mid_throttle + (throttle - 0.5f) * 2.0f * (max_throttle - mid_throttle);
 }
 
-void AP_Fly_Wheel_Leg::apply_rotor_ground_throttle_max(float hover_limit)
+void AP_Fly_Wheel_Leg::apply_rotor_ground_assist()
 {
     if (_motors == nullptr) {
         return;
     }
 
-    (void)hover_limit;
-    _rotor_ground_output_max = constrain_float(MAX(0.0f, _ctrl_params.assist_output_limit.get()) / (float)FWL_ROTOR_MOTOR_COUNT,
-                                               0.0f,
-                                               1.0f);
+    _rotor_ground_mid_throttle = constrain_float(_ctrl_params.mid_stand_throttle.get(), 0.0f, 1.0f);
     if (_motors->get_throttle() > 0.0f) {
         _motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
     }
@@ -869,7 +865,6 @@ void AP_Fly_Wheel_Leg::limit_rotor_ground_thrust(float *thrust, uint8_t num_moto
     }
 
     if (_wheel_control_mode != WheelControlMode_Ground
-        || _ctrl_params.assist_hover_limit.get() <= 0.0f
         || thrust == nullptr
         || num_motors == 0) {
         return;
@@ -899,7 +894,7 @@ void AP_Fly_Wheel_Leg::inhibit_rotor_outputs()
         return;
     }
 
-    _rotor_ground_output_max = 0.0f;
+    _rotor_ground_mid_throttle = 0.0f;
     _motors->set_throttle(0.0f);
     _motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
 }
@@ -1012,7 +1007,7 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
                        _rotor_thrust_limited[3],
                        _rotor_thrust_sum_limited,
                        _rotor_thrust_scale,
-                       _rotor_ground_output_max);
+                       _rotor_ground_mid_throttle);
 #else
     (void)now_us;
 #endif

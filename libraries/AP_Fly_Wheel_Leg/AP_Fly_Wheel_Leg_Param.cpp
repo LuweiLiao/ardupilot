@@ -84,16 +84,14 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Description: 滚转腿控方向
     // @Values: -1:Reverse, 1:Normal
     AP_GROUPINFO("ROL_DIR", 42, AP_Fly_Wheel_Leg_CTRL_Params, roll_balance_dir, 1),
-    // @Description: Ground 档旋翼辅助开关；大于 0 时允许 Ground 旋翼辅助输出，不限制总输出
+    // 索引 43 原为 THR_ASST；Ground 档现在默认启用旋翼辅助，不再需要独立开关。
+    // @Description: Ground 档旋翼油门输入映射；油门杆中位对应的站立基础油门，0=中位无油门，1=中位满推力
     // @Range: 0 1
-    AP_GROUPINFO("THR_ASST", 43, AP_Fly_Wheel_Leg_CTRL_Params, assist_hover_limit, 0.3f),
-    // @Description: Ground 档旋翼油门输入映射；油门杆中位对应的四电机 RawS 目标值，0=中位无油门，4=中位满推力
-    // @Range: 0 4
-    AP_GROUPINFO("THR_MAX", 44, AP_Fly_Wheel_Leg_CTRL_Params, assist_output_limit, 1.35f),
-    // @Description: 右腿单腿抬起：旋钮满量程时右侧舵机 PWM 偏移上限(三档，当前代码未限幅)
-    // @Units: us
-    // @Range: 0 500
-    AP_GROUPINFO("RLFT_PWM", 45, AP_Fly_Wheel_Leg_CTRL_Params, right_leg_lift_pwm_max, 400.0f),
+    AP_GROUPINFO("MID_THR", 44, AP_Fly_Wheel_Leg_CTRL_Params, mid_stand_throttle, 0.25f),
+    // @Description: Ground 档旋翼油门输入映射；油门杆满杆对应的最大基础油门，0=满杆无油门，1=满杆满推力
+    // @Range: 0 1
+    AP_GROUPINFO("MAX_THR", 50, AP_Fly_Wheel_Leg_CTRL_Params, max_stand_throttle, 0.35f),
+    // 索引 45 原为 RLFT_PWM；RLFT 现在直接使用通道映射，不再需要独立偏移上限。
     // @Description: 右腿抬高 PWM 偏移方向(Stop/Ground/Flight)
     // @Values: -1:Reverse, 1:Normal
     AP_GROUPINFO("RLFT_DIR", 46, AP_Fly_Wheel_Leg_CTRL_Params, right_leg_lift_dir, 1),

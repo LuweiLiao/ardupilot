@@ -89,12 +89,10 @@ public:
     AP_Float roll_balance_pwm_max;
     AP_Int8  roll_balance_dir;
 
-    // Ground 档旋翼辅助开关；大于 0 时允许 Ground 旋翼辅助输出
-    AP_Float assist_hover_limit;
-    // Ground 档旋翼油门输入映射：油门中位对应的四电机 RawS
-    AP_Float assist_output_limit;
-    // Ground 档右腿抬高旋钮：满量程时叠加到右侧舵机 PWM 的偏移上限 (us)
-    AP_Float right_leg_lift_pwm_max;
+    // Ground 档旋翼油门输入映射：油门中位对应的站立基础油门
+    AP_Float mid_stand_throttle;
+    // Ground 档旋翼油门输入映射：油门满杆对应的最大基础油门
+    AP_Float max_stand_throttle;
     // Ground 档右腿抬高方向 (1 或 -1)
     AP_Int8  right_leg_lift_dir;
     // 轮部航向角闭环 P 增益，输出左右轮差速量
