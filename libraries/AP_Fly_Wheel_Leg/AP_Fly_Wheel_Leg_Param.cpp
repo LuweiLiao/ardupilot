@@ -35,6 +35,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Units: mm
     // @Range: 0 1000
     AP_GROUPINFO("WHL_DIA", 10, AP_Fly_Wheel_Leg_SYS_Params, WHEEL_DIAMETER, 125.0f),
+    // @Description: 激光测距传感器到机身高度解算点的垂直偏移
+    // @Units: mm
+    // @Range: 0 100
+    AP_GROUPINFO("RNG_OFS", 11, AP_Fly_Wheel_Leg_SYS_Params, RANGEFINDER_HEIGHT_OFFSET, 29.0f),
     AP_GROUPEND
 
 };

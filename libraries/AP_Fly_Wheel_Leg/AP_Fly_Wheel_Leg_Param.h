@@ -72,6 +72,9 @@ public:
     /* 轮子直径 (mm) */
     AP_Float WHEEL_DIAMETER;
 
+    /* 激光测距传感器到机身高度解算点的垂直偏移 (mm) */
+    AP_Float RANGEFINDER_HEIGHT_OFFSET;
+
 };
 
 class AP_Fly_Wheel_Leg_CTRL_Params {

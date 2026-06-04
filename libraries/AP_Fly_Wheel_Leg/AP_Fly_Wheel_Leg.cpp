@@ -122,6 +122,8 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _rotor_thrust_sum_raw(0.0f)
     , _rotor_thrust_sum_limited(0.0f)
     , _rotor_thrust_scale(1.0f)
+    , _ground_body_height_target_mm(0.0f)
+    , _ground_body_height_target_valid(false)
     , _last_touchdown_ms(0)
     , _last_unlock_ms(0)
     , _accel_z_mss(0.0f)
@@ -769,13 +771,18 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
     }
 
     // 高度：遥控 PWM -> 机身高度 -> 逆运动学 -> 舵机 PWM。
-    const float height_input_pwm = get_radio_height_target();
-    const float target_height_mm = linear_interpolate(body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MIN),
-                                                      body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MAX),
-                                                      height_input_pwm,
-                                                      (float)FWL_LEG_HEIGHT_CH_MIN,
-                                                      (float)FWL_LEG_HEIGHT_CH_MAX);
-    const float  height_pwm_cmd           = inverse_kinematic(target_height_mm);
+    float height_pwm_cmd;
+    if (_wheel_control_mode == WheelControlMode_Ground && _ground_body_height_target_valid) {
+        height_pwm_cmd = inverse_kinematic(_ground_body_height_target_mm);
+    } else {
+        const float height_input_pwm = get_radio_height_target();
+        const float target_height_mm = linear_interpolate(body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MIN),
+                                                          body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MAX),
+                                                          height_input_pwm,
+                                                          (float)FWL_LEG_HEIGHT_CH_MIN,
+                                                          (float)FWL_LEG_HEIGHT_CH_MAX);
+        height_pwm_cmd = inverse_kinematic(target_height_mm);
+    }
     const float  height_travel            = height_pwm_cmd - (float)FWL_LEG_PWM_LOW_SIDE_MIN;
     const int8_t servo_l_dir              = (_sys_params.SERVO_L_DIR.get() < 0) ? -1 : 1;
     const int8_t servo_r_dir              = (_sys_params.SERVO_R_DIR.get() < 0) ? -1 : 1;
@@ -848,6 +855,22 @@ float AP_Fly_Wheel_Leg::map_ground_rotor_throttle(float throttle_in) const
         return throttle * 2.0f * mid_throttle;
     }
     return mid_throttle + (throttle - 0.5f) * 2.0f * (max_throttle - mid_throttle);
+}
+
+void AP_Fly_Wheel_Leg::set_ground_body_height_target_mm(float height_mm)
+{
+    _ground_body_height_target_mm = MAX(0.0f, height_mm);
+    _ground_body_height_target_valid = true;
+}
+
+void AP_Fly_Wheel_Leg::clear_ground_body_height_target()
+{
+    _ground_body_height_target_valid = false;
+}
+
+float AP_Fly_Wheel_Leg::body_height_from_rangefinder_cm(float rangefinder_cm) const
+{
+    return MAX(0.0f, rangefinder_cm) * 10.0f + MAX(0.0f, _sys_params.RANGEFINDER_HEIGHT_OFFSET.get());
 }
 
 void AP_Fly_Wheel_Leg::apply_rotor_ground_assist()

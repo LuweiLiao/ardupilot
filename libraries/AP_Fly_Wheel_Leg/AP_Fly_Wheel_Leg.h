@@ -92,6 +92,10 @@ public:
     // Ground 档旋翼油门输入映射：油门中位/满杆分别对应 FWL_CTL_MID_THR/FWL_CTL_MAX_THR。
     float map_ground_rotor_throttle(float throttle_in) const;
 
+    void set_ground_body_height_target_mm(float height_mm);
+    void clear_ground_body_height_target();
+    float body_height_from_rangefinder_cm(float rangefinder_cm) const;
+
     // 参数表定义
     static const struct AP_Param::GroupInfo var_info[];
 
@@ -151,6 +155,8 @@ private:
     float    _rotor_thrust_sum_raw;
     float    _rotor_thrust_sum_limited;
     float    _rotor_thrust_scale;
+    float    _ground_body_height_target_mm;
+    bool     _ground_body_height_target_valid;
     uint32_t _last_touchdown_ms;
     uint32_t _last_unlock_ms;
     float    _accel_z_mss;
