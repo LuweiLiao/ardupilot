@@ -21,20 +21,23 @@ constexpr uint32_t FWL_ANGLE_LOOP_PERIOD_US = 2500U;  // 角度慢环 400Hz，�
 constexpr uint16_t FWL_PWM_MIN               = 1000;
 constexpr uint16_t FWL_PWM_MIDDLE            = 1500; // 遥控杆量中位
 constexpr uint16_t FWL_LEG_HEIGHT_DEFAULT    = 1600; // 未配置 HEG_CH 时回退 (us)
-constexpr uint16_t FWL_LEG_HEIGHT_CH_MIN       = 1400; // 高度通道输入下限 (us)
-constexpr uint16_t FWL_LEG_HEIGHT_CH_MAX       = 2000; // 高度通道输入上限 (us)
-constexpr uint16_t FWL_LEG_HEIGHT_MIRROR_CTR   = 1500; // lf/rb 与 lb/rf 镜像中心 (us)
-constexpr uint16_t FWL_LEG_PWM_LOW_SIDE_CTR    = 1400; // 左前(lf)、右后(rb) 上电中位 (us)
-constexpr uint16_t FWL_LEG_PWM_HIGH_SIDE_CTR   = 1600; // 左后(lb)、右前(rf) 上电中位 (us)
+constexpr uint16_t FWL_LEG_HEIGHT_CH_MIN     = 1400; // 高度通道输入下限 (us)
+constexpr uint16_t FWL_LEG_HEIGHT_CH_MAX     = 2000; // 高度通道输入上限 (us)
+constexpr uint16_t FWL_LEG_HEIGHT_MIRROR_CTR = 1500; // lf/rb 与 lb/rf 镜像中心 (us)
+constexpr uint16_t FWL_LEG_PWM_LOW_SIDE_CTR  = 1400; // 左前(lf)、右后(rb) 上电中位 (us)
+constexpr uint16_t FWL_LEG_PWM_HIGH_SIDE_CTR = 1600; // 左后(lb)、右前(rf) 上电中位 (us)
 // 低侧 lf+rb：1400~2000；高侧 lb+rf：1000~1600，关于 1500 镜像
 constexpr uint16_t FWL_LEG_PWM_LOW_SIDE_MIN  = 1400;
 constexpr uint16_t FWL_LEG_PWM_LOW_SIDE_MAX  = 2000;
 constexpr uint16_t FWL_LEG_PWM_HIGH_SIDE_MIN = 1000;
 constexpr uint16_t FWL_LEG_PWM_HIGH_SIDE_MAX = 1600;
+constexpr uint16_t FWL_SERVO_PWM_MIN         = 500;
+constexpr uint16_t FWL_SERVO_PWM_MID         = 1500;
+constexpr uint16_t FWL_SERVO_PWM_MAX         = 2500;
 constexpr uint16_t FWL_PWM_MAX               = 2000;
 constexpr uint16_t FWL_RLFT_RC_MAP_MAX       = 1500; // RLFT 有效输入上限，映射后 offset=0
 constexpr uint16_t FWL_RC_DEADZONE           = 20;
-constexpr uint8_t  FWL_ROTOR_MOTOR_COUNT     = 4;    // 当前轮腿机为四旋翼，AP_Motors 回调数组长度可能大于实际电机数
+constexpr uint8_t  FWL_ROTOR_MOTOR_COUNT     = 4; // 当前轮腿机为四旋翼，AP_Motors 回调数组长度可能大于实际电机数
 constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
 
@@ -145,7 +148,7 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors, RangeFinder& 
     _motors      = &motors;
     _rangefinder = &rangefinder;
     static_cast<AP_MotorsMulticopter&>(motors).set_thrust_compensation_callback(
-        FUNCTOR_BIND_MEMBER(&AP_Fly_Wheel_Leg::limit_rotor_ground_thrust, void, float *, uint8_t));
+        FUNCTOR_BIND_MEMBER(&AP_Fly_Wheel_Leg::limit_rotor_ground_thrust, void, float*, uint8_t));
 
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS
     _damiao_can = NEW_NOTHROW AP_Fly_Wheel_Leg_DamiaoCAN(_damiao_params);
@@ -333,8 +336,8 @@ float AP_Fly_Wheel_Leg::get_radio_yaw_rate_target() const
         return 0.0f;
     }
 
-    const uint16_t turn_pwm = hal.rcin->read(turn_channel - 1);
-    const float turn_input = constrain_float(((float)turn_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
+    const uint16_t turn_pwm   = hal.rcin->read(turn_channel - 1);
+    const float    turn_input = constrain_float(((float)turn_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
                                              -1.0f,
                                              1.0f);
     if (fabsf(turn_input) <= 0.05f) {
@@ -358,13 +361,13 @@ float AP_Fly_Wheel_Leg::update_yaw_turn_output(float dt_s)
     }
 
     const float yaw_rate_target = get_radio_yaw_rate_target();
-    yaw_target = wrap_PI(yaw_target + yaw_rate_target * dt_s);
+    yaw_target                  = wrap_PI(yaw_target + yaw_rate_target * dt_s);
 
     const float yaw_error = wrap_PI(yaw_target - yaw);
-    const float turn_cmd = _ctrl_params.yaw_p.get() * yaw_error
-                           + _ctrl_params.yaw_d.get() * (yaw_rate_target - yaw_rate);
+    const float turn_cmd  = _ctrl_params.yaw_p.get() * yaw_error
+        + _ctrl_params.yaw_d.get() * (yaw_rate_target - yaw_rate);
     const float turn_limit = MAX(0.0f, _ctrl_params.yaw_turn_limit.get());
-    _yaw_turn_output = constrain_float(turn_cmd, -turn_limit, turn_limit);
+    _yaw_turn_output       = constrain_float(turn_cmd, -turn_limit, turn_limit);
     return _yaw_turn_output;
 }
 
@@ -430,14 +433,14 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     }
 
     if (_wheel_control_mode == WheelControlMode_Ground) {
-        roll_target                     = get_radio_roll_target();
-        const float  roll_pwm_max       = MAX(0.0f, _ctrl_params.roll_balance_pwm_max.get());
-        const int8_t roll_dir           = (_ctrl_params.roll_balance_dir.get() < 0) ? -1 : 1;
+        roll_target                       = get_radio_roll_target();
+        const float  roll_pwm_max         = MAX(0.0f, _ctrl_params.roll_balance_pwm_max.get());
+        const int8_t roll_dir             = (_ctrl_params.roll_balance_dir.get() < 0) ? -1 : 1;
         const bool   roll_hold_integrator = hold_integrator || _roll_pid_saturated_last;
         const float  roll_pid_out         = _ctrl_params.roll_pid.update_all(roll_target, roll, safe_dt, roll_hold_integrator);
-        const float  roll_pwm_unclamped = (float)roll_dir * roll_pid_out;
-        _roll_balance_pwm               = constrain_float(roll_pwm_unclamped, -roll_pwm_max, roll_pwm_max);
-        _roll_pid_saturated_last        = fabsf(roll_pwm_unclamped) >= roll_pwm_max;
+        const float  roll_pwm_unclamped   = (float)roll_dir * roll_pid_out;
+        _roll_balance_pwm                 = constrain_float(roll_pwm_unclamped, -roll_pwm_max, roll_pwm_max);
+        _roll_pid_saturated_last          = fabsf(roll_pwm_unclamped) >= roll_pwm_max;
     } else {
         roll_target              = 0.0f;
         _roll_balance_pwm        = 0.0f;
@@ -686,8 +689,13 @@ float AP_Fly_Wheel_Leg::get_radio_height_target() const
     }
 
     const uint16_t height_pwm = hal.rcin->read(height_channel - 1);
+    const float height_pwm_f = constrain_float((float)height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
 
-    return constrain_float((float)height_pwm, (float)FWL_LEG_HEIGHT_CH_MIN, (float)FWL_LEG_HEIGHT_CH_MAX);
+    return linear_interpolate((float)FWL_LEG_HEIGHT_CH_MIN,
+                              (float)FWL_LEG_HEIGHT_CH_MAX,
+                              height_pwm_f,
+                              (float)FWL_PWM_MIN,
+                              (float)FWL_PWM_MAX);
 }
 
 float AP_Fly_Wheel_Leg::get_radio_right_leg_lift_offset_pwm() const
@@ -697,14 +705,12 @@ float AP_Fly_Wheel_Leg::get_radio_right_leg_lift_offset_pwm() const
         return 0.0f;
     }
 
-    const uint16_t lift_pwm = hal.rcin->read(lift_channel - 1);
-    const float    lift_pwm_f =
-        constrain_float((float)lift_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
+    const uint16_t lift_pwm   = hal.rcin->read(lift_channel - 1);
+    const float    lift_pwm_f = constrain_float((float)lift_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
     // 遥控 1000~2000 线性映射到原先有效的 1000~1500，舵机输出行程不变
-    const float mapped_pwm =
-        (float)FWL_PWM_MIN
+    const float mapped_pwm = (float)FWL_PWM_MIN
         + (lift_pwm_f - (float)FWL_PWM_MIN) * ((float)FWL_RLFT_RC_MAP_MAX - (float)FWL_PWM_MIN)
-          / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIN);
+            / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIN);
     const int8_t lift_dir = (_ctrl_params.right_leg_lift_dir.get() < 0) ? -1 : 1;
     return (mapped_pwm - (float)FWL_LEG_HEIGHT_MIRROR_CTR) * (float)lift_dir;
 }
@@ -727,10 +733,10 @@ bool AP_Fly_Wheel_Leg::get_radio_balance_mix_enabled() const
 void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
 {
     // 直接 PWM 主动杆控制：高度通道给基准 PWM，左右方向/中心偏移用于机械校准。
-    const float left_rear_center_pwm   = (float)FWL_LEG_PWM_HIGH_SIDE_CTR + _sys_params.SERVO_L_OFS.get();  // lb
-    const float left_front_center_pwm  = (float)FWL_LEG_PWM_LOW_SIDE_CTR + _sys_params.SERVO_L_OFS.get();   // lf
-    const float right_front_center_pwm = (float)FWL_LEG_PWM_HIGH_SIDE_CTR + _sys_params.SERVO_R_OFS.get();   // rf
-    const auto clamp_low_side_pwm = [](float pwm) {
+    const float left_rear_center_pwm   = (float)FWL_LEG_PWM_HIGH_SIDE_CTR + _sys_params.SERVO_L_OFS.get(); // lb
+    const float left_front_center_pwm  = (float)FWL_LEG_PWM_LOW_SIDE_CTR + _sys_params.SERVO_L_OFS.get();  // lf
+    const float right_front_center_pwm = (float)FWL_LEG_PWM_HIGH_SIDE_CTR + _sys_params.SERVO_R_OFS.get(); // rf
+    const auto  clamp_low_side_pwm     = [](float pwm) {
         return (uint16_t)constrain_float(pwm, (float)FWL_LEG_PWM_LOW_SIDE_MIN, (float)FWL_LEG_PWM_LOW_SIDE_MAX);
     };
     const auto clamp_high_side_pwm = [](float pwm) {
@@ -742,8 +748,8 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
     };
 
     if (_wheel_control_mode == WheelControlMode_Flight) {
-        _leg_balance_pwm        = 0.0f;
-        _leg_pid_saturated_last = false;
+        _leg_balance_pwm         = 0.0f;
+        _leg_pid_saturated_last  = false;
         const float left_lb_out  = (float)clamp_high_side_pwm(left_rear_center_pwm);
         const float left_lf_out  = (float)clamp_low_side_pwm(left_front_center_pwm);
         const float left_cap_pwm = MAX(left_lb_out, left_lf_out);
@@ -756,20 +762,24 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, (uint16_t)left_lb_out);
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, (uint16_t)left_lf_out);
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb,
-                                     clamp_right_leg_pwm(rb_out_pwm, left_cap_pwm,
-                                                         (float)FWL_LEG_PWM_LOW_SIDE_MIN, (float)FWL_LEG_PWM_LOW_SIDE_MAX));
+                                     clamp_right_leg_pwm(rb_out_pwm, left_cap_pwm, (float)FWL_LEG_PWM_LOW_SIDE_MIN, (float)FWL_LEG_PWM_LOW_SIDE_MAX));
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf,
-                                     clamp_right_leg_pwm(rf_out_pwm, left_cap_pwm,
-                                                         (float)FWL_LEG_PWM_HIGH_SIDE_MIN, (float)FWL_LEG_PWM_HIGH_SIDE_MAX));
+                                     clamp_right_leg_pwm(rf_out_pwm, left_cap_pwm, (float)FWL_LEG_PWM_HIGH_SIDE_MIN, (float)FWL_LEG_PWM_HIGH_SIDE_MAX));
         return;
     }
 
-    // 高度：HEG 1400~2000；S_DIR=+1 时 lf/rb(低侧)随 H 增大，lb/rf(高侧)=3000-H；S_DIR=-1 行程内反向
-    const float height_pwm_cmd = get_radio_height_target();
-    const float height_travel  = height_pwm_cmd - (float)FWL_LEG_PWM_LOW_SIDE_MIN;
-    const int8_t  servo_l_dir  = (_sys_params.SERVO_L_DIR.get() < 0) ? -1 : 1;
-    const int8_t  servo_r_dir  = (_sys_params.SERVO_R_DIR.get() < 0) ? -1 : 1;
-    const auto low_side_pwm_from_height = [](float travel, int8_t dir, float ofs) -> float {
+    // 高度：遥控 PWM -> 机身高度 -> 逆运动学 -> 舵机 PWM。
+    const float height_input_pwm = get_radio_height_target();
+    const float target_height_mm = linear_interpolate(body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MIN),
+                                                      body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MAX),
+                                                      height_input_pwm,
+                                                      (float)FWL_LEG_HEIGHT_CH_MIN,
+                                                      (float)FWL_LEG_HEIGHT_CH_MAX);
+    const float  height_pwm_cmd           = inverse_kinematic(target_height_mm);
+    const float  height_travel            = height_pwm_cmd - (float)FWL_LEG_PWM_LOW_SIDE_MIN;
+    const int8_t servo_l_dir              = (_sys_params.SERVO_L_DIR.get() < 0) ? -1 : 1;
+    const int8_t servo_r_dir              = (_sys_params.SERVO_R_DIR.get() < 0) ? -1 : 1;
+    const auto   low_side_pwm_from_height = [](float travel, int8_t dir, float ofs) -> float {
         if (dir > 0) {
             return (float)FWL_LEG_PWM_LOW_SIDE_CTR + ofs + travel;
         }
@@ -782,11 +792,11 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
         return (float)FWL_LEG_PWM_HIGH_SIDE_MIN + ofs + travel;
     };
 
-    const float lb_pwm = high_side_pwm_from_height(height_travel, servo_l_dir, (float)_sys_params.SERVO_L_OFS.get());
-    const float lf_pwm = low_side_pwm_from_height(height_travel, servo_l_dir, (float)_sys_params.SERVO_L_OFS.get());
-    const float left_lb_out = (float)clamp_high_side_pwm(lb_pwm);
-    const float left_lf_out = (float)clamp_low_side_pwm(lf_pwm);
-    const float left_cap_pwm  = MAX(left_lb_out, left_lf_out);
+    const float lb_pwm       = high_side_pwm_from_height(height_travel, servo_l_dir, (float)_sys_params.SERVO_L_OFS.get());
+    const float lf_pwm       = low_side_pwm_from_height(height_travel, servo_l_dir, (float)_sys_params.SERVO_L_OFS.get());
+    const float left_lb_out  = (float)clamp_high_side_pwm(lb_pwm);
+    const float left_lf_out  = (float)clamp_low_side_pwm(lf_pwm);
+    const float left_cap_pwm = MAX(left_lb_out, left_lf_out);
 
     // RLFT：在方向校正后的 rf(高侧)上减去 (RLFT-1500)；rb(低侧) 与 rf 关于 1500 镜像
     const float rf_base_pwm = high_side_pwm_from_height(height_travel, servo_r_dir, (float)_sys_params.SERVO_R_OFS.get());
@@ -797,11 +807,9 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, (uint16_t)left_lb_out);
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, (uint16_t)left_lf_out);
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb,
-                                 clamp_right_leg_pwm(rb_out_pwm, left_cap_pwm,
-                                                     (float)FWL_LEG_PWM_LOW_SIDE_MIN, (float)FWL_LEG_PWM_LOW_SIDE_MAX));
+                                 clamp_right_leg_pwm(rb_out_pwm, left_cap_pwm, (float)FWL_LEG_PWM_LOW_SIDE_MIN, (float)FWL_LEG_PWM_LOW_SIDE_MAX));
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf,
-                                 clamp_right_leg_pwm(rf_out_pwm, left_cap_pwm,
-                                                     (float)FWL_LEG_PWM_HIGH_SIDE_MIN, (float)FWL_LEG_PWM_HIGH_SIDE_MAX));
+                                 clamp_right_leg_pwm(rf_out_pwm, left_cap_pwm, (float)FWL_LEG_PWM_HIGH_SIDE_MIN, (float)FWL_LEG_PWM_HIGH_SIDE_MAX));
 }
 
 void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)
@@ -818,8 +826,8 @@ void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)
 
     const int8_t tire_l_dir            = _sys_params.TIRE_L_DIR.get();
     const int8_t tire_r_dir            = _sys_params.TIRE_R_DIR.get();
-    const float left_motor_speed_cmd  = _left_wheel_speed_cmd * (float)tire_l_dir;
-    const float right_motor_speed_cmd = _right_wheel_speed_cmd * (float)tire_r_dir;
+    const float  left_motor_speed_cmd  = _left_wheel_speed_cmd * (float)tire_l_dir;
+    const float  right_motor_speed_cmd = _right_wheel_speed_cmd * (float)tire_r_dir;
     _damiao_can->send_speed(left_motor_speed_cmd, right_motor_speed_cmd);
 #else
     (void)wheel_output_enabled;
@@ -832,7 +840,7 @@ float AP_Fly_Wheel_Leg::map_ground_rotor_throttle(float throttle_in) const
         return throttle_in;
     }
 
-    const float throttle = constrain_float(throttle_in, 0.0f, 1.0f);
+    const float throttle     = constrain_float(throttle_in, 0.0f, 1.0f);
     const float mid_throttle = constrain_float(_ctrl_params.mid_stand_throttle.get(), 0.0f, 1.0f);
     const float max_throttle = MAX(mid_throttle, constrain_float(_ctrl_params.max_stand_throttle.get(), 0.0f, 1.0f));
 
@@ -854,7 +862,7 @@ void AP_Fly_Wheel_Leg::apply_rotor_ground_assist()
     }
 }
 
-void AP_Fly_Wheel_Leg::limit_rotor_ground_thrust(float *thrust, uint8_t num_motors)
+void AP_Fly_Wheel_Leg::limit_rotor_ground_thrust(float* thrust, uint8_t num_motors)
 {
     _rotor_thrust_sum_raw     = 0.0f;
     _rotor_thrust_sum_limited = 0.0f;
@@ -871,7 +879,7 @@ void AP_Fly_Wheel_Leg::limit_rotor_ground_thrust(float *thrust, uint8_t num_moto
     }
 
     const uint8_t rotor_count = MIN(num_motors, FWL_ROTOR_MOTOR_COUNT);
-    float thrust_sum = 0.0f;
+    float         thrust_sum  = 0.0f;
     for (uint8_t i = 0; i < rotor_count; i++) {
         const float raw_thrust = MAX(0.0f, thrust[i]);
         thrust_sum += raw_thrust;
@@ -914,6 +922,71 @@ void AP_Fly_Wheel_Leg::force_disarm_on_touchdown()
     GCS_SEND_TEXT(ok ? MAV_SEVERITY_NOTICE : MAV_SEVERITY_ERROR,
                   "[FWL] disarm touchdown ret=%d",
                   (int)ok);
+}
+
+float AP_Fly_Wheel_Leg::body_height_from_servo_pwm(float pwm) const
+{
+    const float angle_rad = radians((pwm - (float)FWL_SERVO_PWM_MID)
+                                    * 180.0f / ((float)FWL_SERVO_PWM_MAX - (float)FWL_SERVO_PWM_MIN));
+    const float active_len = _sys_params.ACTIVE_LEN.get();
+    const float passive_len = _sys_params.PASSIVE_LEN.get();
+    const float servo_half_span = _sys_params.SERVO_HALF_SPAN.get();
+    const float active_y = active_len * sinf(angle_rad);
+    const float passive_x = servo_half_span + active_len * cosf(angle_rad);
+    const float passive_y = safe_sqrt(MAX(0.0f, sq(passive_len) - sq(passive_x)));
+    return active_y + passive_y + 0.5f * MAX(0.0f, _sys_params.WHEEL_DIAMETER.get());
+}
+
+float AP_Fly_Wheel_Leg::inverse_kinematic(float target_height_mm) const
+{
+    const float active_len      = _sys_params.ACTIVE_LEN.get();
+    const float passive_len     = _sys_params.PASSIVE_LEN.get();
+    const float servo_half_span = _sys_params.SERVO_HALF_SPAN.get();
+    const float leg_height_mm   = target_height_mm - 0.5f * MAX(0.0f, _sys_params.WHEEL_DIAMETER.get());
+
+    if (!is_positive(active_len)) {
+        return (float)FWL_SERVO_PWM_MID;
+    }
+
+    const float amplitude = safe_sqrt(sq(leg_height_mm) + sq(servo_half_span));
+    if (!is_positive(amplitude)) {
+        return (float)FWL_SERVO_PWM_MID;
+    }
+
+    // 由 h = L1*sin(theta) + sqrt(L2^2 - (S + L1*cos(theta))^2)
+    // 化简得到：h*sin(theta) - S*cos(theta) = (L1^2 + h^2 + S^2 - L2^2) / (2*L1)
+    const float rhs       = (sq(active_len) + sq(leg_height_mm) + sq(servo_half_span) - sq(passive_len)) / (2.0f * active_len);
+    const float ratio     = constrain_float(rhs / amplitude, -1.0f, 1.0f);
+    const float phase_rad = atan2f(-servo_half_span, leg_height_mm);
+    const float base_rad  = asinf(ratio);
+
+    const float candidate_a_rad = wrap_PI(base_rad - phase_rad);
+    const float candidate_b_rad = wrap_PI(radians(180.0f) - base_rad - phase_rad);
+    const auto  angle_to_pwm    = [](float angle_rad) {
+        return (float)FWL_SERVO_PWM_MID + degrees(angle_rad) * ((float)FWL_SERVO_PWM_MAX - (float)FWL_SERVO_PWM_MIN) / 180.0f;
+    };
+    const auto pwm_in_height_range = [](float pwm) {
+        return pwm >= (float)FWL_LEG_HEIGHT_CH_MIN && pwm <= (float)FWL_LEG_HEIGHT_CH_MAX;
+    };
+
+    const float candidate_a_pwm   = angle_to_pwm(candidate_a_rad);
+    const float candidate_b_pwm   = angle_to_pwm(candidate_b_rad);
+    const bool  candidate_a_valid = pwm_in_height_range(candidate_a_pwm);
+    const bool  candidate_b_valid = pwm_in_height_range(candidate_b_pwm);
+
+    if (candidate_a_valid && !candidate_b_valid) {
+        return candidate_a_pwm;
+    }
+    if (candidate_b_valid && !candidate_a_valid) {
+        return candidate_b_pwm;
+    }
+    if (candidate_a_valid && candidate_b_valid) {
+        return candidate_a_pwm;
+    }
+
+    const float clamped_a_pwm = constrain_float(candidate_a_pwm, (float)FWL_LEG_HEIGHT_CH_MIN, (float)FWL_LEG_HEIGHT_CH_MAX);
+    const float clamped_b_pwm = constrain_float(candidate_b_pwm, (float)FWL_LEG_HEIGHT_CH_MIN, (float)FWL_LEG_HEIGHT_CH_MAX);
+    return (fabsf(candidate_a_pwm - clamped_a_pwm) <= fabsf(candidate_b_pwm - clamped_b_pwm)) ? clamped_a_pwm : clamped_b_pwm;
 }
 
 // @LoggerMessage: FWLD

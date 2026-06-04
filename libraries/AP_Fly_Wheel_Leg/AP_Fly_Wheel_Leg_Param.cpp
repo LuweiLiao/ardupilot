@@ -19,6 +19,22 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Description: 右轮速度方向 (1=正常, -1=反向)
     // @Values: -1:Reverse, 1:Normal
     AP_GROUPINFO("T_R_DIR", 6, AP_Fly_Wheel_Leg_SYS_Params, TIRE_R_DIR, -1),
+    // @Description: 两侧完全对称时的主动杆长度
+    // @Units: mm
+    // @Range: 0 1000
+    AP_GROUPINFO("ACT_LEN", 7, AP_Fly_Wheel_Leg_SYS_Params, ACTIVE_LEN, 120.0f),
+    // @Description: 两侧完全对称时的从动杆长度
+    // @Units: mm
+    // @Range: 0 1000
+    AP_GROUPINFO("PAS_LEN", 8, AP_Fly_Wheel_Leg_SYS_Params, PASSIVE_LEN, 180.0f),
+    // @Description: 主动舵机半间距，即舵机舵盘中心到机身中心的距离
+    // @Units: mm
+    // @Range: 0 1000
+    AP_GROUPINFO("SRV_HALF", 9, AP_Fly_Wheel_Leg_SYS_Params, SERVO_HALF_SPAN, 24.25f),
+    // @Description: 轮子直径
+    // @Units: mm
+    // @Range: 0 1000
+    AP_GROUPINFO("WHL_DIA", 10, AP_Fly_Wheel_Leg_SYS_Params, WHEEL_DIAMETER, 125.0f),
     AP_GROUPEND
 
 };

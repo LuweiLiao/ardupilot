@@ -203,4 +203,6 @@ private:
     uint16_t get_leg_pwm_min() const;
     uint16_t get_leg_pwm_max() const;
     void     write_log(uint64_t now_us) const;
+    float    body_height_from_servo_pwm(float pwm) const;
+    float    inverse_kinematic(float target_height_mm) const;
 };

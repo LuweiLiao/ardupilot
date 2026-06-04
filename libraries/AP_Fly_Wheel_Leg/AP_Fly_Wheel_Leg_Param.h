@@ -59,6 +59,19 @@ public:
 
     /* 右轮速度方向 (1 或 -1) */
     AP_Int8 TIRE_R_DIR;
+
+    /* 对称五连杆主动杆长度 (mm) */
+    AP_Float ACTIVE_LEN;
+
+    /* 对称五连杆从动杆长度 (mm) */
+    AP_Float PASSIVE_LEN;
+
+    /* 主动舵机半间距：舵机舵盘中心到机身中心的距离 (mm) */
+    AP_Float SERVO_HALF_SPAN;
+
+    /* 轮子直径 (mm) */
+    AP_Float WHEEL_DIAMETER;
+
 };
 
 class AP_Fly_Wheel_Leg_CTRL_Params {
