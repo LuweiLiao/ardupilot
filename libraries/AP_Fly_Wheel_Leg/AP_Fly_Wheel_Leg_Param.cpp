@@ -35,10 +35,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Units: mm
     // @Range: 0 1000
     AP_GROUPINFO("WHL_DIA", 10, AP_Fly_Wheel_Leg_SYS_Params, WHEEL_DIAMETER, 125.0f),
-    // @Description: 激光测距传感器到机身高度解算点的垂直偏移
-    // @Units: mm
-    // @Range: 0 100
-    AP_GROUPINFO("RNG_OFS", 11, AP_Fly_Wheel_Leg_SYS_Params, RANGEFINDER_HEIGHT_OFFSET, 29.0f),
+    // 索引 11 原为 RNG_OFS；Z 高度闭环已移除，不再使用激光高度偏移。
     AP_GROUPEND
 
 };
@@ -111,9 +108,8 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Description: Ground 档旋翼油门输入映射；油门杆满杆对应的最大基础油门，0=满杆无油门，1=满杆满推力
     // @Range: 0 1
     AP_GROUPINFO("MAX_THR", 50, AP_Fly_Wheel_Leg_CTRL_Params, max_stand_throttle, 0.35f),
-    // @Description: Ground Loiter 下是否使用 Z 高度闭环；关闭时使用 MID_THR/MAX_THR 手动旋翼辅助油门
-    // @Values: 0:ManualAssist, 1:ZHold
-    AP_GROUPINFO("Z_HOLD", 51, AP_Fly_Wheel_Leg_CTRL_Params, ground_z_hold_enable, 1),
+    // 索引 51 原为 Z_HOLD；Ground Loiter 已改为仅保留 yaw 闭环。
+    // 索引 52 原为 RPIT_W；统一 pitch 目标后不再使用权重参数。
     // 索引 45 原为 RLFT_PWM；RLFT 现在直接使用通道映射，不再需要独立偏移上限。
     // @Description: 右腿抬高 PWM 偏移方向(Stop/Ground/Flight)
     // @Values: -1:Reverse, 1:Normal
@@ -143,6 +139,9 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Description: pitch_target 遥控输入通道号；设为-1时使用速度环生成 pitch_target
     AP_GROUPINFO("PIT_CH", 11, AP_Fly_Wheel_Leg_CHANNEL_Params, pitch_target_channel, -1),
     AP_GROUPINFO("SPD_CH", 12, AP_Fly_Wheel_Leg_CHANNEL_Params, speed_target_channel, -1),
+    // @Description: 速度目标通道输入方向；复用 ArduPilot pitch 等通道时若前后相反设为 -1
+    // @Values: -1:Reverse, 1:Normal
+    AP_GROUPINFO("SPD_DIR", 19, AP_Fly_Wheel_Leg_CHANNEL_Params, speed_target_dir, -1),
     // @Description: 总高度通道；PWM 限幅 1400~2000us 直接对应 lb/rf，lf/rb=3000-H（关于1500us镜像）
     AP_GROUPINFO("HEG_CH", 13, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
     AP_GROUPINFO("TUN_CH", 14, AP_Fly_Wheel_Leg_CHANNEL_Params, turn_channel, -1),
@@ -150,8 +149,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     AP_GROUPINFO("MIX_CH", 15, AP_Fly_Wheel_Leg_CHANNEL_Params, balance_mix_channel, -1),
     // @Description: roll_target 遥控输入通道号；设为-1时保持目标滚转角为 0
     AP_GROUPINFO("ROL_CH", 16, AP_Fly_Wheel_Leg_CHANNEL_Params, roll_target_channel, -1),
-    // @Description: Ground 档 Stabilize x 方向位置闭环开关通道；高位(>1700us)启用，低/中位使用普通 Stabilize pitch 杆
-    AP_GROUPINFO("XPOS_CH", 17, AP_Fly_Wheel_Leg_CHANNEL_Params, x_pos_hold_channel, -1),
+    // 索引 17 原为 XPOS_CH；Ground Loiter 已移除 X 位置闭环。
     // @Description: 右腿单腿抬起旋钮(三档)；通道1000~2000线性映射为有效1000~1500后算偏移；rf减偏移，rb与rf关于1500镜像
     AP_GROUPINFO("RLFT_CH", 18, AP_Fly_Wheel_Leg_CHANNEL_Params, right_leg_lift_channel, -1),
     AP_GROUPEND

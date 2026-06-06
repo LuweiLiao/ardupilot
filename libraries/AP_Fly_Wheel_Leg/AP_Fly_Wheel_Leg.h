@@ -67,18 +67,6 @@ public:
         return _wheel_control_mode == WheelControlMode_Ground && _wheel_control_enabled;
     }
 
-    // Ground 档是否启用 Stabilize x 方向位置闭环。
-    bool ground_x_position_hold_active() const {
-        if (_wheel_control_mode != WheelControlMode_Ground) {
-            return false;
-        }
-        const int8_t channel = _channel_params.x_pos_hold_channel.get();
-        if (channel <= 0) {
-            return false;
-        }
-        return hal.rcin->read(channel - 1) > 1700;
-    }
-
     // Ground 档旋翼 yaw 辅助：复用轮部航向闭环输出，单位 centi-deg/s。
     float ground_rotor_yaw_rate_cd() const {
         if (!ground_rotor_assist_active()) {
@@ -91,11 +79,7 @@ public:
 
     // Ground 档旋翼油门输入映射：油门中位/满杆分别对应 FWL_CTL_MID_THR/FWL_CTL_MAX_THR。
     float map_ground_rotor_throttle(float throttle_in) const;
-    bool ground_z_hold_enabled() const { return _ctrl_params.ground_z_hold_enable.get() > 0; }
-
-    void set_ground_body_height_target_mm(float height_mm);
-    void clear_ground_body_height_target();
-    float body_height_from_rangefinder_cm(float rangefinder_cm) const;
+    float ground_rotor_pitch_target_cd() const;
 
     // 参数表定义
     static const struct AP_Param::GroupInfo var_info[];
@@ -156,8 +140,6 @@ private:
     float    _rotor_thrust_sum_raw;
     float    _rotor_thrust_sum_limited;
     float    _rotor_thrust_scale;
-    float    _ground_body_height_target_mm;
-    bool     _ground_body_height_target_valid;
     uint32_t _last_touchdown_ms;
     uint32_t _last_unlock_ms;
     float    _accel_z_mss;

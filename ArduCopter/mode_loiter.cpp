@@ -2,10 +2,6 @@
 
 #if MODE_LOITER_ENABLED
 
-namespace {
-constexpr float FWL_GROUND_LOITER_PILOT_NEUTRAL_CD = 100.0f; // 俯仰/滚转杆量死区 (cd)
-}
-
 /*
  * Init and run calls for loiter flight mode
  */
@@ -28,9 +24,6 @@ bool ModeLoiter::init(bool ignore_checks)
         loiter_nav->clear_pilot_desired_acceleration();
     }
     loiter_nav->init_target(inertial_nav.get_position_xy_cm());
-    fwl_ground_x_hold_inited = false;
-    fwl_ground_pilot_was_neutral = false;
-    fwl_ground_body_x_odom_reset();
     if (copter.flywheel_leg.ground_mode_active()) {
         pos_control->relax_z_controller(0.0f);
     }
@@ -55,9 +48,6 @@ bool ModeLoiter::init(bool ignore_checks)
 bool ModeLoiter::do_precision_loiter()
 {
     if (!_precision_loiter_enabled) {
-        return false;
-    }
-    if (copter.flywheel_leg.ground_x_position_hold_active()) {
         return false;
     }
     if (copter.ap.land_complete_maybe) {
@@ -92,61 +82,12 @@ void ModeLoiter::precision_loiter_xy()
 }
 #endif
 
-// 机体系 X 里程：仅用 NE 位移在机头方向上的投影积分，与航向转角解耦
-void ModeLoiter::fwl_ground_body_x_odom_reset()
-{
-    fwl_body_x_odom_cm = 0.0f;
-    fwl_body_x_anchor_cm = 0.0f;
-    fwl_body_odom_last_ne.zero();
-    fwl_body_x_odom_inited = false;
-}
-
-void ModeLoiter::fwl_ground_body_x_odom_update()
-{
-    const Vector2f curr_pos = inertial_nav.get_position_xy_cm();
-    if (!fwl_body_x_odom_inited) {
-        fwl_body_odom_last_ne = curr_pos;
-        fwl_body_x_odom_inited = true;
-        return;
-    }
-
-    const Vector2f delta_ne = curr_pos - fwl_body_odom_last_ne;
-    fwl_body_odom_last_ne = curr_pos;
-    const Vector2f delta_body = copter.ahrs.earth_to_body2D(delta_ne);
-    fwl_body_x_odom_cm += delta_body.x;
-}
-
-void ModeLoiter::fwl_ground_body_x_reanchor()
-{
-    fwl_ground_body_x_odom_update();
-    fwl_body_x_anchor_cm = fwl_body_x_odom_cm;
-    pos_control->init_xy_controller_stopping_point();
-}
-
-// 仅机体系 X 位置误差 -> pitch；横向与航向不参与
-float ModeLoiter::fwl_ground_body_x_pitch_cd(float pilot_pitch_cd) const
-{
-    const float err_x_cm = fwl_body_x_anchor_cm - fwl_body_x_odom_cm;
-    const Vector2f curr_pos = inertial_nav.get_position_xy_cm();
-    const Vector2f target_ne = curr_pos + copter.ahrs.body_to_earth2D(Vector2f(err_x_cm, 0.0f));
-    pos_control->set_pos_desired_xy_cm(target_ne);
-    pos_control->update_xy_controller();
-
-    float pitch_cd = pos_control->get_pitch_cd();
-    const float angle_max_cd = loiter_nav->get_angle_max_cd();
-    return constrain_float(pitch_cd + pilot_pitch_cd, -angle_max_cd, angle_max_cd);
-}
-
-// FWL Ground 档在 Loiter 模式下的专用运行逻辑：保留 Z 高度闭环；XPOS 时仅机体系 X（前向）位置闭环
+// FWL Ground 档在 Loiter 模式下的专用运行逻辑：保留 yaw 闭环，关闭 X/Z 位置闭环
 void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, float target_yaw_rate)
 {
-    const bool fwl_ground_x_pos_hold = copter.flywheel_leg.ground_x_position_hold_active();
     const bool fwl_rotor_yaw_assist = copter.flywheel_leg.ground_rotor_assist_active();
-    const bool fwl_ground_z_hold = copter.flywheel_leg.ground_z_hold_enabled();
 
-    if (!fwl_ground_z_hold) {
-        pos_control->relax_z_controller(0.0f);
-    }
+    pos_control->relax_z_controller(0.0f);
 
     if (!motors->armed()) {
         motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
@@ -159,9 +100,6 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
 
     int16_t throttle_control = channel_throttle->get_control_in();
     throttle_control = constrain_int16(throttle_control, 0, 1000);
-
-    float target_climb_rate = get_pilot_desired_climb_rate(throttle_control);
-    target_climb_rate = constrain_float(target_climb_rate, -get_pilot_speed_dn(), g.pilot_speed_up);
 
     int16_t mid_stick = copter.get_throttle_mid();
     if (mid_stick <= 0 || mid_stick >= 1000) {
@@ -180,19 +118,11 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
         attitude_control->reset_yaw_target_and_rate();
         attitude_control->reset_rate_controller_I_terms();
         pos_control->relax_z_controller(0.0f);
-        copter.flywheel_leg.clear_ground_body_height_target();
-        fwl_ground_x_hold_inited = false;
-        fwl_ground_pilot_was_neutral = false;
-        fwl_ground_body_x_odom_reset();
         break;
 
     case AP_Motors::SpoolState::GROUND_IDLE:
         attitude_control->reset_yaw_target_and_rate();
         pos_control->relax_z_controller(0.0f);
-        copter.flywheel_leg.clear_ground_body_height_target();
-        fwl_ground_x_hold_inited = false;
-        fwl_ground_pilot_was_neutral = false;
-        fwl_ground_body_x_odom_reset();
         break;
 
     case AP_Motors::SpoolState::THROTTLE_UNLIMITED:
@@ -202,25 +132,6 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
         if (!fwl_rotor_yaw_assist) {
             attitude_control->reset_yaw_target_and_rate();
         }
-        if (!fwl_ground_z_hold) {
-            break;
-        }
-#if AP_RANGEFINDER_ENABLED
-        copter.surface_tracking.update_surface_offset();
-#endif
-        target_climb_rate = get_avoidance_adjusted_climbrate(target_climb_rate);
-        pos_control->set_pos_target_z_from_climb_rate_cm(target_climb_rate);
-        {
-            int32_t rangefinder_height_cm;
-            if (copter.get_rangefinder_height_interpolated_cm(rangefinder_height_cm)) {
-                const float z_target_delta_cm = pos_control->get_pos_target_z_cm() - inertial_nav.get_position_z_up_cm();
-                const float body_height_target_mm = copter.flywheel_leg.body_height_from_rangefinder_cm((float)rangefinder_height_cm)
-                                                    + z_target_delta_cm * 10.0f;
-                copter.flywheel_leg.set_ground_body_height_target_mm(body_height_target_mm);
-            } else {
-                copter.flywheel_leg.clear_ground_body_height_target();
-            }
-        }
         break;
 
     case AP_Motors::SpoolState::SPOOLING_UP:
@@ -229,36 +140,14 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
     }
 
     const float yaw_rate_target = fwl_rotor_yaw_assist ? copter.flywheel_leg.ground_rotor_yaw_rate_cd() : target_yaw_rate;
+    const float rotor_pitch_target = copter.flywheel_leg.ground_rotor_pitch_target_cd();
 
-    if (fwl_ground_x_pos_hold) {
-        const bool pilot_neutral = (fabsf(target_roll) < FWL_GROUND_LOITER_PILOT_NEUTRAL_CD)
-                                   && (fabsf(target_pitch) < FWL_GROUND_LOITER_PILOT_NEUTRAL_CD);
-        if (!fwl_ground_x_hold_inited) {
-            fwl_ground_body_x_odom_reset();
-            fwl_ground_body_x_reanchor();
-            fwl_ground_x_hold_inited = true;
-        } else if (pilot_neutral && !fwl_ground_pilot_was_neutral) {
-            fwl_ground_body_x_reanchor();
-        }
-        fwl_ground_pilot_was_neutral = pilot_neutral;
+    // FWL Ground 测试：取消旋翼角速度环 I 项，避免与轮腿速度环 I 项互相耦合。
+    attitude_control->reset_rate_controller_I_terms();
 
-        fwl_ground_body_x_odom_update();
-        const float pitch_cd = pilot_neutral ? fwl_ground_body_x_pitch_cd(0.0f) : target_pitch;
-        attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, pitch_cd, yaw_rate_target);
-    } else {
-        fwl_ground_x_hold_inited = false;
-        fwl_ground_pilot_was_neutral = false;
-        fwl_ground_body_x_odom_reset();
-        loiter_nav->clear_pilot_desired_acceleration();
-        attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, target_pitch, yaw_rate_target);
-    }
-
-    if (fwl_ground_z_hold) {
-        pos_control->update_z_controller();
-    } else {
-        copter.flywheel_leg.clear_ground_body_height_target();
-        attitude_control->set_throttle_out(copter.flywheel_leg.map_ground_rotor_throttle(pilot_throttle), true, g.throttle_filt);
-    }
+    loiter_nav->clear_pilot_desired_acceleration();
+    attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, rotor_pitch_target, yaw_rate_target);
+    attitude_control->set_throttle_out(copter.flywheel_leg.map_ground_rotor_throttle(pilot_throttle), true, g.throttle_filt);
 }
 
 // loiter_run - runs the loiter controller

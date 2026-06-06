@@ -122,8 +122,6 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _rotor_thrust_sum_raw(0.0f)
     , _rotor_thrust_sum_limited(0.0f)
     , _rotor_thrust_scale(1.0f)
-    , _ground_body_height_target_mm(0.0f)
-    , _ground_body_height_target_valid(false)
     , _last_touchdown_ms(0)
     , _last_unlock_ms(0)
     , _accel_z_mss(0.0f)
@@ -365,9 +363,8 @@ float AP_Fly_Wheel_Leg::update_yaw_turn_output(float dt_s)
     const float yaw_rate_target = get_radio_yaw_rate_target();
     yaw_target                  = wrap_PI(yaw_target + yaw_rate_target * dt_s);
 
-    const float yaw_error = wrap_PI(yaw_target - yaw);
-    const float turn_cmd  = _ctrl_params.yaw_p.get() * yaw_error
-        + _ctrl_params.yaw_d.get() * (yaw_rate_target - yaw_rate);
+    const float yaw_error  = wrap_PI(yaw_target - yaw);
+    const float turn_cmd   = _ctrl_params.yaw_p.get() * yaw_error + _ctrl_params.yaw_d.get() * (yaw_rate_target - yaw_rate);
     const float turn_limit = MAX(0.0f, _ctrl_params.yaw_turn_limit.get());
     _yaw_turn_output       = constrain_float(turn_cmd, -turn_limit, turn_limit);
     return _yaw_turn_output;
@@ -680,7 +677,8 @@ float AP_Fly_Wheel_Leg::get_radio_speed_target() const
     const float speed_input = constrain_float(((float)speed_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
                                               -1.0f,
                                               1.0f);
-    return speed_input * _ctrl_params.speed_limit.get();
+    const int8_t speed_dir = (_channel_params.speed_target_dir.get() < 0) ? -1 : 1;
+    return (float)speed_dir * speed_input * _ctrl_params.speed_limit.get();
 }
 
 float AP_Fly_Wheel_Leg::get_radio_height_target() const
@@ -690,8 +688,8 @@ float AP_Fly_Wheel_Leg::get_radio_height_target() const
         return FWL_LEG_HEIGHT_DEFAULT;
     }
 
-    const uint16_t height_pwm = hal.rcin->read(height_channel - 1);
-    const float height_pwm_f = constrain_float((float)height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
+    const uint16_t height_pwm   = hal.rcin->read(height_channel - 1);
+    const float    height_pwm_f = constrain_float((float)height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
 
     return linear_interpolate((float)FWL_LEG_HEIGHT_CH_MIN,
                               (float)FWL_LEG_HEIGHT_CH_MAX,
@@ -771,18 +769,13 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
     }
 
     // 高度：遥控 PWM -> 机身高度 -> 逆运动学 -> 舵机 PWM。
-    float height_pwm_cmd;
-    if (_wheel_control_mode == WheelControlMode_Ground && _ground_body_height_target_valid) {
-        height_pwm_cmd = inverse_kinematic(_ground_body_height_target_mm);
-    } else {
-        const float height_input_pwm = get_radio_height_target();
-        const float target_height_mm = linear_interpolate(body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MIN),
-                                                          body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MAX),
-                                                          height_input_pwm,
-                                                          (float)FWL_LEG_HEIGHT_CH_MIN,
-                                                          (float)FWL_LEG_HEIGHT_CH_MAX);
-        height_pwm_cmd = inverse_kinematic(target_height_mm);
-    }
+    const float  height_input_pwm         = get_radio_height_target();
+    const float  target_height_mm         = linear_interpolate(body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MIN),
+                                                      body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MAX),
+                                                      height_input_pwm,
+                                                      (float)FWL_LEG_HEIGHT_CH_MIN,
+                                                      (float)FWL_LEG_HEIGHT_CH_MAX);
+    const float  height_pwm_cmd           = inverse_kinematic(target_height_mm);
     const float  height_travel            = height_pwm_cmd - (float)FWL_LEG_PWM_LOW_SIDE_MIN;
     const int8_t servo_l_dir              = (_sys_params.SERVO_L_DIR.get() < 0) ? -1 : 1;
     const int8_t servo_r_dir              = (_sys_params.SERVO_R_DIR.get() < 0) ? -1 : 1;
@@ -857,20 +850,12 @@ float AP_Fly_Wheel_Leg::map_ground_rotor_throttle(float throttle_in) const
     return mid_throttle + (throttle - 0.5f) * 2.0f * (max_throttle - mid_throttle);
 }
 
-void AP_Fly_Wheel_Leg::set_ground_body_height_target_mm(float height_mm)
+float AP_Fly_Wheel_Leg::ground_rotor_pitch_target_cd() const
 {
-    _ground_body_height_target_mm = MAX(0.0f, height_mm);
-    _ground_body_height_target_valid = true;
-}
-
-void AP_Fly_Wheel_Leg::clear_ground_body_height_target()
-{
-    _ground_body_height_target_valid = false;
-}
-
-float AP_Fly_Wheel_Leg::body_height_from_rangefinder_cm(float rangefinder_cm) const
-{
-    return MAX(0.0f, rangefinder_cm) * 10.0f + MAX(0.0f, _sys_params.RANGEFINDER_HEIGHT_OFFSET.get());
+    if (_wheel_control_mode != WheelControlMode_Ground) {
+        return 0.0f;
+    }
+    return degrees(pitch_target) * 100.0f;
 }
 
 void AP_Fly_Wheel_Leg::apply_rotor_ground_assist()
@@ -949,14 +934,13 @@ void AP_Fly_Wheel_Leg::force_disarm_on_touchdown()
 
 float AP_Fly_Wheel_Leg::body_height_from_servo_pwm(float pwm) const
 {
-    const float angle_rad = radians((pwm - (float)FWL_SERVO_PWM_MID)
-                                    * 180.0f / ((float)FWL_SERVO_PWM_MAX - (float)FWL_SERVO_PWM_MIN));
-    const float active_len = _sys_params.ACTIVE_LEN.get();
-    const float passive_len = _sys_params.PASSIVE_LEN.get();
+    const float angle_rad       = radians((pwm - (float)FWL_SERVO_PWM_MID) * 180.0f / ((float)FWL_SERVO_PWM_MAX - (float)FWL_SERVO_PWM_MIN));
+    const float active_len      = _sys_params.ACTIVE_LEN.get();
+    const float passive_len     = _sys_params.PASSIVE_LEN.get();
     const float servo_half_span = _sys_params.SERVO_HALF_SPAN.get();
-    const float active_y = active_len * sinf(angle_rad);
-    const float passive_x = servo_half_span + active_len * cosf(angle_rad);
-    const float passive_y = safe_sqrt(MAX(0.0f, sq(passive_len) - sq(passive_x)));
+    const float active_y        = active_len * sinf(angle_rad);
+    const float passive_x       = servo_half_span + active_len * cosf(angle_rad);
+    const float passive_y       = safe_sqrt(MAX(0.0f, sq(passive_len) - sq(passive_x)));
     return active_y + passive_y + 0.5f * MAX(0.0f, _sys_params.WHEEL_DIAMETER.get());
 }
 
@@ -1020,10 +1004,10 @@ float AP_Fly_Wheel_Leg::inverse_kinematic(float target_height_mm) const
 // @Field: SpdP: Speed loop P term
 // @Field: SpdI: Speed loop I term
 // @Field: SpdO: Speed loop output in rad/s
-// @Field: PitT: Pitch loop target in radians
-// @Field: Pit: Pitch loop feedback in radians
-// @Field: RolT: Roll target in radians
-// @Field: Rol: Roll feedback in radians
+// @Field: PitT: Pitch loop target in degrees
+// @Field: Pit: Pitch loop feedback in degrees
+// @Field: RolT: Roll target in degrees
+// @Field: Rol: Roll feedback in degrees
 // @Field: RolP: Roll leg PWM correction in us
 // @Field: RateT: Pitch rate target in deg/s
 // @Field: RateO: Pitch rate PID output
@@ -1069,10 +1053,10 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
                        _ctrl_params.speed_pid.get_i(),
                        _ctrl_params.speed_pid.get_d(),
                        _speed_output,
-                       pitch_target,
-                       pitch,
-                       roll_target,
-                       roll,
+                       degrees(pitch_target),
+                       degrees(pitch),
+                       degrees(roll_target),
+                       degrees(roll),
                        _roll_balance_pwm,
                        pitch_rate_target,
                        _pitch_rate_p_term,

@@ -1343,18 +1343,7 @@ private:
     bool _precision_loiter_active; // true if user has switched on prec loiter
 #endif
 
-    bool fwl_ground_x_hold_inited = false;
-    bool fwl_ground_pilot_was_neutral = false;
-    bool fwl_body_x_odom_inited = false;
-    float fwl_body_x_odom_cm;
-    float fwl_body_x_anchor_cm;
-    Vector2f fwl_body_odom_last_ne;
-
     void run_fwl_ground_loiter(float target_roll, float target_pitch, float target_yaw_rate);
-    void fwl_ground_body_x_odom_reset();
-    void fwl_ground_body_x_odom_update();
-    void fwl_ground_body_x_reanchor();
-    float fwl_ground_body_x_pitch_cd(float pilot_pitch_cd) const;
 };
 
 
