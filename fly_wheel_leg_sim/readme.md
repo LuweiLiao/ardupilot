@@ -45,14 +45,19 @@ cd ~/ardupilot
 ```bash
 cd ~/uavros_ws
 source devel/setup.bash
-roslaunch uav_gazebo spawn.launch world:=$(rospack find uav_gazebo)/worlds/fly_wheel_leg.world
+roslaunch uav_gazebo spawn.launch world_name:=fly_wheel_leg
 ```
 
 **终端 2：启动 ArduPilot SITL**
 ```bash
 cd ~/ardupilot/fly_wheel_leg_sim
-../Tools/autotest/sim_vehicle.py -v ArduCopter -f gazebo-iris --console --add-param=fly_wheel_leg.param
+../Tools/autotest/sim_vehicle.py -v ArduCopter -f gazebo-iris --console \
+  --add-param=fly_wheel_leg.param \
+  -A "--serial7 udpclient:127.0.0.1:9020"
 ```
+
+`SERIAL7` 用于虚拟 UART 轮速反馈。Gazebo 插件监听 `9020`，收到 ArduPilot
+的串口握手后回发 `0xA5 0x5A + left_rate + right_rate` 轮速帧。
 
 ## 控制逻辑（当前：腿长 IK + 轮子双环 PID 平衡）
 

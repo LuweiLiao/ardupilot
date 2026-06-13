@@ -11,6 +11,7 @@
 #include <AP_RangeFinder/AP_RangeFinder_Backend.h>
 #include <GCS_MAVLink/GCS.h>
 #include <RC_Channel/RC_Channel.h>
+#include <cstring>
 
 namespace {
 
@@ -40,6 +41,22 @@ constexpr uint16_t FWL_RC_DEADZONE           = 20;
 constexpr uint8_t  FWL_ROTOR_MOTOR_COUNT     = 4; // 当前轮腿机为四旋翼，AP_Motors 回调数组长度可能大于实际电机数
 constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
+
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+constexpr uint8_t  FWL_WHEEL_UART_PORT       = 7;
+constexpr uint8_t  FWL_WHEEL_UART_HEADER0    = 0xA5;
+constexpr uint8_t  FWL_WHEEL_UART_HEADER1    = 0x5A;
+constexpr uint32_t FWL_WHEEL_UART_TIMEOUT_MS = 100;
+constexpr uint32_t FWL_WHEEL_UART_HANDSHAKE_MS = 100;
+
+uint16_t wheel_speed_cmd_to_pwm(float speed_cmd_rad_s, float speed_limit_rad_s)
+{
+    const float limit = MAX(1.0f, fabsf(speed_limit_rad_s));
+    const float norm = constrain_float(speed_cmd_rad_s / limit, -1.0f, 1.0f);
+    const int16_t pwm = (int16_t)lrintf((float)FWL_PWM_MIDDLE + norm * (float)(FWL_PWM_MAX - FWL_PWM_MIDDLE));
+    return (uint16_t)constrain_int16(pwm, FWL_PWM_MIN, FWL_PWM_MAX);
+}
+#endif
 
 } // namespace
 
@@ -129,6 +146,17 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _down_rf_cm(0)
     , _down_rf_healthy(false)
     , _down_rf_cm_filt(0.0f)
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    , _wheel_uart(nullptr)
+    , _wheel_uart_parse_state(0)
+    , _wheel_uart_payload {}
+    , _wheel_uart_payload_ofs(0)
+    , _wheel_uart_last_ms(0)
+    , _wheel_uart_last_handshake_ms(0)
+    , _wheel_uart_last_debug_ms(0)
+    , _wheel_uart_rx_bytes(0)
+    , _wheel_uart_frames(0)
+#endif
     , _damiao_can(nullptr)
 {
     AP_Param::setup_object_defaults(this, var_info);
@@ -150,7 +178,13 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors, RangeFinder& 
     static_cast<AP_MotorsMulticopter&>(motors).set_thrust_compensation_callback(
         FUNCTOR_BIND_MEMBER(&AP_Fly_Wheel_Leg::limit_rotor_ground_thrust, void, float*, uint8_t));
 
-#if HAL_MAX_CAN_PROTOCOL_DRIVERS
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    _wheel_uart = hal.serial(FWL_WHEEL_UART_PORT);
+    if (_wheel_uart != nullptr) {
+        _wheel_uart->begin(115200);
+    }
+    hal.console->printf("[FWL] SITL wheel outputs use SRV_Channel\n");
+#elif HAL_MAX_CAN_PROTOCOL_DRIVERS
     _damiao_can = NEW_NOTHROW AP_Fly_Wheel_Leg_DamiaoCAN(_damiao_params);
     if (_damiao_can == nullptr) {
         hal.console->printf("[FWL] Failed to allocate Damiao CAN driver\n");
@@ -597,11 +631,105 @@ void AP_Fly_Wheel_Leg::update_wheel_air_state(bool wheel_control_enabled, bool f
     }
 }
 
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+void AP_Fly_Wheel_Leg::read_wheel_uart()
+{
+    if (_wheel_uart == nullptr) {
+        return;
+    }
+
+    const uint32_t now_ms = AP_HAL::millis();
+    if (now_ms - _wheel_uart_last_handshake_ms >= FWL_WHEEL_UART_HANDSHAKE_MS) {
+        const uint8_t handshake = 0x55;
+        _wheel_uart->write(&handshake, 1);
+        _wheel_uart_last_handshake_ms = now_ms;
+    }
+
+    uint32_t nbytes = MIN(_wheel_uart->available(), 64U);
+    while (nbytes-- > 0) {
+        const int16_t c = _wheel_uart->read();
+        if (c < 0) {
+            break;
+        }
+
+        const uint8_t b = (uint8_t)c;
+        _wheel_uart_rx_bytes++;
+        switch (_wheel_uart_parse_state) {
+        case 0:
+            _wheel_uart_parse_state = (b == FWL_WHEEL_UART_HEADER0) ? 1 : 0;
+            break;
+        case 1:
+            if (b == FWL_WHEEL_UART_HEADER1) {
+                _wheel_uart_parse_state = 2;
+                _wheel_uart_payload_ofs = 0;
+            } else {
+                _wheel_uart_parse_state = (b == FWL_WHEEL_UART_HEADER0) ? 1 : 0;
+            }
+            break;
+        case 2:
+            _wheel_uart_payload[_wheel_uart_payload_ofs++] = b;
+            if (_wheel_uart_payload_ofs >= sizeof(_wheel_uart_payload)) {
+                float left_rate;
+                float right_rate;
+                memcpy(&left_rate, &_wheel_uart_payload[0], sizeof(left_rate));
+                memcpy(&right_rate, &_wheel_uart_payload[4], sizeof(right_rate));
+                if (isfinite(left_rate) && isfinite(right_rate)) {
+                    const int8_t tire_l_dir = _sys_params.TIRE_L_DIR.get();
+                    const int8_t tire_r_dir = _sys_params.TIRE_R_DIR.get();
+                    _left_wheel_speed_body = (float)tire_l_dir * left_rate;
+                    _right_wheel_speed_body = (float)tire_r_dir * right_rate;
+                    _wheel_uart_last_ms = now_ms;
+                    _wheel_uart_frames++;
+                }
+                _wheel_uart_parse_state = 0;
+                _wheel_uart_payload_ofs = 0;
+            }
+            break;
+        default:
+            _wheel_uart_parse_state = 0;
+            _wheel_uart_payload_ofs = 0;
+            break;
+        }
+    }
+}
+#endif
+
 float AP_Fly_Wheel_Leg::get_body_wheel_speed()
 {
     float   wheel_speed_sum = 0.0f;
     uint8_t wheel_count     = 0;
 
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    read_wheel_uart();
+    const uint32_t now_ms = AP_HAL::millis();
+    const bool wheel_uart_fresh = _wheel_uart_last_ms != 0 &&
+        now_ms - _wheel_uart_last_ms <= FWL_WHEEL_UART_TIMEOUT_MS;
+    if (wheel_uart_fresh) {
+        wheel_speed_sum += _left_wheel_speed_body;
+        wheel_speed_sum += _right_wheel_speed_body;
+        wheel_count = 2;
+    } else {
+        _left_wheel_speed_body = 0.0f;
+        _right_wheel_speed_body = 0.0f;
+    }
+    if (now_ms - _wheel_uart_last_debug_ms >= 1000) {
+        if (wheel_uart_fresh) {
+            GCS_SEND_TEXT(MAV_SEVERITY_NOTICE,
+                          "[FWL] wheel uart l=%.3f r=%.3f frames=%lu",
+                          (double)_left_wheel_speed_body,
+                          (double)_right_wheel_speed_body,
+                          (unsigned long)_wheel_uart_frames);
+        } else {
+            const uint32_t age_ms = _wheel_uart_last_ms == 0 ? 0 : now_ms - _wheel_uart_last_ms;
+            GCS_SEND_TEXT(MAV_SEVERITY_NOTICE,
+                          "[FWL] wheel uart waiting rx=%lu frames=%lu age=%lu",
+                          (unsigned long)_wheel_uart_rx_bytes,
+                          (unsigned long)_wheel_uart_frames,
+                          (unsigned long)age_ms);
+        }
+        _wheel_uart_last_debug_ms = now_ms;
+    }
+#else
     const int8_t tire_l_dir = _sys_params.TIRE_L_DIR.get();
     const int8_t tire_r_dir = _sys_params.TIRE_R_DIR.get();
 
@@ -622,6 +750,7 @@ float AP_Fly_Wheel_Leg::get_body_wheel_speed()
             _right_wheel_speed_body = 0.0f;
         }
     }
+#endif
 #endif
 
     return (wheel_count > 0) ? (wheel_speed_sum / (float)wheel_count) : 0.0f;
@@ -814,6 +943,20 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
 
 void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)
 {
+    const int8_t tire_l_dir            = _sys_params.TIRE_L_DIR.get();
+    const int8_t tire_r_dir            = _sys_params.TIRE_R_DIR.get();
+    const float  left_motor_speed_cmd  = _left_wheel_speed_cmd * (float)tire_l_dir;
+    const float  right_motor_speed_cmd = _right_wheel_speed_cmd * (float)tire_r_dir;
+
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    const float speed_limit = _damiao_params.vel_max.get();
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l,
+                                 wheel_output_enabled ? wheel_speed_cmd_to_pwm(left_motor_speed_cmd, speed_limit) : FWL_PWM_MIDDLE);
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r,
+                                 wheel_output_enabled ? wheel_speed_cmd_to_pwm(right_motor_speed_cmd, speed_limit) : FWL_PWM_MIDDLE);
+    return;
+#endif
+
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS
     if (_damiao_can == nullptr) {
         return;
@@ -824,10 +967,6 @@ void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)
         return;
     }
 
-    const int8_t tire_l_dir            = _sys_params.TIRE_L_DIR.get();
-    const int8_t tire_r_dir            = _sys_params.TIRE_R_DIR.get();
-    const float  left_motor_speed_cmd  = _left_wheel_speed_cmd * (float)tire_l_dir;
-    const float  right_motor_speed_cmd = _right_wheel_speed_cmd * (float)tire_r_dir;
     _damiao_can->send_speed(left_motor_speed_cmd, right_motor_speed_cmd);
 #else
     (void)wheel_output_enabled;
@@ -996,21 +1135,23 @@ float AP_Fly_Wheel_Leg::inverse_kinematic(float target_height_mm) const
     return (fabsf(candidate_a_pwm - clamped_a_pwm) <= fabsf(candidate_b_pwm - clamped_b_pwm)) ? clamped_a_pwm : clamped_b_pwm;
 }
 
-// @LoggerMessage: FWLD
+// @LoggerMessage: FWLS
 // @Description: FlyWheelLeg speed and pitch loop debug data for balance tuning
 // @Field: TimeUS: Time since system startup
-// @Field: SpdT: Speed loop target in rad/s
+// @Field: SpT: Speed loop target in rad/s
 // @Field: Spd: Speed loop feedback in rad/s
-// @Field: SpdP: Speed loop P term
-// @Field: SpdI: Speed loop I term
-// @Field: SpdO: Speed loop output in rad/s
-// @Field: PitT: Pitch loop target in degrees
+// @Field: SpP: Speed loop P term
+// @Field: SpI: Speed loop I term
+// @Field: SpD: Speed loop D term
+// @Field: SpO: Speed loop output in rad/s
+// @Field: PtT: Pitch loop target in degrees
 // @Field: Pit: Pitch loop feedback in degrees
-// @Field: RolT: Roll target in degrees
-// @Field: Rol: Roll feedback in degrees
-// @Field: RolP: Roll leg PWM correction in us
-// @Field: RateT: Pitch rate target in deg/s
-// @Field: RateO: Pitch rate PID output
+// @Field: RtT: Pitch rate target in deg/s
+// @Field: RtO: Pitch rate PID output
+// @Field: Rate: Pitch rate feedback in deg/s
+// @LoggerMessage: FWLW
+// @Description: FlyWheelLeg wheel command and state debug data
+// @Field: TimeUS: Time since system startup
 // @Field: CmdL: Left wheel command in rad/s
 // @Field: CmdR: Right wheel command in rad/s
 // @Field: Mode: Wheel control mode, 0=stop, 1=ground, 2=flight
@@ -1039,13 +1180,13 @@ float AP_Fly_Wheel_Leg::inverse_kinematic(float target_height_mm) const
 // @Field: MidT: Mapped throttle at stick center
 void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
 {
-#if HAL_LOGGING_ENABLED
+#if HAL_LOGGING_ENABLED && CONFIG_HAL_BOARD != HAL_BOARD_SITL
     const bool     range_blocked   = flight_wheel_range_blocked();
     const uint32_t now_ms          = AP_HAL::millis();
     const bool     integrator_hold = flight_integrator_hold(now_ms) || unlock_integrator_hold(now_ms);
-    AP::logger().Write("FWLD",
-                       "TimeUS,SpdT,Spd,SpdP,SpdI,SpdD,SpdO,PitT,Pit,RolT,Rol,RolP,RateT,RateO,Rate,CmdL,CmdR,Mode,Rf,RfF,RfOK,AccZ,AzG,Air,RBlk,IHold",
-                       "Qfffffffffffffffffffffffff",
+    AP::logger().Write("FWLS",
+                       "TimeUS,SpT,Spd,SpP,SpI,SpD,SpO,PtT,Pit,RtT,RtO,Rate",
+                       "Qfffffffffff",
                        now_us,
                        wheel_speed_target,
                        wheel_speed,
@@ -1055,12 +1196,13 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
                        _speed_output,
                        degrees(pitch_target),
                        degrees(pitch),
-                       degrees(roll_target),
-                       degrees(roll),
-                       _roll_balance_pwm,
                        pitch_rate_target,
                        _pitch_rate_p_term,
-                       degrees(pitch_rate),
+                       degrees(pitch_rate));
+    AP::logger().Write("FWLW",
+                       "TimeUS,CmdL,CmdR,Mode,Rf,RfF,RfOK,AccZ,AzG,Air,RBlk,IHold",
+                       "Qfffffffffff",
+                       now_us,
                        _left_wheel_speed_cmd,
                        _right_wheel_speed_cmd,
                        (float)_wheel_control_mode,
@@ -1073,7 +1215,7 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
                        range_blocked ? 1.0f : 0.0f,
                        integrator_hold ? 1.0f : 0.0f);
     AP::logger().Write("FWLR",
-                       "TimeUS,Raw1,Raw2,Raw3,Raw4,RawS,Lim1,Lim2,Lim3,Lim4,LimS,Scl,MidT",
+                       "TimeUS,R1,R2,R3,R4,RS,L1,L2,L3,L4,LS,Scl,Mid",
                        "Qffffffffffff",
                        now_us,
                        _rotor_thrust_raw[0],

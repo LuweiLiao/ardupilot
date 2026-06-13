@@ -2,6 +2,7 @@
 
 #include "AP_Fly_Wheel_Leg_Param.h"
 #include <AP_AHRS/AP_AHRS_View.h>
+#include <AP_HAL/AP_HAL.h>
 #include <AP_HAL/AP_HAL_Boards.h>
 #include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
@@ -149,6 +150,18 @@ private:
     float    _down_rf_cm_filt;
     LowPassFilterFloat _rf_lpf;
 
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    AP_HAL::UARTDriver *_wheel_uart;
+    uint8_t _wheel_uart_parse_state;
+    uint8_t _wheel_uart_payload[8];
+    uint8_t _wheel_uart_payload_ofs;
+    uint32_t _wheel_uart_last_ms;
+    uint32_t _wheel_uart_last_handshake_ms;
+    uint32_t _wheel_uart_last_debug_ms;
+    uint32_t _wheel_uart_rx_bytes;
+    uint32_t _wheel_uart_frames;
+#endif
+
     AP_Fly_Wheel_Leg_DamiaoCAN* _damiao_can;
 
     // 参数组
@@ -180,6 +193,9 @@ private:
     void     write_log_if_needed(uint64_t now_us);
     void     write_leg_pwm_outputs();
     float    get_body_wheel_speed();
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    void     read_wheel_uart();
+#endif
     float    get_radio_pitch_target() const;
     float    get_radio_roll_target() const;
     float    get_radio_speed_target() const;

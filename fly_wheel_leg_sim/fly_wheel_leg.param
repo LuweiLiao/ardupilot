@@ -1,54 +1,44 @@
-# 飞行轮腿机器人 (Fly Wheel Leg) ArduPilot SITL 参数文件
-# 用法：../Tools/autotest/sim_vehicle.py -v ArduCopter -f gazebo-iris --console --add-param=fly_wheel_leg.param
+# Fly Wheel Leg ArduPilot SITL parameters
+# Usage:
+#   ../Tools/autotest/sim_vehicle.py -v ArduCopter -f gazebo-iris --console --add-param=fly_wheel_leg.param
 #
-# Gazebo 插件通道映射 (ArduRotorFlyWheelLeg.cc)：
-#   channel 0-3  (SERVO1-4)  : motor_start=0,  motor_num=4      → 四旋翼螺旋桨
-#   channel 4-7  (SERVO5-8)  : active_rod_start=4, cmd_num=4    → 四个主动杆关节位置
-#   channel 8-9  (SERVO9-10) : tire_start=8,   tire_num=2       → 驱动轮扭矩（左/右）
+# Gazebo plugin channel layout:
+#   SERVO1-4  -> rotor motorSpeed[0..3]
+#   SERVO5-8  -> active_rod motorSpeed[4..7]
+#   SERVO9-10 -> tire motorSpeed[8..9]
 
-# ============================================================
-# 机架类型：四旋翼 X 型（gazebo-iris 默认布局）
-# ============================================================
+# Frame and relaxed SITL arming checks
 FRAME_CLASS,1
 FRAME_TYPE,1
-
-# ============================================================
-# 解锁配置（仿真中放松检查）
-# ============================================================
 ARMING_CHECK,0
 ARMING_RUDDER,2
 BRD_SAFETY_DEFLT,0
 FS_THR_ENABLE,0
 FS_GCS_ENABLE,0
 
-# ============================================================
-# 飞行模式（默认 Stabilize）
-# ============================================================
+# Default mode: Stabilize
 FLTMODE1,0
 FLTMODE2,0
 
-# ============================================================
-# Servo 功能分配
-# SERVO1-4  → 电机（由 ArduCopter 姿态控制器自动管理）
-# SERVO5    → k_flywheel_leg_rb (170)：右后腿主动杆关节，对应 active_rod_joint_0
-# SERVO6    → k_flywheel_leg_lb (172)：左后腿主动杆关节，对应 active_rod_joint_1
-# SERVO7    → k_flywheel_leg_lf (171)：左前腿主动杆关节，对应 active_rod_joint_2
-# SERVO8    → k_flywheel_leg_rf (169)：右前腿主动杆关节，对应 active_rod_joint_3
-# SERVO9    → k_flywheel_leg_tire_l (173)：左驱动轮扭矩，对应 tire channel 8
-# SERVO10   → k_flywheel_leg_tire_r (174)：右驱动轮扭矩，对应 tire channel 9
-# ============================================================
+# Servo function mapping for Gazebo forward path
 SERVO1_FUNCTION,33
 SERVO2_FUNCTION,34
 SERVO3_FUNCTION,35
 SERVO4_FUNCTION,36
-SERVO5_FUNCTION,170
-SERVO6_FUNCTION,172
-SERVO7_FUNCTION,171
-SERVO8_FUNCTION,169
+SERVO5_FUNCTION,169
+SERVO6_FUNCTION,170
+SERVO7_FUNCTION,172
+SERVO8_FUNCTION,171
 SERVO9_FUNCTION,173
 SERVO10_FUNCTION,174
+SERVO11_FUNCTION,-1
+SERVO12_FUNCTION,-1
+SERVO13_FUNCTION,0
+SERVO14_FUNCTION,0
+SERVO15_FUNCTION,0
+SERVO16_FUNCTION,0
 
-# 腿关节 PWM 范围（±120° → 1000~2000 us，与插件 SCALE=120/57.3 对应）
+# Active rod PWM range
 SERVO5_MIN,1000
 SERVO5_MAX,2000
 SERVO5_TRIM,1500
@@ -62,7 +52,7 @@ SERVO8_MIN,1000
 SERVO8_MAX,2000
 SERVO8_TRIM,1500
 
-# 驱动轮扭矩 PWM 范围（对应 ±tire_force_max=12.5 Nm）
+# Tire command PWM range
 SERVO9_MIN,1000
 SERVO9_MAX,2000
 SERVO9_TRIM,1500
@@ -70,75 +60,88 @@ SERVO10_MIN,1000
 SERVO10_MAX,2000
 SERVO10_TRIM,1500
 
-# ============================================================
-# FWL_ 飞轮腿控制参数
-# ============================================================
-FWL_ENABLE,1
+# FWL channel configuration. Keep mode unlocked in SITL unless a channel is assigned.
+FWL_CH_LOCK_CH,-1
+FWL_CH_HEG_CH,8
+FWL_CH_SPD_CH,2
+FWL_CH_SPD_DIR,-1
+FWL_CH_TUN_CH,4
+FWL_CH_MIX_CH,7
+FWL_CH_PIT_CH,-1
+FWL_CH_ROL_CH,-1
+FWL_CH_RLFT_CH,10
+FWL_CH_PWM_MIN,1000
+FWL_CH_PWM_MAX,2000
 
-# 双环 PID 增益
-# 内环: pitch -> torque
-# 外环: wheel_speed -> pitch_target
-FWL_CTL_PD_P,4.0
-FWL_CTL_PD_I,0.2
-FWL_CTL_PD_D,0.8
-FWL_CTL_SPD_P,0.5
-FWL_CTL_SPD_I,0.1
-FWL_CTL_SPD_D,0.02
-FWL_CTL_ANG_LIM,10.0
+# FWL balance and leg-control parameters
+FWL_CTL_PIT_P,8
+FWL_CTL_PIT_LIM,30
+FWL_CTL_RAT_P,0.16
+FWL_CTL_RAT_I,0.01
+FWL_CTL_RAT_D,0.00008
+FWL_CTL_RAT_FLTE,3
+FWL_CTL_RAT_IMAX,30
+FWL_CTL_SPD_P,0.03
+FWL_CTL_SPD_I,0.06
+FWL_CTL_SPD_D,0.0001
+FWL_CTL_SPD_FLTE,20
+FWL_CTL_SPD_FLTD,10
+FWL_CTL_SPD_IMAX,30
+FWL_CTL_SPD_LIM,15
+FWL_CTL_TUN_LIM,100
+FWL_CTL_LEG_D,1
+FWL_CTL_LEG_PWM,300
+FWL_CTL_LEG_DIR,1
+FWL_CTL_MIX_RAT,1
+FWL_CTL_ROL_P,10
+FWL_CTL_ROL_FLTT,10
+FWL_CTL_ROL_FLTE,10
+FWL_CTL_ROL_FLTD,10
+FWL_CTL_ROL_LIM,30
+FWL_CTL_ROL_PWM,200
+FWL_CTL_ROL_DIR,1
+FWL_CTL_MID_THR,0.15
+FWL_CTL_MAX_THR,0.3
+FWL_CTL_RLFT_DIR,1
+FWL_CTL_YAW_P,30
+FWL_CTL_YAW_D,0.2
+FWL_CTL_YAW_LIM,30
 
-# 通道配置
-# 当前默认配置：
-# CH8(油门) -> 前进/后退目标轮速
-# CH6(俯仰) -> 暂未使用
-# CH7(偏航) -> 差速转向目标
-FWL_CH_THR,8
-# 基准机体高度，定义为轮轴中心相对机体参考原点的 z 轴投影绝对值
-FWL_CH_HGH,80.0
-FWL_CH_LIFT,0.0
-FWL_CH_PIT,6
-FWL_CH_YAW,7
-FWL_CH_MODE,-1
-FWL_CH_PIT_MX,0.0
-FWL_CH_SPD_MX,4.0
-FWL_CH_YAW_MX,0.0
-FWL_CH_YAWR_MX,1.5
-FWL_CH_TURN_K,0.0
-FWL_CH_T_MAX,3.5
-FWL_CH_W_RAD,0.0625
-FWL_CH_PWM_MIN,1000.0
-FWL_CH_PWM_MAX,2000.0
-FWL_CH_ENC_EN,1
+# Disable flight/landing wheel state detection while testing only the forward path.
+FWL_CTL_AIR_EN,0
+FWL_CTL_FL_RF_CM,22
+FWL_CTL_AIR_CM,50
+FWL_CTL_AIR_Z_G,1.2
+FWL_CTL_AIR_TD_G,1.3
+FWL_CTL_TD_AZ_M,15
+FWL_CTL_TD_I_MS,3000
+FWL_CTL_UNL_I_MS,3000
+FWL_CTL_RF_HZ,0
 
-# SITL Gazebo 真实轮关节编码器（速度环需要轮速反馈）
-WENC_TYPE,11
-WENC_RADIUS,0.0625
-WENC_POS_Y,-0.143
-WENC2_TYPE,11
-WENC2_RADIUS,0.0625
-WENC2_POS_Y,0.143
-
-# 机构参数（五连杆）
-FWL_SYS_BASE_D,60.8
-FWL_SYS_ACT_L,120.0
-FWL_SYS_ACT_R,120.0
-FWL_SYS_PAS_L,180.0
-FWL_SYS_PAS_R,180.0
-FWL_SYS_FOOT_X,0.0
-FWL_SYS_S_L_DIR,1
+# Mechanism parameters
+FWL_SYS_ACT_LEN,120
+FWL_SYS_PAS_LEN,180
+FWL_SYS_SRV_HALF,24.25
+FWL_SYS_WHL_DIA,125
+FWL_SYS_S_DIR,1
 FWL_SYS_S_R_DIR,1
 FWL_SYS_S_L_OFS,0
 FWL_SYS_S_R_OFS,0
-# 轮子扭矩方向（左=1, 右=-1）
 FWL_SYS_T_L_DIR,1
 FWL_SYS_T_R_DIR,-1
 
-# ============================================================
-# EKF3（使用GPS，适合无重力/零漂移仿真环境）
-# ============================================================
+# Damiao parameters are kept for real-robot builds; SITL does not initialise CAN.
+FWL_DM_L_ID,1
+FWL_DM_R_ID,2
+FWL_DM_VEL_MX,30
+FWL_DM_FB_TO,100
+
+# Keep wheel encoder disabled for the first forward-chain test.
+WENC_TYPE,0
+WENC2_TYPE,0
+
+# EKF3 with SITL/Gazebo defaults
 EK2_ENABLE,0
 EK3_ENABLE,1
 AHRS_EKF_TYPE,3
-EK3_SRC1_POSXY,3
-EK3_SRC1_VELXY,3
-EK3_SRC1_POSZ,1
 GPS1_TYPE,1
