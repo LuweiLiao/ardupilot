@@ -118,6 +118,7 @@ private:
     float    wheel_speed;        // 机体前进方向平均轮速 (rad/s)
     bool     initialised;
     uint64_t _last_log_us;            // 上次 FWLD 日志时间
+    uint32_t _last_rf_debug_ms;       // 测距仪调试打印节流
     float    _left_wheel_speed_body;  // 左轮反馈，机体前进方向为正 (rad/s)
     float    _right_wheel_speed_body; // 右轮反馈，机体前进方向为正 (rad/s)
     float    _left_wheel_speed_cmd;   // 左轮命令，机体前进方向为正 (rad/s)

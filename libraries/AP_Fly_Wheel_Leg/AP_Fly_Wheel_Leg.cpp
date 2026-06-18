@@ -121,6 +121,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , wheel_speed(0.0f)
     , initialised(false)
     , _last_log_us(0)
+    , _last_rf_debug_ms(0)
     , _left_wheel_speed_body(0.0f)
     , _right_wheel_speed_body(0.0f)
     , _left_wheel_speed_cmd(0.0f)
@@ -520,9 +521,11 @@ void AP_Fly_Wheel_Leg::update_rangefinder_feedback(float dt_s)
 {
     _down_rf_cm      = 0;
     _down_rf_healthy = false;
+    AP_RangeFinder_Backend *rf_backend = nullptr;
 
     if (_rangefinder != nullptr) {
-        const AP_RangeFinder_Backend* sensor = _rangefinder->get_backend(0);
+        rf_backend = _rangefinder->get_backend(0);
+        const AP_RangeFinder_Backend* sensor = rf_backend;
         if (sensor != nullptr) {
             const RangeFinder::Status rf_status = sensor->status();
             _down_rf_healthy                    = rf_status == RangeFinder::Status::Good;
@@ -544,6 +547,40 @@ void AP_Fly_Wheel_Leg::update_rangefinder_feedback(float dt_s)
     } else {
         _rf_lpf.reset(0.0f);
         _down_rf_cm_filt = 0.0f;
+    }
+
+    const uint32_t now_ms = AP_HAL::millis();
+    if (now_ms - _last_rf_debug_ms >= 1000U) {
+        _last_rf_debug_ms = now_ms;
+        if (rf_backend == nullptr) {
+            hal.console->printf("[FWL][RF] backend0=null\r\n");
+        } else {
+            const char *status_str = "Unknown";
+            switch (rf_backend->status()) {
+            case RangeFinder::Status::NotConnected:
+                status_str = "NotConnected";
+                break;
+            case RangeFinder::Status::NoData:
+                status_str = "NoData";
+                break;
+            case RangeFinder::Status::OutOfRangeLow:
+                status_str = "OutLow";
+                break;
+            case RangeFinder::Status::OutOfRangeHigh:
+                status_str = "OutHigh";
+                break;
+            case RangeFinder::Status::Good:
+                status_str = "Good";
+                break;
+            }
+
+            hal.console->printf("[FWL][RF] type=%u status=%s raw_cm=%u filt_cm=%.1f healthy=%u\r\n",
+                                 (unsigned)rf_backend->allocated_type(),
+                                 status_str,
+                                 (unsigned)_down_rf_cm,
+                                 (double)_down_rf_cm_filt,
+                                 _down_rf_healthy ? 1U : 0U);
+        }
     }
 }
 
