@@ -21,7 +21,12 @@ constexpr uint32_t FWL_ANGLE_LOOP_PERIOD_US = 2500U;  // 角度慢环 400Hz，�
 
 constexpr uint16_t FWL_PWM_MIN               = 1000;
 constexpr uint16_t FWL_PWM_MIDDLE            = 1500; // 遥控杆量中位
-constexpr uint16_t FWL_LEG_HEIGHT_DEFAULT    = 1600; // 未配置 HEG_CH 时回退 (us)
+constexpr uint16_t FWL_LEG_HEIGHT_DEFAULT    =
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    1500; // 仿真未配置 HEG_CH 时回到主动杆中位
+#else
+    1600; // 实物未配置 HEG_CH 时回退 (us)
+#endif
 constexpr uint16_t FWL_LEG_HEIGHT_CH_MIN     = 1400; // 高度通道输入下限 (us)
 constexpr uint16_t FWL_LEG_HEIGHT_CH_MAX     = 2000; // 高度通道输入上限 (us)
 constexpr uint16_t FWL_LEG_HEIGHT_MIRROR_CTR = 1500; // lf/rb 与 lb/rf 镜像中心 (us)
@@ -820,13 +825,18 @@ float AP_Fly_Wheel_Leg::get_radio_height_target() const
     const uint16_t height_pwm   = hal.rcin->read(height_channel - 1);
     const float    height_pwm_f = constrain_float((float)height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
 
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    return height_pwm_f;
+#else
     return linear_interpolate((float)FWL_LEG_HEIGHT_CH_MIN,
                               (float)FWL_LEG_HEIGHT_CH_MAX,
                               height_pwm_f,
                               (float)FWL_PWM_MIN,
                               (float)FWL_PWM_MAX);
+#endif
 }
 
+#if CONFIG_HAL_BOARD != HAL_BOARD_SITL
 float AP_Fly_Wheel_Leg::get_radio_right_leg_lift_offset_pwm() const
 {
     const int8_t lift_channel = _channel_params.right_leg_lift_channel.get();
@@ -843,6 +853,7 @@ float AP_Fly_Wheel_Leg::get_radio_right_leg_lift_offset_pwm() const
     const int8_t lift_dir = (_ctrl_params.right_leg_lift_dir.get() < 0) ? -1 : 1;
     return (mapped_pwm - (float)FWL_LEG_HEIGHT_MIRROR_CTR) * (float)lift_dir;
 }
+#endif
 
 bool AP_Fly_Wheel_Leg::get_radio_balance_mix_enabled() const
 {
@@ -862,6 +873,7 @@ bool AP_Fly_Wheel_Leg::get_radio_balance_mix_enabled() const
 void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
 {
     // 直接 PWM 主动杆控制：高度通道给基准 PWM，左右方向/中心偏移用于机械校准。
+#if CONFIG_HAL_BOARD != HAL_BOARD_SITL
     const float left_rear_center_pwm   = (float)FWL_LEG_PWM_HIGH_SIDE_CTR + _sys_params.SERVO_L_OFS.get(); // lb
     const float left_front_center_pwm  = (float)FWL_LEG_PWM_LOW_SIDE_CTR + _sys_params.SERVO_L_OFS.get();  // lf
     const float right_front_center_pwm = (float)FWL_LEG_PWM_HIGH_SIDE_CTR + _sys_params.SERVO_R_OFS.get(); // rf
@@ -875,29 +887,83 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
         const float cap = MIN(max_pwm, leg_max_pwm);
         return (uint16_t)constrain_float(pwm, leg_min_pwm, cap);
     };
+#endif
 
     if (_wheel_control_mode == WheelControlMode_Flight) {
         _leg_balance_pwm         = 0.0f;
         _leg_pid_saturated_last  = false;
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+        const auto clamp_sitl_leg_pwm = [](float pwm) {
+            return (uint16_t)constrain_float(pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
+        };
+        const float left_lb_out  = (float)FWL_PWM_MIDDLE + _sys_params.SERVO_L_OFS.get();
+        const float left_lf_out  = (float)FWL_PWM_MIDDLE + _sys_params.SERVO_L_OFS.get();
+        const float right_front_center_pwm_flight = (float)FWL_PWM_MIDDLE + _sys_params.SERVO_R_OFS.get();
+#else
         const float left_lb_out  = (float)clamp_high_side_pwm(left_rear_center_pwm);
         const float left_lf_out  = (float)clamp_low_side_pwm(left_front_center_pwm);
         const float left_cap_pwm = MAX(left_lb_out, left_lf_out);
+        const float right_front_center_pwm_flight = right_front_center_pwm;
+#endif
 
-        // Flight 档左腿固定中位；RLFT 与 Ground 相同：rf 减偏移，rb 与 rf 关于 1500 镜像
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+        const float rf_out_pwm = right_front_center_pwm_flight;
+#else
         _right_leg_lift_pwm    = get_radio_right_leg_lift_offset_pwm();
-        const float rf_out_pwm = right_front_center_pwm - _right_leg_lift_pwm;
+        const float rf_out_pwm = right_front_center_pwm_flight - _right_leg_lift_pwm;
+#endif
         const float rb_out_pwm = (float)(2U * FWL_LEG_HEIGHT_MIRROR_CTR) - rf_out_pwm;
 
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, clamp_sitl_leg_pwm(left_lb_out));
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, clamp_sitl_leg_pwm(left_lf_out));
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, clamp_sitl_leg_pwm(rb_out_pwm));
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, clamp_sitl_leg_pwm(rf_out_pwm));
+#else
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, (uint16_t)left_lb_out);
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, (uint16_t)left_lf_out);
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb,
                                      clamp_right_leg_pwm(rb_out_pwm, left_cap_pwm, (float)FWL_LEG_PWM_LOW_SIDE_MIN, (float)FWL_LEG_PWM_LOW_SIDE_MAX));
         SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf,
                                      clamp_right_leg_pwm(rf_out_pwm, left_cap_pwm, (float)FWL_LEG_PWM_HIGH_SIDE_MIN, (float)FWL_LEG_PWM_HIGH_SIDE_MAX));
+#endif
         return;
     }
 
-    // 高度：遥控 PWM -> 机身高度 -> 逆运动学 -> 舵机 PWM。
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    // 仿真主动杆以 1500us 为统一中位，直接由高度通道偏移生成四路 PWM。
+    const float  height_pwm_cmd           = get_radio_height_target();
+    const float  height_travel            = height_pwm_cmd - (float)FWL_PWM_MIDDLE;
+    const int8_t servo_l_dir              = (_sys_params.SERVO_L_DIR.get() < 0) ? -1 : 1;
+    const int8_t servo_r_dir              = (_sys_params.SERVO_R_DIR.get() < 0) ? -1 : 1;
+    const auto   clamp_sitl_leg_pwm       = [](float pwm) {
+        return (uint16_t)constrain_float(pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
+    };
+    const auto low_side_pwm_from_height = [](float travel, int8_t dir, float ofs) -> float {
+        if (dir > 0) {
+            return (float)FWL_PWM_MIDDLE + ofs + travel;
+        }
+        return (float)FWL_PWM_MIDDLE + ofs - travel;
+    };
+    const auto high_side_pwm_from_height = [](float travel, int8_t dir, float ofs) -> float {
+        if (dir > 0) {
+            return (float)FWL_PWM_MIDDLE + ofs - travel;
+        }
+        return (float)FWL_PWM_MIDDLE + ofs + travel;
+    };
+
+    const float lb_pwm      = high_side_pwm_from_height(height_travel, servo_l_dir, (float)_sys_params.SERVO_L_OFS.get());
+    const float lf_pwm      = low_side_pwm_from_height(height_travel, servo_l_dir, (float)_sys_params.SERVO_L_OFS.get());
+    const float rb_pwm      = low_side_pwm_from_height(height_travel, servo_r_dir, (float)_sys_params.SERVO_R_OFS.get());
+    const float rf_pwm      = high_side_pwm_from_height(height_travel, servo_r_dir, (float)_sys_params.SERVO_R_OFS.get());
+
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, clamp_sitl_leg_pwm(lb_pwm));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, clamp_sitl_leg_pwm(lf_pwm));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, clamp_sitl_leg_pwm(rb_pwm));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, clamp_sitl_leg_pwm(rf_pwm));
+    return;
+#else
+    // 实物高度：遥控 PWM -> 机身高度 -> 逆运动学 -> 舵机 PWM。
     const float  height_input_pwm         = get_radio_height_target();
     const float  target_height_mm         = linear_interpolate(body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MIN),
                                                       body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MAX),
@@ -939,6 +1005,7 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
                                  clamp_right_leg_pwm(rb_out_pwm, left_cap_pwm, (float)FWL_LEG_PWM_LOW_SIDE_MIN, (float)FWL_LEG_PWM_LOW_SIDE_MAX));
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf,
                                  clamp_right_leg_pwm(rf_out_pwm, left_cap_pwm, (float)FWL_LEG_PWM_HIGH_SIDE_MIN, (float)FWL_LEG_PWM_HIGH_SIDE_MAX));
+#endif
 }
 
 void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)

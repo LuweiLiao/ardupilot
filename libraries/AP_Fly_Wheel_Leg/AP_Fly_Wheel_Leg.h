@@ -132,7 +132,7 @@ private:
     float    _leg_balance_pwm;        // 腿部平衡 PWM 修正量
     bool     _leg_pid_saturated_last; // 上一拍腿部 PID 是否限幅
     float    _roll_balance_pwm;       // 滚转腿控 PWM 修正量
-    float    _right_leg_lift_pwm;     // Ground 档 RLFT 通道相对 1500us 的偏移 (us)
+    float    _right_leg_lift_pwm;     // 实物 Ground 档 RLFT 通道相对 1500us 的偏移 (us)
     bool     _roll_pid_saturated_last;// 上一拍滚转 PID 是否限幅
     bool     _wheel_airborne_inhibit;
     float    _rotor_ground_mid_throttle;
@@ -200,7 +200,9 @@ private:
     float    get_radio_roll_target() const;
     float    get_radio_speed_target() const;
     float    get_radio_height_target() const;
+#if CONFIG_HAL_BOARD != HAL_BOARD_SITL
     float    get_radio_right_leg_lift_offset_pwm() const;
+#endif
     bool     get_radio_balance_mix_enabled() const;
     float    turn();
     float    get_radio_yaw_rate_target() const;
