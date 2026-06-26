@@ -108,8 +108,16 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Description: Ground 档旋翼油门输入映射；油门杆满杆对应的最大基础油门，0=满杆无油门，1=满杆满推力
     // @Range: 0 1
     AP_GROUPINFO("MAX_THR", 50, AP_Fly_Wheel_Leg_CTRL_Params, max_stand_throttle, 0.35f),
-    // 索引 51 原为 Z_HOLD；Ground Loiter 已改为仅保留 yaw 闭环。
-    // 索引 52 原为 RPIT_W；统一 pitch 目标后不再使用权重参数。
+    // @Description: Ground 档旋翼 pitch 辅助对轮腿 pitch_target 与当前 pitch 误差的比例；0=不辅助，1=完整误差辅助
+    // @Range: 0 1
+    AP_GROUPINFO("RPIT_EG", 51, AP_Fly_Wheel_Leg_CTRL_Params, rotor_pitch_error_gain, 0.3f),
+    // @Description: Ground 档旋翼 pitch 辅助角速度阻尼；单位为秒，输出等效 pitch 目标修正量
+    // @Range: 0 1
+    AP_GROUPINFO("RPIT_D", 52, AP_Fly_Wheel_Leg_CTRL_Params, rotor_pitch_rate_d, 0.08f),
+    // @Description: Ground 档旋翼 pitch 辅助相对当前姿态的最大目标角度修正
+    // @Range: 0 30
+    // @Units: deg
+    AP_GROUPINFO("RPIT_LIM", 53, AP_Fly_Wheel_Leg_CTRL_Params, rotor_pitch_limit_deg, 5.0f),
     // 索引 45 原为 RLFT_PWM；RLFT 现在直接使用通道映射，不再需要独立偏移上限。
     // @Description: 右腿抬高 PWM 偏移方向(Stop/Ground/Flight)
     // @Values: -1:Reverse, 1:Normal

@@ -46,6 +46,7 @@ constexpr uint16_t FWL_RC_DEADZONE           = 20;
 constexpr uint8_t  FWL_ROTOR_MOTOR_COUNT     = 4; // 当前轮腿机为四旋翼，AP_Motors 回调数组长度可能大于实际电机数
 constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
+constexpr float    FWL_SPEED_REVERSAL_EPS    = 0.05f; // 目标轮速换向清积分阈值 (rad/s)
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
 constexpr uint8_t  FWL_WHEEL_UART_PORT       = 7;
@@ -245,7 +246,13 @@ void AP_Fly_Wheel_Leg::update()
     const bool     wheel_base_enabled   = _wheel_control_enabled;
     const bool     ground_mode          = _wheel_control_mode == WheelControlMode_Ground;
 
-    wheel_speed_target = (ground_mode && _channel_params.speed_target_channel.get() > 0) ? get_radio_speed_target() : 0.0f;
+    const float requested_wheel_speed_target = (ground_mode && _channel_params.speed_target_channel.get() > 0) ? get_radio_speed_target() : 0.0f;
+    if (fabsf(wheel_speed_target) > FWL_SPEED_REVERSAL_EPS
+        && fabsf(requested_wheel_speed_target) > FWL_SPEED_REVERSAL_EPS
+        && (wheel_speed_target < 0.0f) != (requested_wheel_speed_target < 0.0f)) {
+        _ctrl_params.speed_pid.reset_I();
+    }
+    wheel_speed_target = requested_wheel_speed_target;
     if (wheel_base_enabled && !flight_range_blocked) {
         update_balance_controller(pitch, pitch_rate, wheel_speed, dt_s, hold_integrator);
     } else {
@@ -1098,7 +1105,16 @@ float AP_Fly_Wheel_Leg::ground_rotor_pitch_target_cd() const
     if (_wheel_control_mode != WheelControlMode_Ground) {
         return 0.0f;
     }
-    return degrees(pitch_target) * 100.0f;
+
+    const float error_gain      = constrain_float(_ctrl_params.rotor_pitch_error_gain.get(), 0.0f, 1.0f);
+    const float rate_d          = MAX(0.0f, _ctrl_params.rotor_pitch_rate_d.get());
+    const float assist_limit    = radians(MAX(0.0f, _ctrl_params.rotor_pitch_limit_deg.get()));
+    const float pitch_error     = pitch_target - pitch;
+    const float assist_pitch    = constrain_float(error_gain * pitch_error - rate_d * pitch_rate,
+                                                  -assist_limit,
+                                                  assist_limit);
+    const float rotor_pitch_rad = pitch + assist_pitch;
+    return degrees(rotor_pitch_rad) * 100.0f;
 }
 
 void AP_Fly_Wheel_Leg::apply_rotor_ground_assist()

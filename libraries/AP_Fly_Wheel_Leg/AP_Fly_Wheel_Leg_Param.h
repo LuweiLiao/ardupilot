@@ -104,6 +104,12 @@ public:
     AP_Float mid_stand_throttle;
     // Ground 档旋翼油门输入映射：油门满杆对应的最大基础油门
     AP_Float max_stand_throttle;
+    // Ground 档旋翼 pitch 辅助对轮腿 pitch 误差的比例
+    AP_Float rotor_pitch_error_gain;
+    // Ground 档旋翼 pitch 辅助角速度阻尼
+    AP_Float rotor_pitch_rate_d;
+    // Ground 档旋翼 pitch 辅助相对当前姿态的最大角度
+    AP_Float rotor_pitch_limit_deg;
     // Ground 档右腿抬高方向 (1 或 -1)
     AP_Int8  right_leg_lift_dir;
     // 轮部航向角闭环 P 增益，输出左右轮差速量
