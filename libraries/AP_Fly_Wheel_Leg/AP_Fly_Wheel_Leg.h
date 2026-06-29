@@ -103,7 +103,8 @@ private:
     WheelControlMode _wheel_control_mode;
 
     // 自平衡内部状态
-    float    wheel_speed_target; // 极简模式固定为 0 的目标轮速 (rad/s)
+    float    wheel_speed_request; // 遥控器原始目标轮速请求 (rad/s)
+    float    wheel_speed_target;  // 经过斜率限制后的目标轮速 (rad/s)
     float    pitch_target;       // 目标俯仰角 (rad)，可由遥控通道映射
     float    pitch_rate_target;  // 角度慢环输出的目标俯仰角速度 (rad/s)
     float    roll_target;        // 目标滚转角 (rad)，可由遥控通道映射
@@ -124,7 +125,9 @@ private:
     float    _left_wheel_speed_cmd;   // 左轮命令，机体前进方向为正 (rad/s)
     float    _right_wheel_speed_cmd;  // 右轮命令，机体前进方向为正 (rad/s)
     float    _speed_error_integral;   // 速度环积分项状态
-    float    _speed_output;           // 速度环输出，单位为等效目标轮速 (rad/s)
+    float    _speed_output;           // 速度环输出，单位为目标俯仰角 (rad)
+    float    _speed_output_raw;       // 速度环限幅前输出，单位为目标俯仰角 (rad)
+    bool     _speed_pid_saturated_last; // 上一拍速度环输出是否达到俯仰目标限幅
     float    _angle_output;           // 俯仰环输出，单位为等效目标轮速 (rad/s)
     float    _speed_p_term;           // 速度环 P 项
     float    _speed_i_term;           // 速度环 I 项

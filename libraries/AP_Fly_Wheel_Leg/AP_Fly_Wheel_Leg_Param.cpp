@@ -57,6 +57,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
     // @Range: 0 100
     // @Units: rad/s
     AP_GROUPINFO("SPD_LIM", 24, AP_Fly_Wheel_Leg_CTRL_Params, speed_limit, 30.0f),
+    // @Description: 遥控速度请求到实际速度目标的斜率限制，避免前后打杆换向时速度环和旋翼辅助出现阶跃
+    // @Range: 0 100
+    // @Units: rad/s/s
+    AP_GROUPINFO("SPD_SLEW", 54, AP_Fly_Wheel_Leg_CTRL_Params, speed_slew_rate, 8.0f),
     AP_GROUPINFO("TUN_LIM", 22, AP_Fly_Wheel_Leg_CTRL_Params, turn_speed_limit, 10.0f),
     // @Description: 飞行模式下允许轮部零速平衡输出的最大下视测距高度
     // @Units: cm

@@ -83,6 +83,7 @@ public:
 
     AP_Float pitch_limit_deg;
     AP_Float speed_limit;
+    AP_Float speed_slew_rate;
     AP_Float turn_speed_limit;
     AP_Float flight_wheel_rf_cm;
     AP_Int8  airborne_detect_enable;

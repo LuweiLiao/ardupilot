@@ -48,6 +48,15 @@ constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
 constexpr float    FWL_SPEED_REVERSAL_EPS    = 0.05f; // 目标轮速换向清积分阈值 (rad/s)
 
+float slew_limit(float current, float target, float rate_limit, float dt_s)
+{
+    if (!is_positive(rate_limit)) {
+        return target;
+    }
+    const float max_delta = rate_limit * MAX(dt_s, 0.0f);
+    return current + constrain_float(target - current, -max_delta, max_delta);
+}
+
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
 constexpr uint8_t  FWL_WHEEL_UART_PORT       = 7;
 constexpr uint8_t  FWL_WHEEL_UART_HEADER0    = 0xA5;
@@ -107,6 +116,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _state {}
     , _wheel_control_enabled(true)
     , _wheel_control_mode(WheelControlMode_Ground)
+    , wheel_speed_request(0.0f)
     , wheel_speed_target(0.0f)
     , pitch_target(0.0f)
     , pitch_rate_target(0.0f)
@@ -129,6 +139,8 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _right_wheel_speed_cmd(0.0f)
     , _speed_error_integral(0.0f)
     , _speed_output(0.0f)
+    , _speed_output_raw(0.0f)
+    , _speed_pid_saturated_last(false)
     , _angle_output(0.0f)
     , _speed_p_term(0.0f)
     , _speed_i_term(0.0f)
@@ -247,12 +259,16 @@ void AP_Fly_Wheel_Leg::update()
     const bool     ground_mode          = _wheel_control_mode == WheelControlMode_Ground;
 
     const float requested_wheel_speed_target = (ground_mode && _channel_params.speed_target_channel.get() > 0) ? get_radio_speed_target() : 0.0f;
-    if (fabsf(wheel_speed_target) > FWL_SPEED_REVERSAL_EPS
+    if (fabsf(wheel_speed_request) > FWL_SPEED_REVERSAL_EPS
         && fabsf(requested_wheel_speed_target) > FWL_SPEED_REVERSAL_EPS
-        && (wheel_speed_target < 0.0f) != (requested_wheel_speed_target < 0.0f)) {
+        && (wheel_speed_request < 0.0f) != (requested_wheel_speed_target < 0.0f)) {
         _ctrl_params.speed_pid.reset_I();
     }
-    wheel_speed_target = requested_wheel_speed_target;
+    wheel_speed_request = requested_wheel_speed_target;
+    wheel_speed_target = slew_limit(wheel_speed_target,
+                                    wheel_speed_request,
+                                    MAX(0.0f, _ctrl_params.speed_slew_rate.get()),
+                                    dt_s);
     if (wheel_base_enabled && !flight_range_blocked) {
         update_balance_controller(pitch, pitch_rate, wheel_speed, dt_s, hold_integrator);
     } else {
@@ -316,12 +332,15 @@ void AP_Fly_Wheel_Leg::read_radio_input()
 void AP_Fly_Wheel_Leg::reset_controllers()
 {
     wheel_speed_target       = 0.0f;
+    wheel_speed_request      = 0.0f;
     _left_wheel_speed_body   = 0.0f;
     _right_wheel_speed_body  = 0.0f;
     _left_wheel_speed_cmd    = 0.0f;
     _right_wheel_speed_cmd   = 0.0f;
     _speed_error_integral    = 0.0f;
     _speed_output            = 0.0f;
+    _speed_output_raw        = 0.0f;
+    _speed_pid_saturated_last = false;
     _angle_output            = 0.0f;
     _speed_p_term            = 0.0f;
     _speed_i_term            = 0.0f;
@@ -438,7 +457,14 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         const float speed_dt      = constrain_float(speed_dt_us * 1.0e-6f, 0.001f, 0.1f);
         _state.last_speed_loop_us = now_us;
 
-        _speed_output = _ctrl_params.speed_pid.update_all(wheel_speed_target, wheel_speed_rad_s, speed_dt, hold_integrator);
+        const float speed_output_limit = radians(MAX(0.0f, _ctrl_params.pitch_limit_deg.get()));
+        const bool  speed_hold_integrator = hold_integrator || _speed_pid_saturated_last;
+        _speed_output_raw = _ctrl_params.speed_pid.update_all(wheel_speed_target,
+                                                              wheel_speed_rad_s,
+                                                              speed_dt,
+                                                              speed_hold_integrator);
+        _speed_output = constrain_float(_speed_output_raw, -speed_output_limit, speed_output_limit);
+        _speed_pid_saturated_last = is_positive(speed_output_limit) && fabsf(_speed_output_raw) >= speed_output_limit;
     }
 
     if (_channel_params.pitch_target_channel.get() > 0) {
@@ -1258,12 +1284,15 @@ float AP_Fly_Wheel_Leg::inverse_kinematic(float target_height_mm) const
 // @LoggerMessage: FWLS
 // @Description: FlyWheelLeg speed and pitch loop debug data for balance tuning
 // @Field: TimeUS: Time since system startup
-// @Field: SpT: Speed loop target in rad/s
+// @Field: SpR: 遥控器原始目标轮速请求，单位 rad/s
+// @Field: SpT: 经过斜率限制后的速度环目标，单位 rad/s
 // @Field: Spd: Speed loop feedback in rad/s
 // @Field: SpP: Speed loop P term
 // @Field: SpI: Speed loop I term
 // @Field: SpD: Speed loop D term
-// @Field: SpO: Speed loop output in rad/s
+// @Field: SpO: 速度环限幅后输出，单位 rad
+// @Field: SpRaw: 速度环限幅前输出，单位 rad
+// @Field: SpSat: 速度环输出达到俯仰目标限幅
 // @Field: PtT: Pitch loop target in degrees
 // @Field: Pit: Pitch loop feedback in degrees
 // @Field: RtT: Pitch rate target in deg/s
@@ -1305,15 +1334,18 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
     const uint32_t now_ms          = AP_HAL::millis();
     const bool     integrator_hold = flight_integrator_hold(now_ms) || unlock_integrator_hold(now_ms);
     AP::logger().Write("FWLS",
-                       "TimeUS,SpT,Spd,SpP,SpI,SpD,SpO,PtT,Pit,RtT,RtO,Rate",
-                       "Qfffffffffff",
+                       "TimeUS,SpR,SpT,Spd,SpP,SpI,SpD,SpO,SpRaw,SpSat,PtT,Pit,RtT,RtO,Rate",
+                       "Qffffffffffffff",
                        now_us,
+                       wheel_speed_request,
                        wheel_speed_target,
                        wheel_speed,
                        _ctrl_params.speed_pid.get_p(),
                        _ctrl_params.speed_pid.get_i(),
                        _ctrl_params.speed_pid.get_d(),
                        _speed_output,
+                       _speed_output_raw,
+                       _speed_pid_saturated_last ? 1.0f : 0.0f,
                        degrees(pitch_target),
                        degrees(pitch),
                        pitch_rate_target,
