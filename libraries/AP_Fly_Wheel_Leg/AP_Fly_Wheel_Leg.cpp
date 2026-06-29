@@ -158,8 +158,6 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _right_wheel_speed_cmd(0.0f)
     , _speed_error_integral(0.0f)
     , _speed_output(0.0f)
-    , _speed_output_raw(0.0f)
-    , _speed_pid_saturated_last(false)
     , _angle_output(0.0f)
     , _speed_p_term(0.0f)
     , _speed_i_term(0.0f)
@@ -358,8 +356,6 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _right_wheel_speed_cmd   = 0.0f;
     _speed_error_integral    = 0.0f;
     _speed_output            = 0.0f;
-    _speed_output_raw        = 0.0f;
-    _speed_pid_saturated_last = false;
     _angle_output            = 0.0f;
     _speed_p_term            = 0.0f;
     _speed_i_term            = 0.0f;
@@ -476,14 +472,10 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         const float speed_dt      = constrain_float(speed_dt_us * 1.0e-6f, 0.001f, 0.1f);
         _state.last_speed_loop_us = now_us;
 
-        const float speed_output_limit = radians(MAX(0.0f, _ctrl_params.balance.pitch_limit_deg.get()));
-        const bool  speed_hold_integrator = hold_integrator || _speed_pid_saturated_last;
-        _speed_output_raw = _ctrl_params.balance.speed_pid.update_all(wheel_speed_target,
-                                                              wheel_speed_rad_s,
-                                                              speed_dt,
-                                                              speed_hold_integrator);
-        _speed_output = constrain_float(_speed_output_raw, -speed_output_limit, speed_output_limit);
-        _speed_pid_saturated_last = is_positive(speed_output_limit) && fabsf(_speed_output_raw) >= speed_output_limit;
+        _speed_output = _ctrl_params.balance.speed_pid.update_all(wheel_speed_target,
+                                                                  wheel_speed_rad_s,
+                                                                  speed_dt,
+                                                                  hold_integrator);
     }
 
     if (_channel_params.pitch_target_channel.get() > 0) {
@@ -1309,9 +1301,7 @@ float AP_Fly_Wheel_Leg::inverse_kinematic(float target_height_mm) const
 // @Field: SpP: Speed loop P term
 // @Field: SpI: Speed loop I term
 // @Field: SpD: Speed loop D term
-// @Field: SpO: 速度环限幅后输出，单位 rad
-// @Field: SpRaw: 速度环限幅前输出，单位 rad
-// @Field: SpSat: 速度环输出达到俯仰目标限幅
+// @Field: SpO: Speed loop output in rad
 // @Field: PtT: Pitch loop target in degrees
 // @Field: Pit: Pitch loop feedback in degrees
 // @Field: RtT: Pitch rate target in deg/s
@@ -1353,8 +1343,8 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
     const uint32_t now_ms          = AP_HAL::millis();
     const bool     integrator_hold = flight_integrator_hold(now_ms) || unlock_integrator_hold(now_ms);
     AP::logger().Write("FWLS",
-                       "TimeUS,SpR,SpT,Spd,SpP,SpI,SpD,SpO,SpRaw,SpSat,PtT,Pit,RtT,RtO,Rate",
-                       "Qffffffffffffff",
+                       "TimeUS,SpR,SpT,Spd,SpP,SpI,SpD,SpO,PtT,Pit,RtT,RtO,Rate",
+                       "Qffffffffffff",
                        now_us,
                        wheel_speed_request,
                        wheel_speed_target,
@@ -1363,8 +1353,6 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
                        _ctrl_params.balance.speed_pid.get_i(),
                        _ctrl_params.balance.speed_pid.get_d(),
                        _speed_output,
-                       _speed_output_raw,
-                       _speed_pid_saturated_last ? 1.0f : 0.0f,
                        degrees(pitch_target),
                        degrees(pitch),
                        pitch_rate_target,
