@@ -74,51 +74,16 @@ public:
 
 };
 
-class AP_Fly_Wheel_Leg_CTRL_Params {
+class AP_Fly_Wheel_Leg_BAL_Params {
 public:
     static const struct AP_Param::GroupInfo var_info[];
-    AP_Fly_Wheel_Leg_CTRL_Params(void);
+    AP_Fly_Wheel_Leg_BAL_Params(void);
 
     AP_Float pitch_p;
-
     AP_Float pitch_limit_deg;
     AP_Float speed_limit;
     AP_Float speed_slew_rate;
-    AP_Float turn_speed_limit;
-    AP_Float flight_wheel_rf_cm;
-    AP_Int8  airborne_detect_enable;
-    AP_Float airborne_z_g_max;
-    AP_Float touchdown_z_g_trigger;
-    AP_Float airborne_latch_rf_cm;
-    AP_Float touchdown_az_up_ms2;
-    AP_Int16 touchdown_integrator_hold_ms;
-    AP_Float rf_lpf_hz;
-    AP_Float leg_balance_pwm_max;
-    AP_Float balance_mix_ratio;
-    AP_Int8  leg_balance_dir;
-    AP_Int16 unlock_integrator_hold_ms;
-    AP_Float roll_limit_deg;
-    AP_Float roll_balance_pwm_max;
-    AP_Int8  roll_balance_dir;
 
-    // Ground 档旋翼油门输入映射：油门中位对应的站立基础油门
-    AP_Float mid_stand_throttle;
-    // Ground 档旋翼油门输入映射：油门满杆对应的最大基础油门
-    AP_Float max_stand_throttle;
-    // Ground 档旋翼 pitch 辅助对轮腿 pitch 误差的比例
-    AP_Float rotor_pitch_error_gain;
-    // Ground 档旋翼 pitch 辅助角速度阻尼
-    AP_Float rotor_pitch_rate_d;
-    // Ground 档旋翼 pitch 辅助相对当前姿态的最大角度
-    AP_Float rotor_pitch_limit_deg;
-    // Ground 档右腿抬高方向 (1 或 -1)
-    AP_Int8  right_leg_lift_dir;
-    // 轮部航向角闭环 P 增益，输出左右轮差速量
-    AP_Float yaw_p;
-    // 轮部航向角速度阻尼增益，输出左右轮差速量
-    AP_Float yaw_d;
-    // 轮部航向闭环输出的最大左右轮差速量
-    AP_Float yaw_turn_limit;
     AC_PID pitch_rate_pid {
         AC_PID::Defaults {
             .p         = 0.0f,
@@ -148,6 +113,17 @@ public:
             .srtau     = 1.0f,
             .dff       = 0.0f }
     };
+};
+
+class AP_Fly_Wheel_Leg_LEG_Params {
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_LEG_Params(void);
+
+    AP_Float balance_pwm_max;
+    AP_Float mix_ratio;
+    AP_Int8  balance_dir;
+    AP_Int8  right_lift_dir;
 
     AC_PID leg_pid {
         AC_PID::Defaults {
@@ -163,6 +139,16 @@ public:
             .srtau     = 1.0f,
             .dff       = 0.0f }
     };
+};
+
+class AP_Fly_Wheel_Leg_ROLL_Params {
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_ROLL_Params(void);
+
+    AP_Float limit_deg;
+    AP_Float balance_pwm_max;
+    AP_Int8  balance_dir;
 
     AC_PID roll_pid {
         AC_PID::Defaults {
@@ -178,4 +164,58 @@ public:
             .srtau     = 1.0f,
             .dff       = 0.0f }
     };
+};
+
+class AP_Fly_Wheel_Leg_YAW_Params {
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_YAW_Params(void);
+
+    AP_Float turn_speed_limit;
+    AP_Float yaw_p;
+    AP_Float yaw_d;
+    AP_Float yaw_turn_limit;
+};
+
+class AP_Fly_Wheel_Leg_ASSIST_Params {
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_ASSIST_Params(void);
+
+    // Ground 档旋翼油门输入映射：油门中位对应的站立基础油门
+    AP_Float mid_stand_throttle;
+    // Ground 档旋翼油门输入映射：油门满杆对应的最大基础油门
+    AP_Float max_stand_throttle;
+    // Ground 档旋翼 pitch 辅助对轮腿 pitch 误差的比例
+    AP_Float pitch_error_gain;
+    // Ground 档旋翼 pitch 辅助角速度阻尼
+    AP_Float pitch_rate_d;
+    // Ground 档旋翼 pitch 辅助相对当前姿态的最大角度
+    AP_Float pitch_limit_deg;
+};
+
+class AP_Fly_Wheel_Leg_FLIGHT_Params {
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_FLIGHT_Params(void);
+
+    AP_Float flight_wheel_rf_cm;
+    AP_Int8  airborne_detect_enable;
+    AP_Float airborne_z_g_max;
+    AP_Float touchdown_z_g_trigger;
+    AP_Float airborne_latch_rf_cm;
+    AP_Float touchdown_az_up_ms2;
+    AP_Int16 touchdown_integrator_hold_ms;
+    AP_Int16 unlock_integrator_hold_ms;
+    AP_Float rf_lpf_hz;
+};
+
+class AP_Fly_Wheel_Leg_CTRL_Params {
+public:
+    AP_Fly_Wheel_Leg_BAL_Params    balance;
+    AP_Fly_Wheel_Leg_LEG_Params    leg;
+    AP_Fly_Wheel_Leg_ROLL_Params   roll;
+    AP_Fly_Wheel_Leg_YAW_Params    yaw;
+    AP_Fly_Wheel_Leg_ASSIST_Params assist;
+    AP_Fly_Wheel_Leg_FLIGHT_Params flight;
 };

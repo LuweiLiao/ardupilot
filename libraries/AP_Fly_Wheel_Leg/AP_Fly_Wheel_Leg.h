@@ -73,12 +73,12 @@ public:
         if (!ground_rotor_assist_active()) {
             return 0.0f;
         }
-        const float yaw_rate_limit_rad_s = radians(MAX(0.0f, _ctrl_params.turn_speed_limit.get()));
+        const float yaw_rate_limit_rad_s = radians(MAX(0.0f, _ctrl_params.yaw.turn_speed_limit.get()));
         const float yaw_rate_rad_s = constrain_float(_yaw_turn_output, -yaw_rate_limit_rad_s, yaw_rate_limit_rad_s);
         return degrees(yaw_rate_rad_s) * 100.0f;
     }
 
-    // Ground 档旋翼油门输入映射：油门中位/满杆分别对应 FWL_CTL_MID_THR/FWL_CTL_MAX_THR。
+    // Ground 档旋翼油门输入映射：油门中位/满杆分别对应 FWL_AST_THR_MID/FWL_AST_THR_MAX。
     float map_ground_rotor_throttle(float throttle_in) const;
     float ground_rotor_pitch_target_cd() const;
 

@@ -40,99 +40,121 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
 
 };
 
-const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CTRL_Params::var_info[] = {
-
-    AP_SUBGROUPINFO(pitch_rate_pid, "RAT_", 25, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
-    AP_SUBGROUPINFO(speed_pid, "SPD_", 26, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
-    AP_SUBGROUPINFO(leg_pid, "LEG_", 34, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
-    AP_SUBGROUPINFO(roll_pid, "ROL_", 39, AP_Fly_Wheel_Leg_CTRL_Params, AC_PID),
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_BAL_Params::var_info[] = {
+    AP_SUBGROUPINFO(pitch_rate_pid, "RAT_", 1, AP_Fly_Wheel_Leg_BAL_Params, AC_PID),
+    AP_SUBGROUPINFO(speed_pid, "SPD_", 2, AP_Fly_Wheel_Leg_BAL_Params, AC_PID),
 
     // @Description: 俯仰角度环比例增益，输出目标俯仰角速度
-    AP_GROUPINFO("PIT_P", 21, AP_Fly_Wheel_Leg_CTRL_Params, pitch_p, 1.0f),
+    AP_GROUPINFO("PIT_P", 3, AP_Fly_Wheel_Leg_BAL_Params, pitch_p, 1.0f),
     // @Description: 遥控通道映射到 pitch_target 的最大目标俯仰角
     // @Range: 1 30
     // @Units: deg
-    AP_GROUPINFO("PIT_LIM", 23, AP_Fly_Wheel_Leg_CTRL_Params, pitch_limit_deg, 10.0f),
+    AP_GROUPINFO("PIT_LIM", 4, AP_Fly_Wheel_Leg_BAL_Params, pitch_limit_deg, 10.0f),
     // @Description: 遥控通道映射到 wheel_speed_target 的最大目标轮速
     // @Range: 0 100
     // @Units: rad/s
-    AP_GROUPINFO("SPD_LIM", 24, AP_Fly_Wheel_Leg_CTRL_Params, speed_limit, 30.0f),
+    AP_GROUPINFO("SPD_LIM", 5, AP_Fly_Wheel_Leg_BAL_Params, speed_limit, 30.0f),
     // @Description: 遥控速度请求到实际速度目标的斜率限制，避免前后打杆换向时速度环和旋翼辅助出现阶跃
     // @Range: 0 100
     // @Units: rad/s/s
-    AP_GROUPINFO("SPD_SLEW", 54, AP_Fly_Wheel_Leg_CTRL_Params, speed_slew_rate, 8.0f),
-    AP_GROUPINFO("TUN_LIM", 22, AP_Fly_Wheel_Leg_CTRL_Params, turn_speed_limit, 10.0f),
-    // @Description: 飞行模式下允许轮部零速平衡输出的最大下视测距高度
-    // @Units: cm
-    AP_GROUPINFO("FL_RF_CM", 20, AP_Fly_Wheel_Leg_CTRL_Params, flight_wheel_rf_cm, 20.0f),
-    // @Description: 飞行档离地/触地检测开关
-    AP_GROUPINFO("AIR_EN", 27, AP_Fly_Wheel_Leg_CTRL_Params, airborne_detect_enable, 1),
-    // @Description: 离地锁存所需的最大 Z 向比力，低于该值视为接近失重
-    AP_GROUPINFO("AIR_Z_G", 28, AP_Fly_Wheel_Leg_CTRL_Params, airborne_z_g_max, 0.30f),
-    // @Description: 触地判定的 Z 向比力冲击阈值
-    AP_GROUPINFO("AIR_TD_G", 29, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_z_g_trigger, 1.10f),
-    // @Description: 飞行档判定已离地的下视测距高度
-    // @Units: cm
-    AP_GROUPINFO("AIR_CM", 30, AP_Fly_Wheel_Leg_CTRL_Params, airborne_latch_rf_cm, 60.0f),
-    // @Description: 触地判定的向上加速度阈值
-    // @Units: m/s/s
-    AP_GROUPINFO("TD_AZ_M", 31, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_az_up_ms2, 15.0f),
-    // @Description: 触地后冻结轮部积分项的时间
-    // @Units: ms
-    AP_GROUPINFO("TD_I_MS", 32, AP_Fly_Wheel_Leg_CTRL_Params, touchdown_integrator_hold_ms, 3000),
-    // @Description: 下视测距一阶低通滤波频率
-    // @Units: Hz
-    AP_GROUPINFO("RF_HZ", 33, AP_Fly_Wheel_Leg_CTRL_Params, rf_lpf_hz, 0.0f),
+    AP_GROUPINFO("SPD_SLEW", 6, AP_Fly_Wheel_Leg_BAL_Params, speed_slew_rate, 8.0f),
+    AP_GROUPEND
+};
+
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_LEG_Params::var_info[] = {
+    AP_SUBGROUPINFO(leg_pid, "PIT_", 1, AP_Fly_Wheel_Leg_LEG_Params, AC_PID),
+
     // @Description: 混控开启时腿部平衡 PWM 修正量绝对值上限
     // @Units: us
-    AP_GROUPINFO("LEG_PWM", 35, AP_Fly_Wheel_Leg_CTRL_Params, leg_balance_pwm_max, 200.0f),
+    AP_GROUPINFO("PWM", 2, AP_Fly_Wheel_Leg_LEG_Params, balance_pwm_max, 200.0f),
     // @Description: 混控开启时腿部平衡幅度系数，轮部俯仰控制保持完整输出
     // @Range: 0 1
-    AP_GROUPINFO("MIX_RAT", 37, AP_Fly_Wheel_Leg_CTRL_Params, balance_mix_ratio, 0.5f),
+    AP_GROUPINFO("MIX", 3, AP_Fly_Wheel_Leg_LEG_Params, mix_ratio, 0.5f),
     // @Description: 混控开启时腿部平衡方向
     // @Values: -1:Reverse, 1:Normal
-    AP_GROUPINFO("LEG_DIR", 36, AP_Fly_Wheel_Leg_CTRL_Params, leg_balance_dir, 1),
-    // @Description: 从上锁切到解锁后冻结轮腿积分项的时间
-    // @Units: ms
-    AP_GROUPINFO("UNL_I_MS", 38, AP_Fly_Wheel_Leg_CTRL_Params, unlock_integrator_hold_ms, 3000),
+    AP_GROUPINFO("DIR", 4, AP_Fly_Wheel_Leg_LEG_Params, balance_dir, 1),
+    // @Description: 右腿抬高 PWM 偏移方向(Stop/Ground/Flight)
+    // @Values: -1:Reverse, 1:Normal
+    AP_GROUPINFO("RLFT_DIR", 5, AP_Fly_Wheel_Leg_LEG_Params, right_lift_dir, 1),
+    AP_GROUPEND
+};
+
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_ROLL_Params::var_info[] = {
+    AP_SUBGROUPINFO(roll_pid, "P_", 1, AP_Fly_Wheel_Leg_ROLL_Params, AC_PID),
+
     // @Description: 遥控通道映射到 roll_target 的最大目标滚转角
     // @Range: 1 30
     // @Units: deg
-    AP_GROUPINFO("ROL_LIM", 40, AP_Fly_Wheel_Leg_CTRL_Params, roll_limit_deg, 10.0f),
+    AP_GROUPINFO("LIM", 2, AP_Fly_Wheel_Leg_ROLL_Params, limit_deg, 10.0f),
     // @Description: 滚转腿控 PWM 修正量绝对值上限
     // @Units: us
-    AP_GROUPINFO("ROL_PWM", 41, AP_Fly_Wheel_Leg_CTRL_Params, roll_balance_pwm_max, 200.0f),
+    AP_GROUPINFO("PWM", 3, AP_Fly_Wheel_Leg_ROLL_Params, balance_pwm_max, 200.0f),
     // @Description: 滚转腿控方向
     // @Values: -1:Reverse, 1:Normal
-    AP_GROUPINFO("ROL_DIR", 42, AP_Fly_Wheel_Leg_CTRL_Params, roll_balance_dir, 1),
+    AP_GROUPINFO("DIR", 4, AP_Fly_Wheel_Leg_ROLL_Params, balance_dir, 1),
+    AP_GROUPEND
+};
+
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_YAW_Params::var_info[] = {
+    // @Description: 转向遥控通道映射到目标偏航角速度的上限
+    // @Units: deg/s
+    AP_GROUPINFO("SPD_LIM", 1, AP_Fly_Wheel_Leg_YAW_Params, turn_speed_limit, 10.0f),
+    // @Description: 轮部航向角闭环比例增益，航向误差(rad)到左右轮差速命令(rad/s)
+    AP_GROUPINFO("P", 2, AP_Fly_Wheel_Leg_YAW_Params, yaw_p, 8.0f),
+    // @Description: 轮部航向角速度阻尼增益，角速度误差(rad/s)到左右轮差速命令(rad/s)
+    AP_GROUPINFO("D", 3, AP_Fly_Wheel_Leg_YAW_Params, yaw_d, 0.5f),
+    // @Description: 轮部航向闭环输出的最大左右轮差速命令
+    // @Units: rad/s
+    AP_GROUPINFO("LIM", 4, AP_Fly_Wheel_Leg_YAW_Params, yaw_turn_limit, 10.0f),
+    AP_GROUPEND
+};
+
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_ASSIST_Params::var_info[] = {
     // 索引 43 原为 THR_ASST；Ground 档现在默认启用旋翼辅助，不再需要独立开关。
     // @Description: Ground 档旋翼油门输入映射；油门杆中位对应的站立基础油门，0=中位无油门，1=中位满推力
     // @Range: 0 1
-    AP_GROUPINFO("MID_THR", 44, AP_Fly_Wheel_Leg_CTRL_Params, mid_stand_throttle, 0.25f),
+    AP_GROUPINFO("THR_MID", 1, AP_Fly_Wheel_Leg_ASSIST_Params, mid_stand_throttle, 0.25f),
     // @Description: Ground 档旋翼油门输入映射；油门杆满杆对应的最大基础油门，0=满杆无油门，1=满杆满推力
     // @Range: 0 1
-    AP_GROUPINFO("MAX_THR", 50, AP_Fly_Wheel_Leg_CTRL_Params, max_stand_throttle, 0.35f),
+    AP_GROUPINFO("THR_MAX", 2, AP_Fly_Wheel_Leg_ASSIST_Params, max_stand_throttle, 0.35f),
     // @Description: Ground 档旋翼 pitch 辅助对轮腿 pitch_target 与当前 pitch 误差的比例；0=不辅助，1=完整误差辅助
     // @Range: 0 1
-    AP_GROUPINFO("RPIT_EG", 51, AP_Fly_Wheel_Leg_CTRL_Params, rotor_pitch_error_gain, 0.3f),
+    AP_GROUPINFO("PIT_ERR", 3, AP_Fly_Wheel_Leg_ASSIST_Params, pitch_error_gain, 0.3f),
     // @Description: Ground 档旋翼 pitch 辅助角速度阻尼；单位为秒，输出等效 pitch 目标修正量
     // @Range: 0 1
-    AP_GROUPINFO("RPIT_D", 52, AP_Fly_Wheel_Leg_CTRL_Params, rotor_pitch_rate_d, 0.08f),
+    AP_GROUPINFO("PIT_DMP", 4, AP_Fly_Wheel_Leg_ASSIST_Params, pitch_rate_d, 0.08f),
     // @Description: Ground 档旋翼 pitch 辅助相对当前姿态的最大目标角度修正
     // @Range: 0 30
     // @Units: deg
-    AP_GROUPINFO("RPIT_LIM", 53, AP_Fly_Wheel_Leg_CTRL_Params, rotor_pitch_limit_deg, 5.0f),
-    // 索引 45 原为 RLFT_PWM；RLFT 现在直接使用通道映射，不再需要独立偏移上限。
-    // @Description: 右腿抬高 PWM 偏移方向(Stop/Ground/Flight)
-    // @Values: -1:Reverse, 1:Normal
-    AP_GROUPINFO("RLFT_DIR", 46, AP_Fly_Wheel_Leg_CTRL_Params, right_leg_lift_dir, 1),
-    // @Description: 轮部航向角闭环比例增益，航向误差(rad)到左右轮差速命令(rad/s)
-    AP_GROUPINFO("YAW_P", 47, AP_Fly_Wheel_Leg_CTRL_Params, yaw_p, 8.0f),
-    // @Description: 轮部航向角速度阻尼增益，角速度误差(rad/s)到左右轮差速命令(rad/s)
-    AP_GROUPINFO("YAW_D", 48, AP_Fly_Wheel_Leg_CTRL_Params, yaw_d, 0.5f),
-    // @Description: 轮部航向闭环输出的最大左右轮差速命令
-    // @Units: rad/s
-    AP_GROUPINFO("YAW_LIM", 49, AP_Fly_Wheel_Leg_CTRL_Params, yaw_turn_limit, 10.0f),
+    AP_GROUPINFO("PIT_LIM", 5, AP_Fly_Wheel_Leg_ASSIST_Params, pitch_limit_deg, 5.0f),
+    AP_GROUPEND
+};
+
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_FLIGHT_Params::var_info[] = {
+    // @Description: 飞行模式下允许轮部零速平衡输出的最大下视测距高度
+    // @Units: cm
+    AP_GROUPINFO("RF_CM", 1, AP_Fly_Wheel_Leg_FLIGHT_Params, flight_wheel_rf_cm, 20.0f),
+    // @Description: 飞行档离地/触地检测开关
+    AP_GROUPINFO("AIR_EN", 2, AP_Fly_Wheel_Leg_FLIGHT_Params, airborne_detect_enable, 1),
+    // @Description: 离地锁存所需的最大 Z 向比力，低于该值视为接近失重
+    AP_GROUPINFO("AIR_Z", 3, AP_Fly_Wheel_Leg_FLIGHT_Params, airborne_z_g_max, 0.30f),
+    // @Description: 触地判定的 Z 向比力冲击阈值
+    AP_GROUPINFO("TD_G", 4, AP_Fly_Wheel_Leg_FLIGHT_Params, touchdown_z_g_trigger, 1.10f),
+    // @Description: 飞行档判定已离地的下视测距高度
+    // @Units: cm
+    AP_GROUPINFO("AIR_CM", 5, AP_Fly_Wheel_Leg_FLIGHT_Params, airborne_latch_rf_cm, 60.0f),
+    // @Description: 触地判定的向上加速度阈值
+    // @Units: m/s/s
+    AP_GROUPINFO("TD_AZ", 6, AP_Fly_Wheel_Leg_FLIGHT_Params, touchdown_az_up_ms2, 15.0f),
+    // @Description: 触地后冻结轮部积分项的时间
+    // @Units: ms
+    AP_GROUPINFO("TDI_MS", 7, AP_Fly_Wheel_Leg_FLIGHT_Params, touchdown_integrator_hold_ms, 3000),
+    // @Description: 从上锁切到解锁后冻结轮腿积分项的时间
+    // @Units: ms
+    AP_GROUPINFO("UNL_MS", 8, AP_Fly_Wheel_Leg_FLIGHT_Params, unlock_integrator_hold_ms, 3000),
+    // @Description: 下视测距一阶低通滤波频率
+    // @Units: Hz
+    AP_GROUPINFO("RF_HZ", 9, AP_Fly_Wheel_Leg_FLIGHT_Params, rf_lpf_hz, 0.0f),
     AP_GROUPEND
 };
 
@@ -199,7 +221,32 @@ AP_Fly_Wheel_Leg_Damiao_Params::AP_Fly_Wheel_Leg_Damiao_Params(void)
     AP_Param::setup_object_defaults(this, var_info);
 }
 
-AP_Fly_Wheel_Leg_CTRL_Params::AP_Fly_Wheel_Leg_CTRL_Params(void)
+AP_Fly_Wheel_Leg_BAL_Params::AP_Fly_Wheel_Leg_BAL_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_LEG_Params::AP_Fly_Wheel_Leg_LEG_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_ROLL_Params::AP_Fly_Wheel_Leg_ROLL_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_YAW_Params::AP_Fly_Wheel_Leg_YAW_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_ASSIST_Params::AP_Fly_Wheel_Leg_ASSIST_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_FLIGHT_Params::AP_Fly_Wheel_Leg_FLIGHT_Params(void)
 {
     AP_Param::setup_object_defaults(this, var_info);
 }
