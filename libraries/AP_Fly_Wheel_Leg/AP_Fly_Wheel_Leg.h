@@ -78,6 +78,15 @@ public:
         return degrees(yaw_rate_rad_s) * 100.0f;
     }
 
+    // Ground 档旋翼 yaw 辅助：与轮部航向闭环共用同一个目标航向角，单位 centi-deg。
+    float ground_rotor_yaw_target_cd() const {
+        if (!ground_rotor_assist_active()) {
+            return degrees(yaw) * 100.0f;
+        }
+        const float yaw_target_rad = yaw_target_valid ? yaw_target : yaw;
+        return degrees(yaw_target_rad) * 100.0f;
+    }
+
     // Ground 档旋翼油门输入映射：油门中位/满杆分别对应 FWL_AST_THR_MID/FWL_AST_THR_MAX。
     float map_ground_rotor_throttle(float throttle_in) const;
     float ground_rotor_pitch_target_cd() const;

@@ -139,14 +139,20 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
         break;
     }
 
-    const float yaw_rate_target = fwl_rotor_yaw_assist ? copter.flywheel_leg.ground_rotor_yaw_rate_cd() : target_yaw_rate;
     const float rotor_pitch_target = copter.flywheel_leg.ground_rotor_pitch_target_cd();
 
     // FWL Ground 测试：取消旋翼角速度环 I 项，避免与轮腿速度环 I 项互相耦合。
     attitude_control->reset_rate_controller_I_terms();
 
     loiter_nav->clear_pilot_desired_acceleration();
-    attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, rotor_pitch_target, yaw_rate_target);
+    if (fwl_rotor_yaw_assist) {
+        attitude_control->input_euler_angle_roll_pitch_yaw(target_roll,
+                                                           rotor_pitch_target,
+                                                           copter.flywheel_leg.ground_rotor_yaw_target_cd(),
+                                                           true);
+    } else {
+        attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, rotor_pitch_target, target_yaw_rate);
+    }
     attitude_control->set_throttle_out(copter.flywheel_leg.map_ground_rotor_throttle(pilot_throttle), true, g.throttle_filt);
 }
 
