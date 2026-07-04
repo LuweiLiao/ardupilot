@@ -1660,6 +1660,11 @@ protected:
     const char *name() const override { return "STABILIZE"; }
     const char *name4() const override { return "STAB"; }
 
+private:
+
+    void run_fwl_ground_stabilize(float target_roll, float target_yaw_rate);
+    float get_fwl_ground_linear_throttle() const;
+
 };
 
 #if FRAME_CONFIG == HELI_FRAME

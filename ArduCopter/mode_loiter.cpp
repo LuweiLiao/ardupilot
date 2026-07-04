@@ -82,35 +82,19 @@ void ModeLoiter::precision_loiter_xy()
 }
 #endif
 
-// FWL Ground 档在 Loiter 模式下的专用运行逻辑：保留 yaw 闭环，关闭 X/Z 位置闭环
+// FWL Ground 档在 Loiter 模式下不使用旋翼辅助，只保持轮腿控制并关闭 Loiter 旋翼输出。
 void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, float target_yaw_rate)
 {
-    const bool fwl_rotor_yaw_assist = copter.flywheel_leg.ground_rotor_assist_active();
+    (void)target_roll;
+    (void)target_pitch;
+    (void)target_yaw_rate;
 
     pos_control->relax_z_controller(0.0f);
 
     if (!motors->armed()) {
         motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
-    } else if (copter.ap.throttle_zero
-               || (copter.air_mode == AirMode::AIRMODE_ENABLED && motors->get_spool_state() == AP_Motors::SpoolState::SHUT_DOWN)) {
+    } else {
         motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::GROUND_IDLE);
-    } else {
-        motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
-    }
-
-    int16_t throttle_control = channel_throttle->get_control_in();
-    throttle_control = constrain_int16(throttle_control, 0, 1000);
-
-    int16_t mid_stick = copter.get_throttle_mid();
-    if (mid_stick <= 0 || mid_stick >= 1000) {
-        mid_stick = 500;
-    }
-
-    float pilot_throttle;
-    if (throttle_control < mid_stick) {
-        pilot_throttle = (float)throttle_control * 0.5f / (float)mid_stick;
-    } else {
-        pilot_throttle = 0.5f + (float)(throttle_control - mid_stick) * 0.5f / (float)(1000 - mid_stick);
     }
 
     switch (motors->get_spool_state()) {
@@ -126,12 +110,8 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
         break;
 
     case AP_Motors::SpoolState::THROTTLE_UNLIMITED:
-        if (!motors->limit.throttle_lower) {
-            set_land_complete(false);
-        }
-        if (!fwl_rotor_yaw_assist) {
-            attitude_control->reset_yaw_target_and_rate();
-        }
+        attitude_control->reset_yaw_target_and_rate();
+        attitude_control->reset_rate_controller_I_terms();
         break;
 
     case AP_Motors::SpoolState::SPOOLING_UP:
@@ -139,21 +119,9 @@ void ModeLoiter::run_fwl_ground_loiter(float target_roll, float target_pitch, fl
         break;
     }
 
-    const float rotor_pitch_target = copter.flywheel_leg.ground_rotor_pitch_target_cd();
-
-    // FWL Ground 测试：取消旋翼角速度环 I 项，避免与轮腿速度环 I 项互相耦合。
     attitude_control->reset_rate_controller_I_terms();
-
     loiter_nav->clear_pilot_desired_acceleration();
-    if (fwl_rotor_yaw_assist) {
-        attitude_control->input_euler_angle_roll_pitch_yaw(target_roll,
-                                                           rotor_pitch_target,
-                                                           copter.flywheel_leg.ground_rotor_yaw_target_cd(),
-                                                           true);
-    } else {
-        attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, rotor_pitch_target, target_yaw_rate);
-    }
-    attitude_control->set_throttle_out(copter.flywheel_leg.map_ground_rotor_throttle(pilot_throttle), true, g.throttle_filt);
+    attitude_control->set_throttle_out(0.0f, true, g.throttle_filt);
 }
 
 // loiter_run - runs the loiter controller

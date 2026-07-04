@@ -4,6 +4,70 @@
  * Init and run calls for stabilize flight mode
  */
 
+float ModeStabilize::get_fwl_ground_linear_throttle() const
+{
+    int16_t throttle_control = channel_throttle->get_control_in();
+    throttle_control = constrain_int16(throttle_control, 0, 1000);
+
+    int16_t mid_stick = copter.get_throttle_mid();
+    if (mid_stick <= 0 || mid_stick >= 1000) {
+        mid_stick = 500;
+    }
+
+    if (throttle_control < mid_stick) {
+        return (float)throttle_control * 0.5f / (float)mid_stick;
+    }
+    return 0.5f + (float)(throttle_control - mid_stick) * 0.5f / (float)(1000 - mid_stick);
+}
+
+void ModeStabilize::run_fwl_ground_stabilize(float target_roll, float target_yaw_rate)
+{
+    if (!motors->armed()) {
+        motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
+    } else if (copter.ap.throttle_zero
+               || (copter.air_mode == AirMode::AIRMODE_ENABLED && motors->get_spool_state() == AP_Motors::SpoolState::SHUT_DOWN)) {
+        motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::GROUND_IDLE);
+    } else {
+        motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
+    }
+
+    float rotor_throttle = copter.flywheel_leg.map_ground_rotor_throttle(get_fwl_ground_linear_throttle());
+
+    switch (motors->get_spool_state()) {
+    case AP_Motors::SpoolState::SHUT_DOWN:
+        attitude_control->reset_yaw_target_and_rate();
+        if (!copter.flywheel_leg.ground_preserve_rotor_integrator()) {
+            attitude_control->reset_rate_controller_I_terms();
+        }
+        rotor_throttle = 0.0f;
+        break;
+
+    case AP_Motors::SpoolState::GROUND_IDLE:
+        attitude_control->reset_yaw_target_and_rate();
+        if (!copter.flywheel_leg.ground_preserve_rotor_integrator()) {
+            attitude_control->reset_rate_controller_I_terms_smoothly();
+        }
+        rotor_throttle = 0.0f;
+        break;
+
+    case AP_Motors::SpoolState::THROTTLE_UNLIMITED:
+        if (!motors->limit.throttle_lower) {
+            set_land_complete(false);
+        }
+        break;
+
+    case AP_Motors::SpoolState::SPOOLING_UP:
+    case AP_Motors::SpoolState::SPOOLING_DOWN:
+        break;
+    }
+
+    const float rotor_pitch_target = copter.flywheel_leg.ground_rotor_pitch_target_cd();
+
+    // FWL Ground 稳定模式：pitch 由轮腿平衡辅助给出，yaw 保持 Stabilize 原始角速度输入。
+    attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, rotor_pitch_target, target_yaw_rate);
+    attitude_control->set_throttle_out(rotor_throttle, true, g.throttle_filt);
+}
+
 // stabilize_run - runs the main stabilize controller
 // should be called at 100hz or more
 void ModeStabilize::run()
@@ -17,6 +81,11 @@ void ModeStabilize::run()
 
     // get pilot's desired yaw rate
     float target_yaw_rate = get_pilot_desired_yaw_rate();
+
+    if (copter.flywheel_leg.ground_mode_active()) {
+        run_fwl_ground_stabilize(target_roll, target_yaw_rate);
+        return;
+    }
 
     if (!motors->armed()) {
         // Motors should be Stopped
