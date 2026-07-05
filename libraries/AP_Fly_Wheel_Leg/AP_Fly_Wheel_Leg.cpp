@@ -914,7 +914,7 @@ float AP_Fly_Wheel_Leg::get_radio_roll_target() const
     const float roll_input = constrain_float(((float)roll_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
                                              -1.0f,
                                              1.0f);
-    return roll_input * _ctrl_params.roll.limit_deg.get();
+    return roll_input * radians(_ctrl_params.roll.limit_deg.get());
 }
 
 float AP_Fly_Wheel_Leg::get_radio_speed_target() const
