@@ -99,11 +99,11 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_YAW_Params::var_info[] = {
     // @Description: 转向遥控通道映射到目标偏航角速度的上限
     // @Units: deg/s
     AP_GROUPINFO("SPD_LIM", 1, AP_Fly_Wheel_Leg_YAW_Params, turn_speed_limit, 10.0f),
-    // @Description: 轮部航向角闭环比例增益，航向误差(rad)到左右轮差速命令(rad/s)
+    // @Description: 保留参数；当前轮部 yaw 为摇杆 yaw-rate 开环差速，不使用航向角闭环比例增益
     AP_GROUPINFO("P", 2, AP_Fly_Wheel_Leg_YAW_Params, yaw_p, 8.0f),
-    // @Description: 轮部航向角速度阻尼增益，角速度误差(rad/s)到左右轮差速命令(rad/s)
+    // @Description: 保留参数；当前轮部 yaw 为摇杆 yaw-rate 开环差速，不使用航向角速度阻尼增益
     AP_GROUPINFO("D", 3, AP_Fly_Wheel_Leg_YAW_Params, yaw_d, 0.5f),
-    // @Description: 轮部航向闭环输出的最大左右轮差速命令
+    // @Description: 轮部 yaw-rate 开环差速输出的最大左右轮差速命令
     // @Units: rad/s
     AP_GROUPINFO("LIM", 4, AP_Fly_Wheel_Leg_YAW_Params, yaw_turn_limit, 10.0f),
     AP_GROUPEND

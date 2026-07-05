@@ -22,6 +22,8 @@ float ModeStabilize::get_fwl_ground_linear_throttle() const
 
 void ModeStabilize::run_fwl_ground_stabilize(float target_roll, float target_yaw_rate)
 {
+    (void)target_yaw_rate;
+
     if (!motors->armed()) {
         motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
     } else if (copter.ap.throttle_zero
@@ -63,8 +65,9 @@ void ModeStabilize::run_fwl_ground_stabilize(float target_roll, float target_yaw
 
     const float rotor_pitch_target = copter.flywheel_leg.ground_rotor_pitch_target_cd();
 
-    // FWL Ground 稳定模式：pitch 由轮腿平衡辅助给出，yaw 保持 Stabilize 原始角速度输入。
-    attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, rotor_pitch_target, target_yaw_rate);
+    // FWL Ground 稳定模式：旋翼只辅助 roll/pitch/油门，yaw 目标每拍对齐当前航向，避免旋翼航向回拉。
+    attitude_control->reset_yaw_target_and_rate();
+    attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, rotor_pitch_target, 0.0f);
     attitude_control->set_throttle_out(rotor_throttle, true, g.throttle_filt);
 }
 

@@ -277,7 +277,9 @@ void AP_Fly_Wheel_Leg::update()
     const bool     hold_integrator      = flight_integrator_hold(now_ms) || unlock_integrator_hold(now_ms);
     const bool     wheel_base_enabled   = _wheel_control_enabled;
     const bool     ground_mode          = _wheel_control_mode == WheelControlMode_Ground;
-    if (!ground_mode || !wheel_base_enabled) {
+    const AP_Arming *arming             = AP_Arming::get_singleton();
+    const bool     vehicle_armed        = arming == nullptr || arming->is_armed();
+    if (!ground_mode || !wheel_base_enabled || !vehicle_armed) {
         _ground_rotor_assist_throttle_input_active = false;
         _ground_rotor_assist_pitch_only_active = false;
     }
@@ -447,24 +449,19 @@ float AP_Fly_Wheel_Leg::get_radio_yaw_rate_target() const
 
 float AP_Fly_Wheel_Leg::update_yaw_turn_output(float dt_s)
 {
+    (void)dt_s;
+
     if (_wheel_control_mode != WheelControlMode_Ground) {
         yaw_target_valid = false;
         _yaw_turn_output = 0.0f;
         return 0.0f;
     }
 
-    if (!yaw_target_valid) {
-        yaw_target       = yaw;
-        yaw_target_valid = true;
-    }
-
     const float yaw_rate_target = get_radio_yaw_rate_target();
-    yaw_target                  = wrap_PI(yaw_target + yaw_rate_target * dt_s);
-
-    const float yaw_error  = wrap_PI(yaw_target - yaw);
-    const float turn_cmd   = _ctrl_params.yaw.yaw_p.get() * yaw_error + _ctrl_params.yaw.yaw_d.get() * (yaw_rate_target - yaw_rate);
     const float turn_limit = MAX(0.0f, _ctrl_params.yaw.yaw_turn_limit.get());
-    _yaw_turn_output       = constrain_float(turn_cmd, -turn_limit, turn_limit);
+    yaw_target             = yaw;
+    yaw_target_valid       = false;
+    _yaw_turn_output       = constrain_float(yaw_rate_target, -turn_limit, turn_limit);
     return _yaw_turn_output;
 }
 
