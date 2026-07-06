@@ -146,7 +146,6 @@ private:
     float    _right_leg_lift_pwm;     // 实物 Ground 档 RLFT 通道相对 1500us 的偏移 (us)
     bool     _roll_pid_saturated_last;// 上一拍滚转 PID 是否限幅
     bool     _wheel_airborne_inhibit;
-    bool     _ground_rotor_assist_throttle_input_active;
     bool     _ground_rotor_assist_pitch_only_active;
     float    _rotor_ground_mid_throttle;
     float    _rotor_thrust_raw[4];     // 旋翼混控后、总升力限制前的归一化推力

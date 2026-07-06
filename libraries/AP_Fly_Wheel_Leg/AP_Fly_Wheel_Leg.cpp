@@ -170,7 +170,6 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _right_leg_lift_pwm(0.0f)
     , _roll_pid_saturated_last(false)
     , _wheel_airborne_inhibit(false)
-    , _ground_rotor_assist_throttle_input_active(false)
     , _ground_rotor_assist_pitch_only_active(false)
     , _rotor_ground_mid_throttle(0.0f)
     , _rotor_thrust_raw {}
@@ -279,11 +278,10 @@ void AP_Fly_Wheel_Leg::update()
     const bool     ground_mode          = _wheel_control_mode == WheelControlMode_Ground;
     const AP_Arming *arming             = AP_Arming::get_singleton();
     const bool     vehicle_armed        = arming == nullptr || arming->is_armed();
-    if (!ground_mode || !wheel_base_enabled || !vehicle_armed) {
-        _ground_rotor_assist_throttle_input_active = false;
+    if (!ground_mode || !vehicle_armed) {
         _ground_rotor_assist_pitch_only_active = false;
     }
-    const bool     pitch_only_active = ground_mode && wheel_base_enabled && _ground_rotor_assist_pitch_only_active;
+    const bool     pitch_only_active = ground_mode && _ground_rotor_assist_pitch_only_active;
 
     if (pitch_only_active) {
         _ctrl_params.balance.speed_pid.reset_I();
@@ -322,7 +320,7 @@ void AP_Fly_Wheel_Leg::update()
     // 旋翼输出调度：Stop→SHUT_DOWN；Ground→允许辅助旋翼输出；Flight→不干预
     if (_wheel_control_mode == WheelControlMode_Stop) {
         inhibit_rotor_outputs();
-    } else if (_wheel_control_mode == WheelControlMode_Ground && wheel_base_enabled) {
+    } else if (ground_mode) {
         apply_rotor_ground_assist();
     }
     write_log_if_needed(now_us);
@@ -482,7 +480,7 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     // 速度环：Ground 旋翼辅助给过油门后锁存 pitch-only，避免归中时速度外环拉回位移。
     const uint64_t now_us      = AP_HAL::micros64();
     const uint64_t speed_dt_us = now_us - _state.last_speed_loop_us;
-    const bool speed_loop_enabled = !(_wheel_control_mode == WheelControlMode_Ground && _ground_rotor_assist_pitch_only_active);
+    const bool speed_loop_enabled = _wheel_control_mode != WheelControlMode_Ground || !_ground_rotor_assist_pitch_only_active;
     if (speed_loop_enabled && speed_dt_us >= FWL_SPEED_LOOP_PERIOD_US) {
         const float speed_dt      = constrain_float(speed_dt_us * 1.0e-6f, 0.001f, 0.1f);
         _state.last_speed_loop_us = now_us;
@@ -1169,14 +1167,12 @@ void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)
 float AP_Fly_Wheel_Leg::map_ground_rotor_throttle(float throttle_in)
 {
     if (!ground_rotor_assist_active()) {
-        _ground_rotor_assist_throttle_input_active = false;
         _ground_rotor_assist_pitch_only_active = false;
         return throttle_in;
     }
 
     const float throttle     = constrain_float(throttle_in, 0.0f, 1.0f);
-    _ground_rotor_assist_throttle_input_active = throttle > FWL_ROTOR_ASSIST_THROTTLE_INPUT_MIN;
-    if (_ground_rotor_assist_throttle_input_active) {
+    if (throttle > FWL_ROTOR_ASSIST_THROTTLE_INPUT_MIN) {
         _ground_rotor_assist_pitch_only_active = true;
     }
     const float mid_throttle = constrain_float(_ctrl_params.assist.mid_stand_throttle.get(), 0.0f, 1.0f);
