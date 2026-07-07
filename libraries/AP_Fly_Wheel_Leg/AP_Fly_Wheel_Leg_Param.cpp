@@ -54,10 +54,19 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_BAL_Params::var_info[] = {
     // @Range: 0 100
     // @Units: rad/s
     AP_GROUPINFO("SPD_LIM", 5, AP_Fly_Wheel_Leg_BAL_Params, speed_limit, 30.0f),
-    // @Description: 遥控速度请求到实际速度目标的斜率限制，避免前后打杆换向时速度环和旋翼辅助出现阶跃
-    // @Range: 0 100
-    // @Units: rad/s/s
-    AP_GROUPINFO("SPD_SLEW", 6, AP_Fly_Wheel_Leg_BAL_Params, speed_slew_rate, 8.0f),
+    // 索引 6 原为 SPD_SLEW；速度目标现在直接跟随遥控请求，不再使用斜率限制。
+    AP_GROUPEND
+};
+
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_ASSIST_PITCH_Params::var_info[] = {
+    AP_SUBGROUPINFO(pitch_rate_pid, "RAT_", 1, AP_Fly_Wheel_Leg_ASSIST_PITCH_Params, AC_PID),
+
+    // @Description: Ground 旋翼辅助 pitch-only 下的轮腿俯仰角度环比例增益，输出目标俯仰角速度
+    AP_GROUPINFO("PIT_P", 2, AP_Fly_Wheel_Leg_ASSIST_PITCH_Params, pitch_p, 1.0f),
+    // @Description: Ground 旋翼辅助 pitch-only 下遥控通道映射到 pitch_target 的最大目标俯仰角
+    // @Range: 1 30
+    // @Units: deg
+    AP_GROUPINFO("PIT_LIM", 3, AP_Fly_Wheel_Leg_ASSIST_PITCH_Params, pitch_limit_deg, 10.0f),
     AP_GROUPEND
 };
 
@@ -99,22 +108,14 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_YAW_Params::var_info[] = {
     // @Description: 转向遥控通道映射到目标偏航角速度的上限
     // @Units: deg/s
     AP_GROUPINFO("SPD_LIM", 1, AP_Fly_Wheel_Leg_YAW_Params, turn_speed_limit, 10.0f),
-    // @Description: 保留参数；当前轮部 yaw 为摇杆 yaw-rate 开环差速，不使用航向角闭环比例增益
-    AP_GROUPINFO("P", 2, AP_Fly_Wheel_Leg_YAW_Params, yaw_p, 8.0f),
-    // @Description: 保留参数；当前轮部 yaw 为摇杆 yaw-rate 开环差速，不使用航向角速度阻尼增益
-    AP_GROUPINFO("D", 3, AP_Fly_Wheel_Leg_YAW_Params, yaw_d, 0.5f),
-    // @Description: 轮部 yaw-rate 开环差速输出的最大左右轮差速命令
-    // @Units: rad/s
-    AP_GROUPINFO("LIM", 4, AP_Fly_Wheel_Leg_YAW_Params, yaw_turn_limit, 10.0f),
+    // 索引 2/3/4 原为 P/D/LIM；当前轮部 yaw 为摇杆 yaw-rate 开环差速，不再使用。
     AP_GROUPEND
 };
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_ASSIST_Params::var_info[] = {
     // 索引 43 原为 THR_ASST；Ground 档现在默认启用旋翼辅助，不再需要独立开关。
-    // @Description: Ground 档旋翼油门输入映射；油门杆中位对应的站立基础油门，0=中位无油门，1=中位满推力
-    // @Range: 0 1
-    AP_GROUPINFO("THR_MID", 1, AP_Fly_Wheel_Leg_ASSIST_Params, mid_stand_throttle, 0.25f),
-    // @Description: Ground 档旋翼油门输入映射；油门杆满杆对应的最大基础油门，0=满杆无油门，1=满杆满推力
+    // 索引 1 原为 THR_MID；辅助油门现在跟随 Stabilize 油门曲线，不再需要独立中位油门。
+    // @Description: Ground 档旋翼油门输入映射；按 Stabilize 油门曲线输入后允许的最大基础油门，0=无油门，1=满推力
     // @Range: 0 1
     AP_GROUPINFO("THR_MAX", 2, AP_Fly_Wheel_Leg_ASSIST_Params, max_stand_throttle, 0.35f),
     // @Description: Ground 档旋翼 pitch 辅助对轮腿 pitch_target 与当前 pitch 误差的比例；0=不辅助，1=完整误差辅助
@@ -222,6 +223,11 @@ AP_Fly_Wheel_Leg_Damiao_Params::AP_Fly_Wheel_Leg_Damiao_Params(void)
 }
 
 AP_Fly_Wheel_Leg_BAL_Params::AP_Fly_Wheel_Leg_BAL_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_ASSIST_PITCH_Params::AP_Fly_Wheel_Leg_ASSIST_PITCH_Params(void)
 {
     AP_Param::setup_object_defaults(this, var_info);
 }

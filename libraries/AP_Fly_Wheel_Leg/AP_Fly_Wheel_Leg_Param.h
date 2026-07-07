@@ -82,7 +82,6 @@ public:
     AP_Float pitch_p;
     AP_Float pitch_limit_deg;
     AP_Float speed_limit;
-    AP_Float speed_slew_rate;
 
     AC_PID pitch_rate_pid {
         AC_PID::Defaults {
@@ -100,6 +99,30 @@ public:
     };
 
     AC_PID speed_pid {
+        AC_PID::Defaults {
+            .p         = 0.0f,
+            .i         = 0.0f,
+            .d         = 0.8f,
+            .ff        = 0.0f,
+            .imax      = 30.0f,
+            .filt_T_hz = 10.0f,
+            .filt_E_hz = 10.0f,
+            .filt_D_hz = 10.0f,
+            .srmax     = 0,
+            .srtau     = 1.0f,
+            .dff       = 0.0f }
+    };
+};
+
+class AP_Fly_Wheel_Leg_ASSIST_PITCH_Params {
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_ASSIST_PITCH_Params(void);
+
+    AP_Float pitch_p;
+    AP_Float pitch_limit_deg;
+
+    AC_PID pitch_rate_pid {
         AC_PID::Defaults {
             .p         = 0.0f,
             .i         = 0.0f,
@@ -172,9 +195,6 @@ public:
     AP_Fly_Wheel_Leg_YAW_Params(void);
 
     AP_Float turn_speed_limit;
-    AP_Float yaw_p;
-    AP_Float yaw_d;
-    AP_Float yaw_turn_limit;
 };
 
 class AP_Fly_Wheel_Leg_ASSIST_Params {
@@ -182,8 +202,6 @@ public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_ASSIST_Params(void);
 
-    // Ground 档旋翼油门输入映射：油门中位对应的站立基础油门
-    AP_Float mid_stand_throttle;
     // Ground 档旋翼油门输入映射：油门满杆对应的最大基础油门
     AP_Float max_stand_throttle;
     // Ground 档旋翼 pitch 辅助对轮腿 pitch 误差的比例
@@ -213,6 +231,7 @@ public:
 class AP_Fly_Wheel_Leg_CTRL_Params {
 public:
     AP_Fly_Wheel_Leg_BAL_Params    balance;
+    AP_Fly_Wheel_Leg_ASSIST_PITCH_Params assist_pitch;
     AP_Fly_Wheel_Leg_LEG_Params    leg;
     AP_Fly_Wheel_Leg_ROLL_Params   roll;
     AP_Fly_Wheel_Leg_YAW_Params    yaw;

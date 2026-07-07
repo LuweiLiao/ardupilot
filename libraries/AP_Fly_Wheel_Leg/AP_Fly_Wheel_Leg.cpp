@@ -47,16 +47,6 @@ constexpr uint8_t  FWL_ROTOR_MOTOR_COUNT     = 4; // 当前轮腿机为四旋翼
 constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
 constexpr float    FWL_SPEED_REVERSAL_EPS    = 0.05f; // 目标轮速换向清积分阈值 (rad/s)
-constexpr float    FWL_ROTOR_ASSIST_THROTTLE_INPUT_MIN = 0.01f;
-
-float slew_limit(float current, float target, float rate_limit, float dt_s)
-{
-    if (!is_positive(rate_limit)) {
-        return target;
-    }
-    const float max_delta = rate_limit * MAX(dt_s, 0.0f);
-    return current + constrain_float(target - current, -max_delta, max_delta);
-}
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
 constexpr uint8_t  FWL_WHEEL_UART_PORT       = 7;
@@ -107,6 +97,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
     // @Group: FLT_
     // @Description: 飞行档轮部保护和触地检测参数
     AP_SUBGROUPINFO(_ctrl_params.flight, "FLT_", 15, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_FLIGHT_Params),
+
+    // @Group: ASP_
+    // @Description: Ground 旋翼辅助 pitch-only 下的轮腿俯仰控制参数
+    AP_SUBGROUPINFO(_ctrl_params.assist_pitch, "ASP_", 16, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_ASSIST_PITCH_Params),
 
     // 通道参数组 (20-30)
     // @Group: CH_
@@ -171,7 +165,6 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _roll_pid_saturated_last(false)
     , _wheel_airborne_inhibit(false)
     , _ground_rotor_assist_pitch_only_active(false)
-    , _rotor_ground_mid_throttle(0.0f)
     , _rotor_thrust_raw {}
     , _rotor_thrust_limited {}
     , _rotor_thrust_sum_raw(0.0f)
@@ -280,6 +273,8 @@ void AP_Fly_Wheel_Leg::update()
     const bool     vehicle_armed        = arming == nullptr || arming->is_armed();
     if (!ground_mode || !vehicle_armed) {
         _ground_rotor_assist_pitch_only_active = false;
+    } else {
+        _ground_rotor_assist_pitch_only_active = true;
     }
     const bool     pitch_only_active = ground_mode && _ground_rotor_assist_pitch_only_active;
 
@@ -299,10 +294,7 @@ void AP_Fly_Wheel_Leg::update()
         _ctrl_params.balance.speed_pid.reset_I();
     }
     wheel_speed_request = requested_wheel_speed_target;
-    wheel_speed_target = slew_limit(wheel_speed_target,
-                                    wheel_speed_request,
-                                    MAX(0.0f, _ctrl_params.balance.speed_slew_rate.get()),
-                                    dt_s);
+    wheel_speed_target  = wheel_speed_request;
     if (wheel_base_enabled && !flight_range_blocked) {
         update_balance_controller(pitch, pitch_rate, wheel_speed, dt_s, hold_integrator);
     } else {
@@ -390,6 +382,8 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _yaw_turn_output         = 0.0f;
     _ctrl_params.balance.pitch_rate_pid.reset_I();
     _ctrl_params.balance.pitch_rate_pid.reset_filter();
+    _ctrl_params.assist_pitch.pitch_rate_pid.reset_I();
+    _ctrl_params.assist_pitch.pitch_rate_pid.reset_filter();
     _ctrl_params.balance.speed_pid.reset_I();
     _ctrl_params.balance.speed_pid.reset_filter();
     _ctrl_params.leg.leg_pid.reset_I();
@@ -455,11 +449,9 @@ float AP_Fly_Wheel_Leg::update_yaw_turn_output(float dt_s)
         return 0.0f;
     }
 
-    const float yaw_rate_target = get_radio_yaw_rate_target();
-    const float turn_limit = MAX(0.0f, _ctrl_params.yaw.yaw_turn_limit.get());
     yaw_target             = yaw;
     yaw_target_valid       = false;
-    _yaw_turn_output       = constrain_float(yaw_rate_target, -turn_limit, turn_limit);
+    _yaw_turn_output       = get_radio_yaw_rate_target();
     return _yaw_turn_output;
 }
 
@@ -473,11 +465,12 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     if (hold_integrator) {
         _ctrl_params.balance.speed_pid.reset_I();
         _ctrl_params.balance.pitch_rate_pid.reset_I();
+        _ctrl_params.assist_pitch.pitch_rate_pid.reset_I();
         _ctrl_params.leg.leg_pid.reset_I();
         _ctrl_params.roll.roll_pid.reset_I();
     }
 
-    // 速度环：Ground 旋翼辅助给过油门后锁存 pitch-only，避免归中时速度外环拉回位移。
+    // 速度环：Ground 旋翼辅助解锁后锁存 pitch-only，避免速度外环和旋翼俯仰辅助互相拉扯。
     const uint64_t now_us      = AP_HAL::micros64();
     const uint64_t speed_dt_us = now_us - _state.last_speed_loop_us;
     const bool speed_loop_enabled = _wheel_control_mode != WheelControlMode_Ground || !_ground_rotor_assist_pitch_only_active;
@@ -495,10 +488,13 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         _speed_output = 0.0f;
     }
 
+    const bool  assist_pitch_params_active = !speed_loop_enabled;
+    const float active_pitch_limit_deg     = assist_pitch_params_active ? _ctrl_params.assist_pitch.pitch_limit_deg.get() : _ctrl_params.balance.pitch_limit_deg.get();
+
     if (_channel_params.pitch_target_channel.get() > 0) {
-        pitch_target = get_radio_pitch_target();
+        pitch_target = get_radio_pitch_target(active_pitch_limit_deg);
     } else if (!speed_loop_enabled) {
-        pitch_target = get_radio_pitch_target_from_speed_channel();
+        pitch_target = get_radio_pitch_target_from_speed_channel(active_pitch_limit_deg);
     } else {
         pitch_target = -_speed_output;
     }
@@ -507,14 +503,20 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     const float pitch_error = degrees(pitch_target - pitch_rad);
     if (now_us - _state.last_angle_loop_us >= FWL_ANGLE_LOOP_PERIOD_US) {
         _state.last_angle_loop_us = now_us;
-        _pitch_angle_p_term       = _ctrl_params.balance.pitch_p * pitch_error;
+        const float pitch_p       = assist_pitch_params_active ? _ctrl_params.assist_pitch.pitch_p.get() : _ctrl_params.balance.pitch_p.get();
+        _pitch_angle_p_term       = pitch_p * pitch_error;
         pitch_rate_target         = _pitch_angle_p_term;
     }
 
     // 角速度快环：目标俯仰角速度 -> 左右同向轮速修正。
     const float pitch_rate_deg_s = degrees(pitch_rate_rad_s);
 
-    _pitch_rate_p_term = _ctrl_params.balance.pitch_rate_pid.update_all(pitch_rate_target, pitch_rate_deg_s, safe_dt, hold_integrator);
+    AC_PID &active_pitch_rate_pid = assist_pitch_params_active ? _ctrl_params.assist_pitch.pitch_rate_pid : _ctrl_params.balance.pitch_rate_pid;
+    AC_PID &idle_pitch_rate_pid   = assist_pitch_params_active ? _ctrl_params.balance.pitch_rate_pid : _ctrl_params.assist_pitch.pitch_rate_pid;
+    idle_pitch_rate_pid.reset_I();
+    idle_pitch_rate_pid.reset_filter();
+
+    _pitch_rate_p_term = active_pitch_rate_pid.update_all(pitch_rate_target, pitch_rate_deg_s, safe_dt, hold_integrator);
     _angle_output      = _pitch_rate_p_term;
 
     float wheel_balance_output = _angle_output;
@@ -861,7 +863,7 @@ float AP_Fly_Wheel_Leg::get_body_wheel_speed()
     return (wheel_count > 0) ? (wheel_speed_sum / (float)wheel_count) : 0.0f;
 }
 
-float AP_Fly_Wheel_Leg::get_radio_pitch_target() const
+float AP_Fly_Wheel_Leg::get_radio_pitch_target(float pitch_limit_deg) const
 {
     const int8_t pitch_channel = _channel_params.pitch_target_channel.get();
     if (pitch_channel <= 0) {
@@ -873,10 +875,10 @@ float AP_Fly_Wheel_Leg::get_radio_pitch_target() const
     const float pitch_input = constrain_float(((float)pitch_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
                                               -1.0f,
                                               1.0f);
-    return pitch_input * radians(_ctrl_params.balance.pitch_limit_deg.get());
+    return pitch_input * radians(MAX(0.0f, pitch_limit_deg));
 }
 
-float AP_Fly_Wheel_Leg::get_radio_pitch_target_from_speed_channel() const
+float AP_Fly_Wheel_Leg::get_radio_pitch_target_from_speed_channel(float pitch_limit_deg) const
 {
     const int8_t speed_channel = _channel_params.speed_target_channel.get();
     if (speed_channel <= 0) {
@@ -893,7 +895,7 @@ float AP_Fly_Wheel_Leg::get_radio_pitch_target_from_speed_channel() const
                                               -1.0f,
                                               1.0f);
     const int8_t speed_dir = (_channel_params.speed_target_dir.get() < 0) ? -1 : 1;
-    return -(float)speed_dir * speed_input * radians(_ctrl_params.balance.pitch_limit_deg.get());
+    return -(float)speed_dir * speed_input * radians(MAX(0.0f, pitch_limit_deg));
 }
 
 float AP_Fly_Wheel_Leg::get_radio_roll_target() const
@@ -1174,16 +1176,8 @@ float AP_Fly_Wheel_Leg::map_ground_rotor_throttle(float throttle_in)
     }
 
     const float throttle     = constrain_float(throttle_in, 0.0f, 1.0f);
-    if (throttle > FWL_ROTOR_ASSIST_THROTTLE_INPUT_MIN) {
-        _ground_rotor_assist_pitch_only_active = true;
-    }
-    const float mid_throttle = constrain_float(_ctrl_params.assist.mid_stand_throttle.get(), 0.0f, 1.0f);
-    const float max_throttle = MAX(mid_throttle, constrain_float(_ctrl_params.assist.max_stand_throttle.get(), 0.0f, 1.0f));
-
-    if (throttle <= 0.5f) {
-        return throttle * 2.0f * mid_throttle;
-    }
-    return mid_throttle + (throttle - 0.5f) * 2.0f * (max_throttle - mid_throttle);
+    const float max_throttle = constrain_float(_ctrl_params.assist.max_stand_throttle.get(), 0.0f, 1.0f);
+    return throttle * max_throttle;
 }
 
 float AP_Fly_Wheel_Leg::ground_rotor_pitch_target_cd() const
@@ -1209,7 +1203,6 @@ void AP_Fly_Wheel_Leg::apply_rotor_ground_assist()
         return;
     }
 
-    _rotor_ground_mid_throttle = constrain_float(_ctrl_params.assist.mid_stand_throttle.get(), 0.0f, 1.0f);
     if (_motors->get_throttle() > 0.0f) {
         _motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
     }
@@ -1255,7 +1248,6 @@ void AP_Fly_Wheel_Leg::inhibit_rotor_outputs()
         return;
     }
 
-    _rotor_ground_mid_throttle = 0.0f;
     _motors->set_throttle(0.0f);
     _motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
 }
@@ -1384,7 +1376,6 @@ float AP_Fly_Wheel_Leg::inverse_kinematic(float target_height_mm) const
 // @Field: Lim4: Motor 4 normalized thrust after limiting
 // @Field: LimS: Sum of normalized thrust after limiting
 // @Field: Scl: Total-thrust scale factor applied
-// @Field: MidT: Mapped throttle at stick center
 void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
 {
 #if HAL_LOGGING_ENABLED && CONFIG_HAL_BOARD != HAL_BOARD_SITL
@@ -1423,8 +1414,8 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
                        range_blocked ? 1.0f : 0.0f,
                        integrator_hold ? 1.0f : 0.0f);
     AP::logger().Write("FWLR",
-                       "TimeUS,R1,R2,R3,R4,RS,L1,L2,L3,L4,LS,Scl,Mid",
-                       "Qffffffffffff",
+                       "TimeUS,R1,R2,R3,R4,RS,L1,L2,L3,L4,LS,Scl",
+                       "Qfffffffffff",
                        now_us,
                        _rotor_thrust_raw[0],
                        _rotor_thrust_raw[1],
@@ -1436,8 +1427,7 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
                        _rotor_thrust_limited[2],
                        _rotor_thrust_limited[3],
                        _rotor_thrust_sum_limited,
-                       _rotor_thrust_scale,
-                       _rotor_ground_mid_throttle);
+                       _rotor_thrust_scale);
 #else
     (void)now_us;
 #endif

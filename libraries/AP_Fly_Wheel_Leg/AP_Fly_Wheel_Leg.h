@@ -87,7 +87,7 @@ public:
         return degrees(yaw_target_rad) * 100.0f;
     }
 
-    // Ground 档旋翼油门输入映射：油门中位/满杆分别对应 FWL_AST_THR_MID/FWL_AST_THR_MAX。
+    // Ground 档旋翼油门输入映射：按 Stabilize 油门曲线输入，再由 FWL_AST_THR_MAX 限制最大辅助油门。
     float map_ground_rotor_throttle(float throttle_in);
     float ground_rotor_pitch_target_cd() const;
 
@@ -147,7 +147,6 @@ private:
     bool     _roll_pid_saturated_last;// 上一拍滚转 PID 是否限幅
     bool     _wheel_airborne_inhibit;
     bool     _ground_rotor_assist_pitch_only_active;
-    float    _rotor_ground_mid_throttle;
     float    _rotor_thrust_raw[4];     // 旋翼混控后、总升力限制前的归一化推力
     float    _rotor_thrust_limited[4]; // 总升力限制后的归一化推力
     float    _rotor_thrust_sum_raw;
@@ -208,8 +207,8 @@ private:
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     void     read_wheel_uart();
 #endif
-    float    get_radio_pitch_target() const;
-    float    get_radio_pitch_target_from_speed_channel() const;
+    float    get_radio_pitch_target(float pitch_limit_deg) const;
+    float    get_radio_pitch_target_from_speed_channel(float pitch_limit_deg) const;
     float    get_radio_roll_target() const;
     float    get_radio_speed_target() const;
     float    get_radio_height_target() const;
