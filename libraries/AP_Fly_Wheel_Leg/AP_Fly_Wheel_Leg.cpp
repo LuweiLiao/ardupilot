@@ -102,6 +102,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
     // @Description: Ground 旋翼辅助 pitch-only 下的轮腿俯仰控制参数
     AP_SUBGROUPINFO(_ctrl_params.assist_pitch, "ASP_", 16, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_ASSIST_PITCH_Params),
 
+    // @Group: XP_
+    // @Description: Ground 旋翼辅助 pitch-only 下的前进方向位置闭环参数
+    AP_SUBGROUPINFO(_ctrl_params.xpos, "XP_", 17, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_XPOS_Params),
+
     // 通道参数组 (20-30)
     // @Group: CH_
     // @Description: 遥控器通道映射参数，定义各个功能对应的遥控通道
@@ -165,6 +169,8 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _roll_pid_saturated_last(false)
     , _wheel_airborne_inhibit(false)
     , _ground_rotor_assist_pitch_only_active(false)
+    , _forward_pos_target_valid(false)
+    , _forward_pos_target_m(0.0f)
     , _rotor_thrust_raw {}
     , _rotor_thrust_limited {}
     , _rotor_thrust_sum_raw(0.0f)
@@ -273,6 +279,7 @@ void AP_Fly_Wheel_Leg::update()
     const bool     vehicle_armed        = arming == nullptr || arming->is_armed();
     if (!ground_mode || !vehicle_armed) {
         _ground_rotor_assist_pitch_only_active = false;
+        _forward_pos_target_valid              = false;
     } else {
         _ground_rotor_assist_pitch_only_active = true;
     }
@@ -380,6 +387,8 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     yaw_target               = yaw;
     yaw_target_valid         = false;
     _yaw_turn_output         = 0.0f;
+    _forward_pos_target_valid = false;
+    _forward_pos_target_m     = 0.0f;
     _ctrl_params.balance.pitch_rate_pid.reset_I();
     _ctrl_params.balance.pitch_rate_pid.reset_filter();
     _ctrl_params.assist_pitch.pitch_rate_pid.reset_I();
@@ -492,10 +501,14 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     const float active_pitch_limit_deg     = assist_pitch_params_active ? _ctrl_params.assist_pitch.pitch_limit_deg.get() : _ctrl_params.balance.pitch_limit_deg.get();
 
     if (_channel_params.pitch_target_channel.get() > 0) {
+        _forward_pos_target_valid = false;
         pitch_target = get_radio_pitch_target(active_pitch_limit_deg);
     } else if (!speed_loop_enabled) {
-        pitch_target = get_radio_pitch_target_from_speed_channel(active_pitch_limit_deg);
+        if (!get_forward_position_pitch_target(active_pitch_limit_deg, safe_dt, pitch_target)) {
+            pitch_target = get_radio_pitch_target_from_speed_channel(active_pitch_limit_deg);
+        }
     } else {
+        _forward_pos_target_valid = false;
         pitch_target = -_speed_output;
     }
 
@@ -896,6 +909,69 @@ float AP_Fly_Wheel_Leg::get_radio_pitch_target_from_speed_channel(float pitch_li
                                               1.0f);
     const int8_t speed_dir = (_channel_params.speed_target_dir.get() < 0) ? -1 : 1;
     return -(float)speed_dir * speed_input * radians(MAX(0.0f, pitch_limit_deg));
+}
+
+bool AP_Fly_Wheel_Leg::get_forward_position_m(float &pos_m, float &vel_m_s) const
+{
+    if (_ahrs == nullptr) {
+        return false;
+    }
+
+    Vector2f pos_ne;
+    Vector3f vel_ned;
+    if (!_ahrs->get_relative_position_NE_origin(pos_ne) || !_ahrs->get_velocity_NED(vel_ned)) {
+        return false;
+    }
+
+    const float yaw_cos = cosf(yaw);
+    const float yaw_sin = sinf(yaw);
+    pos_m               = pos_ne.x * yaw_cos + pos_ne.y * yaw_sin;
+    vel_m_s             = vel_ned.x * yaw_cos + vel_ned.y * yaw_sin;
+    return true;
+}
+
+bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, float dt_s, float &target_rad)
+{
+    if (_wheel_control_mode != WheelControlMode_Ground
+        || !_ground_rotor_assist_pitch_only_active
+        || _ctrl_params.xpos.enable.get() <= 0
+        || _channel_params.speed_target_channel.get() <= 0) {
+        _forward_pos_target_valid = false;
+        return false;
+    }
+
+    float forward_pos_m = 0.0f;
+    float forward_vel_m_s = 0.0f;
+    if (!get_forward_position_m(forward_pos_m, forward_vel_m_s)) {
+        _forward_pos_target_valid = false;
+        return false;
+    }
+
+    uint16_t speed_pwm = hal.rcin->read(_channel_params.speed_target_channel.get() - 1);
+    if (speed_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE && speed_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
+        speed_pwm = FWL_PWM_MIDDLE;
+    }
+
+    const float speed_input = constrain_float(((float)speed_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
+                                              -1.0f,
+                                              1.0f);
+    const int8_t speed_dir = (_channel_params.speed_target_dir.get() < 0) ? -1 : 1;
+    const float  speed_max = MAX(0.0f, _ctrl_params.xpos.speed_max.get());
+    const float  vel_target_m_s = (float)speed_dir * speed_input * speed_max;
+
+    if (!_forward_pos_target_valid) {
+        _forward_pos_target_m     = forward_pos_m;
+        _forward_pos_target_valid = true;
+    }
+
+    const float safe_dt = constrain_float(dt_s, 0.001f, 0.1f);
+    _forward_pos_target_m += vel_target_m_s * safe_dt;
+
+    const float pos_error_m = _forward_pos_target_m - forward_pos_m;
+    const float pitch_cmd = -_ctrl_params.xpos.pos_p.get() * pos_error_m - _ctrl_params.xpos.vel_d.get() * forward_vel_m_s;
+    const float pitch_limit_rad = radians(MAX(0.0f, pitch_limit_deg));
+    target_rad = constrain_float(pitch_cmd, -pitch_limit_rad, pitch_limit_rad);
+    return true;
 }
 
 float AP_Fly_Wheel_Leg::get_radio_roll_target() const

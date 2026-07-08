@@ -70,6 +70,22 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_ASSIST_PITCH_Params::var_info[] = {
     AP_GROUPEND
 };
 
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_XPOS_Params::var_info[] = {
+    // @Description: Ground 旋翼辅助 pitch-only 下前进方向位置闭环开关
+    // @Values: 0:Disabled,1:Enabled
+    AP_GROUPINFO("EN", 1, AP_Fly_Wheel_Leg_XPOS_Params, enable, 0),
+    // @Description: 前进方向位置误差到 pitch_target 的比例增益
+    // @Units: rad/m
+    AP_GROUPINFO("P", 2, AP_Fly_Wheel_Leg_XPOS_Params, pos_p, 0.0f),
+    // @Description: 前进方向速度阻尼到 pitch_target 的增益
+    // @Units: s
+    AP_GROUPINFO("D", 3, AP_Fly_Wheel_Leg_XPOS_Params, vel_d, 0.0f),
+    // @Description: 前后杆满量程对应的前进方向位置目标移动速度
+    // @Units: m/s
+    AP_GROUPINFO("SPD", 4, AP_Fly_Wheel_Leg_XPOS_Params, speed_max, 0.5f),
+    AP_GROUPEND
+};
+
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_LEG_Params::var_info[] = {
     AP_SUBGROUPINFO(leg_pid, "PIT_", 1, AP_Fly_Wheel_Leg_LEG_Params, AC_PID),
 
@@ -228,6 +244,11 @@ AP_Fly_Wheel_Leg_BAL_Params::AP_Fly_Wheel_Leg_BAL_Params(void)
 }
 
 AP_Fly_Wheel_Leg_ASSIST_PITCH_Params::AP_Fly_Wheel_Leg_ASSIST_PITCH_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_XPOS_Params::AP_Fly_Wheel_Leg_XPOS_Params(void)
 {
     AP_Param::setup_object_defaults(this, var_info);
 }

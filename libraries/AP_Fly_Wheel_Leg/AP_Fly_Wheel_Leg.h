@@ -147,6 +147,8 @@ private:
     bool     _roll_pid_saturated_last;// 上一拍滚转 PID 是否限幅
     bool     _wheel_airborne_inhibit;
     bool     _ground_rotor_assist_pitch_only_active;
+    bool     _forward_pos_target_valid;
+    float    _forward_pos_target_m;
     float    _rotor_thrust_raw[4];     // 旋翼混控后、总升力限制前的归一化推力
     float    _rotor_thrust_limited[4]; // 总升力限制后的归一化推力
     float    _rotor_thrust_sum_raw;
@@ -209,6 +211,8 @@ private:
 #endif
     float    get_radio_pitch_target(float pitch_limit_deg) const;
     float    get_radio_pitch_target_from_speed_channel(float pitch_limit_deg) const;
+    bool     get_forward_position_m(float &pos_m, float &vel_m_s) const;
+    bool     get_forward_position_pitch_target(float pitch_limit_deg, float dt_s, float &target_rad);
     float    get_radio_roll_target() const;
     float    get_radio_speed_target() const;
     float    get_radio_height_target() const;

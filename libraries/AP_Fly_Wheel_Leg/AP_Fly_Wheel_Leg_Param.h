@@ -138,6 +138,17 @@ public:
     };
 };
 
+class AP_Fly_Wheel_Leg_XPOS_Params {
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_XPOS_Params(void);
+
+    AP_Int8  enable;
+    AP_Float pos_p;
+    AP_Float vel_d;
+    AP_Float speed_max;
+};
+
 class AP_Fly_Wheel_Leg_LEG_Params {
 public:
     static const struct AP_Param::GroupInfo var_info[];
@@ -232,6 +243,7 @@ class AP_Fly_Wheel_Leg_CTRL_Params {
 public:
     AP_Fly_Wheel_Leg_BAL_Params    balance;
     AP_Fly_Wheel_Leg_ASSIST_PITCH_Params assist_pitch;
+    AP_Fly_Wheel_Leg_XPOS_Params   xpos;
     AP_Fly_Wheel_Leg_LEG_Params    leg;
     AP_Fly_Wheel_Leg_ROLL_Params   roll;
     AP_Fly_Wheel_Leg_YAW_Params    yaw;
