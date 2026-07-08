@@ -206,6 +206,8 @@ public:
     AP_Fly_Wheel_Leg_YAW_Params(void);
 
     AP_Float turn_speed_limit;
+    AP_Float yaw_p;
+    AP_Float yaw_d;
 };
 
 class AP_Fly_Wheel_Leg_ASSIST_Params {

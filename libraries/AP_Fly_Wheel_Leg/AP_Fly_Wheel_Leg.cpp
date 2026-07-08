@@ -450,17 +450,26 @@ float AP_Fly_Wheel_Leg::get_radio_yaw_rate_target() const
 
 float AP_Fly_Wheel_Leg::update_yaw_turn_output(float dt_s)
 {
-    (void)dt_s;
-
     if (_wheel_control_mode != WheelControlMode_Ground) {
         yaw_target_valid = false;
         _yaw_turn_output = 0.0f;
         return 0.0f;
     }
 
-    yaw_target             = yaw;
-    yaw_target_valid       = false;
-    _yaw_turn_output       = get_radio_yaw_rate_target();
+    const float safe_dt = constrain_float(dt_s, 0.001f, 0.1f);
+    const float yaw_rate_target = get_radio_yaw_rate_target();
+
+    if (!yaw_target_valid) {
+        yaw_target       = yaw;
+        yaw_target_valid = true;
+    }
+
+    yaw_target = wrap_PI(yaw_target + yaw_rate_target * safe_dt);
+
+    const float yaw_error = wrap_PI(yaw_target - yaw);
+    const float yaw_rate_limit_rad_s = radians(MAX(0.0f, _ctrl_params.yaw.turn_speed_limit.get()));
+    const float yaw_output = _ctrl_params.yaw.yaw_p.get() * yaw_error - _ctrl_params.yaw.yaw_d.get() * yaw_rate;
+    _yaw_turn_output = constrain_float(yaw_output, -yaw_rate_limit_rad_s, yaw_rate_limit_rad_s);
     return _yaw_turn_output;
 }
 

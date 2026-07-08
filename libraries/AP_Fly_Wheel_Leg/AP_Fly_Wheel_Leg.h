@@ -68,23 +68,14 @@ public:
         return _wheel_control_mode == WheelControlMode_Ground && _wheel_control_enabled;
     }
 
-    // Ground 档旋翼 yaw 辅助：复用轮部航向闭环输出，单位 centi-deg/s。
+    // Ground 档旋翼 yaw 不参与轮腿航向控制。
     float ground_rotor_yaw_rate_cd() const {
-        if (!ground_rotor_assist_active()) {
-            return 0.0f;
-        }
-        const float yaw_rate_limit_rad_s = radians(MAX(0.0f, _ctrl_params.yaw.turn_speed_limit.get()));
-        const float yaw_rate_rad_s = constrain_float(_yaw_turn_output, -yaw_rate_limit_rad_s, yaw_rate_limit_rad_s);
-        return degrees(yaw_rate_rad_s) * 100.0f;
+        return 0.0f;
     }
 
-    // Ground 档旋翼 yaw 辅助：与轮部航向闭环共用同一个目标航向角，单位 centi-deg。
+    // Ground 档旋翼 yaw 目标保持当前航向，避免旋翼参与轮部航向闭环。
     float ground_rotor_yaw_target_cd() const {
-        if (!ground_rotor_assist_active()) {
-            return degrees(yaw) * 100.0f;
-        }
-        const float yaw_target_rad = yaw_target_valid ? yaw_target : yaw;
-        return degrees(yaw_target_rad) * 100.0f;
+        return degrees(yaw) * 100.0f;
     }
 
     // Ground 档旋翼油门输入映射：按 Stabilize 油门曲线输入，再由 FWL_AST_THR_MAX 限制最大辅助油门。

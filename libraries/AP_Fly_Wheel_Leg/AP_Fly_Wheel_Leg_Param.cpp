@@ -121,10 +121,16 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_ROLL_Params::var_info[] = {
 };
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_YAW_Params::var_info[] = {
-    // @Description: 转向遥控通道映射到目标偏航角速度的上限
+    // @Description: 转向遥控通道满量程对应的目标航向角移动速度，也是轮部航向闭环输出限幅
     // @Units: deg/s
     AP_GROUPINFO("SPD_LIM", 1, AP_Fly_Wheel_Leg_YAW_Params, turn_speed_limit, 10.0f),
-    // 索引 2/3/4 原为 P/D/LIM；当前轮部 yaw 为摇杆 yaw-rate 开环差速，不再使用。
+    // @Description: 轮部航向角误差到左右轮差速输出的比例增益
+    // @Units: rad/s/rad
+    AP_GROUPINFO("P", 2, AP_Fly_Wheel_Leg_YAW_Params, yaw_p, 1.0f),
+    // @Description: 轮部航向角速度阻尼增益
+    // @Units: s
+    AP_GROUPINFO("D", 3, AP_Fly_Wheel_Leg_YAW_Params, yaw_d, 0.0f),
+    // 索引 4 原为 LIM；当前使用 SPD_LIM 同时限制目标航向移动速度和差速输出。
     AP_GROUPEND
 };
 
