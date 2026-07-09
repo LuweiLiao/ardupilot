@@ -34,6 +34,13 @@ public:
         WheelControlMode_Flight,
     };
 
+    enum class GroundJumpState : uint8_t {
+        Idle = 0,
+        Preload,
+        Extend,
+        Return,
+    };
+
     // 后端状态结构体（仿照 AP_QuadRuped::QuadRuped_State）
     struct Fly_Wheel_Leg_State {
         uint64_t last_time_us;       // 上次更新时间戳，单位 us，用于高频控制周期 dt 计算
@@ -153,6 +160,10 @@ private:
     bool     _down_rf_healthy;
     float    _down_rf_cm_filt;
     LowPassFilterFloat _rf_lpf;
+    GroundJumpState _ground_jump_state;
+    uint32_t _ground_jump_state_start_ms;
+    bool     _ground_jump_trigger_high;
+    float    _ground_jump_return_pwm;
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     AP_HAL::UARTDriver *_wheel_uart;
@@ -189,6 +200,8 @@ private:
     bool     unlock_integrator_hold(uint32_t now_ms) const;
     void     reset_wheel_air_state();
     void     update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active);
+    void     update_ground_jump(uint32_t now_ms);
+    float    get_ground_jump_height_target(float radio_height_pwm) const;
     void     force_disarm_on_touchdown();
     void     send_wheel_outputs(bool wheel_output_enabled);
     void     apply_rotor_ground_assist();

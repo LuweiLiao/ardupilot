@@ -47,6 +47,9 @@ constexpr uint8_t  FWL_ROTOR_MOTOR_COUNT     = 4; // 当前轮腿机为四旋翼
 constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
 constexpr float    FWL_SPEED_REVERSAL_EPS    = 0.05f; // 目标轮速换向清积分阈值 (rad/s)
+constexpr uint32_t FWL_JUMP_PRELOAD_MS       = 120U;
+constexpr uint32_t FWL_JUMP_EXTEND_MS        = 250U;
+constexpr uint32_t FWL_JUMP_RETURN_MS        = 250U;
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
 constexpr uint8_t  FWL_WHEEL_UART_PORT       = 7;
@@ -105,6 +108,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
     // @Group: XP_
     // @Description: Ground 旋翼辅助 pitch-only 下的前进方向位置闭环参数
     AP_SUBGROUPINFO(_ctrl_params.xpos, "XP_", 17, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_XPOS_Params),
+
+    // @Group: JMP_
+    // @Description: Ground 档原地起跳参数
+    AP_SUBGROUPINFO(_ctrl_params.jump, "JMP_", 18, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_JUMP_Params),
 
     // 通道参数组 (20-30)
     // @Group: CH_
@@ -183,6 +190,10 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _down_rf_cm(0)
     , _down_rf_healthy(false)
     , _down_rf_cm_filt(0.0f)
+    , _ground_jump_state(GroundJumpState::Idle)
+    , _ground_jump_state_start_ms(0)
+    , _ground_jump_trigger_high(false)
+    , _ground_jump_return_pwm(FWL_LEG_HEIGHT_DEFAULT)
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     , _wheel_uart(nullptr)
     , _wheel_uart_parse_state(0)
@@ -261,6 +272,7 @@ void AP_Fly_Wheel_Leg::update()
 
     // 三段模式：低档上锁，中档轮腿控制，高档飞行。
     read_radio_input();
+    update_ground_jump(AP_HAL::millis());
     write_leg_pwm_outputs();
 
     const uint64_t now_us = AP_HAL::micros64();
@@ -760,6 +772,56 @@ void AP_Fly_Wheel_Leg::update_wheel_air_state(bool wheel_control_enabled, bool f
     }
 }
 
+void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
+{
+    const bool ground_mode = _wheel_control_mode == WheelControlMode_Ground;
+    const int8_t jump_channel = _ctrl_params.jump.trigger_channel.get();
+    if (!ground_mode || _ctrl_params.jump.enable.get() <= 0 || jump_channel <= 0 || rc().in_rc_failsafe()) {
+        _ground_jump_state = GroundJumpState::Idle;
+        _ground_jump_trigger_high = false;
+        return;
+    }
+
+    const uint16_t jump_pwm = hal.rcin->read(jump_channel - 1);
+    const bool trigger_high = jump_pwm > 1700;
+    const bool trigger_rising = trigger_high && !_ground_jump_trigger_high;
+    _ground_jump_trigger_high = trigger_high;
+
+    switch (_ground_jump_state) {
+    case GroundJumpState::Idle:
+        if (trigger_rising) {
+            _ground_jump_return_pwm = get_radio_height_target();
+            _ground_jump_state = GroundJumpState::Preload;
+            _ground_jump_state_start_ms = now_ms;
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump preload");
+        }
+        break;
+
+    case GroundJumpState::Preload:
+        if (now_ms - _ground_jump_state_start_ms >= FWL_JUMP_PRELOAD_MS) {
+            _ground_jump_state = GroundJumpState::Extend;
+            _ground_jump_state_start_ms = now_ms;
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump extend");
+        }
+        break;
+
+    case GroundJumpState::Extend:
+        if (now_ms - _ground_jump_state_start_ms >= FWL_JUMP_EXTEND_MS) {
+            _ground_jump_state = GroundJumpState::Return;
+            _ground_jump_state_start_ms = now_ms;
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump return");
+        }
+        break;
+
+    case GroundJumpState::Return:
+        if (now_ms - _ground_jump_state_start_ms >= FWL_JUMP_RETURN_MS) {
+            _ground_jump_state = GroundJumpState::Idle;
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump done");
+        }
+        break;
+    }
+}
+
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
 void AP_Fly_Wheel_Leg::read_wheel_uart()
 {
@@ -1043,6 +1105,22 @@ float AP_Fly_Wheel_Leg::get_radio_height_target() const
 #endif
 }
 
+float AP_Fly_Wheel_Leg::get_ground_jump_height_target(float radio_height_pwm) const
+{
+    switch (_ground_jump_state) {
+    case GroundJumpState::Preload:
+        return constrain_float(_ctrl_params.jump.preload_pwm.get(), (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
+    case GroundJumpState::Extend:
+        return constrain_float(_ctrl_params.jump.extend_pwm.get(), (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
+    case GroundJumpState::Return:
+        return constrain_float(_ground_jump_return_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
+    case GroundJumpState::Idle:
+        return constrain_float(radio_height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
+    }
+
+    return constrain_float(radio_height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
+}
+
 #if CONFIG_HAL_BOARD != HAL_BOARD_SITL
 float AP_Fly_Wheel_Leg::get_radio_right_leg_lift_offset_pwm() const
 {
@@ -1139,7 +1217,7 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     // 仿真主动杆以 1500us 为统一中位，直接由高度通道偏移生成四路 PWM。
-    const float  height_pwm_cmd           = get_radio_height_target();
+    const float  height_pwm_cmd           = get_ground_jump_height_target(get_radio_height_target());
     const float  height_travel            = height_pwm_cmd - (float)FWL_PWM_MIDDLE;
     const int8_t servo_l_dir              = (_sys_params.SERVO_L_DIR.get() < 0) ? -1 : 1;
     const int8_t servo_r_dir              = (_sys_params.SERVO_R_DIR.get() < 0) ? -1 : 1;
@@ -1173,7 +1251,7 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
     return;
 #else
     // 实物高度：遥控 PWM -> 机身高度 -> 逆运动学 -> 舵机 PWM。
-    const float  height_input_pwm         = get_radio_height_target();
+    const float  height_input_pwm         = get_ground_jump_height_target(get_radio_height_target());
     const float  target_height_mm         = linear_interpolate(body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MIN),
                                                       body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MAX),
                                                       height_input_pwm,

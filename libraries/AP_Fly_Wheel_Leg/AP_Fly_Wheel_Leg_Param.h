@@ -241,6 +241,17 @@ public:
     AP_Float rf_lpf_hz;
 };
 
+class AP_Fly_Wheel_Leg_JUMP_Params {
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_JUMP_Params(void);
+
+    AP_Int8  enable;
+    AP_Int8  trigger_channel;
+    AP_Float preload_pwm;
+    AP_Float extend_pwm;
+};
+
 class AP_Fly_Wheel_Leg_CTRL_Params {
 public:
     AP_Fly_Wheel_Leg_BAL_Params    balance;
@@ -251,4 +262,5 @@ public:
     AP_Fly_Wheel_Leg_YAW_Params    yaw;
     AP_Fly_Wheel_Leg_ASSIST_Params assist;
     AP_Fly_Wheel_Leg_FLIGHT_Params flight;
+    AP_Fly_Wheel_Leg_JUMP_Params   jump;
 };

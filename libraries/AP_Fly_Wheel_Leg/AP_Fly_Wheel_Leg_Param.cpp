@@ -181,6 +181,21 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_FLIGHT_Params::var_info[] = {
     AP_GROUPEND
 };
 
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
+    // @Description: Ground 档原地起跳功能开关
+    // @Values: 0:Disabled,1:Enabled
+    AP_GROUPINFO("EN", 1, AP_Fly_Wheel_Leg_JUMP_Params, enable, 0),
+    // @Description: Ground 档原地起跳触发通道，高位边沿触发一次起跳
+    AP_GROUPINFO("CH", 2, AP_Fly_Wheel_Leg_JUMP_Params, trigger_channel, -1),
+    // @Description: 原地起跳预压腿部高度 PWM
+    // @Units: us
+    AP_GROUPINFO("PRE_PWM", 3, AP_Fly_Wheel_Leg_JUMP_Params, preload_pwm, 1450.0f),
+    // @Description: 原地起跳伸腿高度 PWM
+    // @Units: us
+    AP_GROUPINFO("EXT_PWM", 4, AP_Fly_Wheel_Leg_JUMP_Params, extend_pwm, 1900.0f),
+    AP_GROUPEND
+};
+
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Description: 三段模式通道号；设为-1时默认轮腿控制。低位(<=1300us)上锁停轮并禁飞，中位(1300~1700us)轮腿控制，高位(>1700us)飞行模式
     AP_GROUPINFO("LOCK_CH", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, emergency_lock_channel, -1),
@@ -280,6 +295,11 @@ AP_Fly_Wheel_Leg_ASSIST_Params::AP_Fly_Wheel_Leg_ASSIST_Params(void)
 }
 
 AP_Fly_Wheel_Leg_FLIGHT_Params::AP_Fly_Wheel_Leg_FLIGHT_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_JUMP_Params::AP_Fly_Wheel_Leg_JUMP_Params(void)
 {
     AP_Param::setup_object_defaults(this, var_info);
 }
