@@ -146,7 +146,7 @@ private:
     bool     _wheel_airborne_inhibit;
     bool     _ground_rotor_assist_pitch_only_active;
     bool     _forward_pos_target_valid;
-    float    _forward_pos_target_m;
+    Vector2f _forward_pos_target_ne_m;
     float    _rotor_thrust_raw[4];     // 旋翼混控后、总升力限制前的归一化推力
     float    _rotor_thrust_limited[4]; // 总升力限制后的归一化推力
     float    _rotor_thrust_sum_raw;
@@ -215,7 +215,7 @@ private:
 #endif
     float    get_radio_pitch_target(float pitch_limit_deg) const;
     float    get_radio_pitch_target_from_speed_channel(float pitch_limit_deg) const;
-    bool     get_forward_position_m(float &pos_m, float &vel_m_s) const;
+    bool     get_position_velocity_ne_m(Vector2f &pos_ne_m, Vector2f &vel_ne_m_s) const;
     bool     get_forward_position_pitch_target(float pitch_limit_deg, float dt_s, float &target_rad);
     float    get_radio_roll_target() const;
     float    get_radio_speed_target() const;
@@ -224,12 +224,7 @@ private:
     float    get_radio_right_leg_lift_offset_pwm() const;
 #endif
     bool     get_radio_balance_mix_enabled() const;
-    float    turn();
     float    get_radio_yaw_rate_target() const;
     float    update_yaw_turn_output(float dt_s);
-    uint16_t get_leg_pwm_min() const;
-    uint16_t get_leg_pwm_max() const;
     void     write_log(uint64_t now_us) const;
-    float    body_height_from_servo_pwm(float pwm) const;
-    float    inverse_kinematic(float target_height_mm) const;
 };

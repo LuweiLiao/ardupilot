@@ -37,9 +37,6 @@ constexpr uint16_t FWL_LEG_PWM_LOW_SIDE_MIN  = 1400;
 constexpr uint16_t FWL_LEG_PWM_LOW_SIDE_MAX  = 2000;
 constexpr uint16_t FWL_LEG_PWM_HIGH_SIDE_MIN = 1000;
 constexpr uint16_t FWL_LEG_PWM_HIGH_SIDE_MAX = 1600;
-constexpr uint16_t FWL_SERVO_PWM_MIN         = 500;
-constexpr uint16_t FWL_SERVO_PWM_MID         = 1500;
-constexpr uint16_t FWL_SERVO_PWM_MAX         = 2500;
 constexpr uint16_t FWL_PWM_MAX               = 2000;
 constexpr uint16_t FWL_RLFT_RC_MAP_MAX       = 1500; // RLFT 有效输入上限，映射后 offset=0
 constexpr uint16_t FWL_RC_DEADZONE           = 20;
@@ -47,9 +44,6 @@ constexpr uint8_t  FWL_ROTOR_MOTOR_COUNT     = 4; // 当前轮腿机为四旋翼
 constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
 constexpr float    FWL_SPEED_REVERSAL_EPS    = 0.05f; // 目标轮速换向清积分阈值 (rad/s)
-constexpr uint32_t FWL_JUMP_PRELOAD_MS       = 120U;
-constexpr uint32_t FWL_JUMP_EXTEND_MS        = 250U;
-constexpr uint32_t FWL_JUMP_RETURN_MS        = 250U;
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
 constexpr uint8_t  FWL_WHEEL_UART_PORT       = 7;
@@ -177,7 +171,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _wheel_airborne_inhibit(false)
     , _ground_rotor_assist_pitch_only_active(false)
     , _forward_pos_target_valid(false)
-    , _forward_pos_target_m(0.0f)
+    , _forward_pos_target_ne_m {}
     , _rotor_thrust_raw {}
     , _rotor_thrust_limited {}
     , _rotor_thrust_sum_raw(0.0f)
@@ -400,7 +394,7 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     yaw_target_valid         = false;
     _yaw_turn_output         = 0.0f;
     _forward_pos_target_valid = false;
-    _forward_pos_target_m     = 0.0f;
+    _forward_pos_target_ne_m.zero();
     _ctrl_params.balance.pitch_rate_pid.reset_I();
     _ctrl_params.balance.pitch_rate_pid.reset_filter();
     _ctrl_params.assist_pitch.pitch_rate_pid.reset_I();
@@ -411,31 +405,6 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _ctrl_params.leg.leg_pid.reset_filter();
     _ctrl_params.roll.roll_pid.reset_I();
     _ctrl_params.roll.roll_pid.reset_filter();
-}
-
-float AP_Fly_Wheel_Leg::turn()
-{
-    if (_wheel_control_mode != WheelControlMode_Ground) {
-        return 0.0f;
-    }
-
-    const float  yaw_cmd_deadband = 0.2f;
-    const int8_t turn_channel     = _channel_params.turn_channel.get();
-    if (turn_channel <= 0) {
-        return 0.0f;
-    }
-
-    const uint16_t turn_pwm = hal.rcin->read(turn_channel - 1);
-
-    const float turn_input = constrain_float(((float)turn_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
-                                             -1.0f,
-                                             1.0f);
-    float       turn_speed = turn_input * _ctrl_params.yaw.turn_speed_limit.get();
-    if (fabsf(turn_speed) <= yaw_cmd_deadband) {
-        return 0.0f;
-    }
-    turn_speed -= copysignf(yaw_cmd_deadband, turn_speed);
-    return turn_speed;
 }
 
 float AP_Fly_Wheel_Leg::get_radio_yaw_rate_target() const
@@ -807,7 +776,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         break;
 
     case GroundJumpState::Preload:
-        if (now_ms - _ground_jump_state_start_ms >= FWL_JUMP_PRELOAD_MS) {
+        if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.preload_ms.get())) {
             _ground_jump_state = GroundJumpState::Extend;
             _ground_jump_state_start_ms = now_ms;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump extend");
@@ -815,7 +784,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         break;
 
     case GroundJumpState::Extend:
-        if (now_ms - _ground_jump_state_start_ms >= FWL_JUMP_EXTEND_MS) {
+        if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.extend_ms.get())) {
             _ground_jump_state = GroundJumpState::Return;
             _ground_jump_state_start_ms = now_ms;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump return");
@@ -823,7 +792,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         break;
 
     case GroundJumpState::Return:
-        if (now_ms - _ground_jump_state_start_ms >= FWL_JUMP_RETURN_MS) {
+        if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.return_ms.get())) {
             _ground_jump_state = GroundJumpState::Idle;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump done");
         }
@@ -991,22 +960,19 @@ float AP_Fly_Wheel_Leg::get_radio_pitch_target_from_speed_channel(float pitch_li
     return -(float)speed_dir * speed_input * radians(MAX(0.0f, pitch_limit_deg));
 }
 
-bool AP_Fly_Wheel_Leg::get_forward_position_m(float &pos_m, float &vel_m_s) const
+bool AP_Fly_Wheel_Leg::get_position_velocity_ne_m(Vector2f &pos_ne_m, Vector2f &vel_ne_m_s) const
 {
     if (_ahrs == nullptr) {
         return false;
     }
 
-    Vector2f pos_ne;
     Vector3f vel_ned;
-    if (!_ahrs->get_relative_position_NE_origin(pos_ne) || !_ahrs->get_velocity_NED(vel_ned)) {
+    if (!_ahrs->get_relative_position_NE_origin(pos_ne_m) || !_ahrs->get_velocity_NED(vel_ned)) {
         return false;
     }
 
-    const float yaw_cos = cosf(yaw);
-    const float yaw_sin = sinf(yaw);
-    pos_m               = pos_ne.x * yaw_cos + pos_ne.y * yaw_sin;
-    vel_m_s             = vel_ned.x * yaw_cos + vel_ned.y * yaw_sin;
+    vel_ne_m_s.x = vel_ned.x;
+    vel_ne_m_s.y = vel_ned.y;
     return true;
 }
 
@@ -1020,9 +986,9 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
         return false;
     }
 
-    float forward_pos_m = 0.0f;
-    float forward_vel_m_s = 0.0f;
-    if (!get_forward_position_m(forward_pos_m, forward_vel_m_s)) {
+    Vector2f pos_ne_m;
+    Vector2f vel_ne_m_s;
+    if (!get_position_velocity_ne_m(pos_ne_m, vel_ne_m_s)) {
         _forward_pos_target_valid = false;
         return false;
     }
@@ -1038,17 +1004,21 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
     const int8_t speed_dir = (_channel_params.speed_target_dir.get() < 0) ? -1 : 1;
     const float  speed_max = MAX(0.0f, _ctrl_params.xpos.speed_max.get());
     const float  vel_target_m_s = (float)speed_dir * speed_input * speed_max;
+    const Vector2f forward_ne(cosf(yaw), sinf(yaw));
 
     if (!_forward_pos_target_valid) {
-        _forward_pos_target_m     = forward_pos_m;
+        _forward_pos_target_ne_m = pos_ne_m;
         _forward_pos_target_valid = true;
     }
 
     const float safe_dt = constrain_float(dt_s, 0.001f, 0.1f);
-    _forward_pos_target_m += vel_target_m_s * safe_dt;
+    _forward_pos_target_ne_m += forward_ne * (vel_target_m_s * safe_dt);
 
-    const float pos_error_m = _forward_pos_target_m - forward_pos_m;
-    const float pitch_cmd = -_ctrl_params.xpos.pos_p.get() * pos_error_m - _ctrl_params.xpos.vel_d.get() * forward_vel_m_s;
+    const Vector2f pos_error_ne_m = _forward_pos_target_ne_m - pos_ne_m;
+    const float pos_error_m = pos_error_ne_m.x * forward_ne.x + pos_error_ne_m.y * forward_ne.y;
+    const float forward_vel_m_s = vel_ne_m_s.x * forward_ne.x + vel_ne_m_s.y * forward_ne.y;
+    const float vel_error_m_s = vel_target_m_s - forward_vel_m_s;
+    const float pitch_cmd = -_ctrl_params.xpos.pos_p.get() * pos_error_m - _ctrl_params.xpos.vel_d.get() * vel_error_m_s;
     const float pitch_limit_rad = radians(MAX(0.0f, pitch_limit_deg));
     target_rad = constrain_float(pitch_cmd, -pitch_limit_rad, pitch_limit_rad);
     return true;
@@ -1263,19 +1233,9 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, clamp_sitl_leg_pwm(rf_pwm) + _sys_params.SERVO_RF_OFS.get());
     return;
 #else
-    // 实物高度：临时旁路五连杆高度解算，直接把高度 PWM 作为主动杆目标。
+    // 实物高度：直接把高度 PWM 作为主动杆目标。
     const float  height_input_pwm         = get_ground_jump_height_target(get_radio_height_target());
-#if 0
-    // 原高度解算链路：遥控 PWM -> 机身高度 -> 逆运动学 -> 舵机 PWM。
-    const float  target_height_mm         = linear_interpolate(body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MIN),
-                                                      body_height_from_servo_pwm((float)FWL_LEG_HEIGHT_CH_MAX),
-                                                      height_input_pwm,
-                                                      (float)FWL_LEG_HEIGHT_CH_MIN,
-                                                      (float)FWL_LEG_HEIGHT_CH_MAX);
-    const float  height_pwm_cmd           = inverse_kinematic(target_height_mm);
-#else
     const float  height_pwm_cmd           = height_input_pwm;
-#endif
     const float  height_travel            = height_pwm_cmd - (float)FWL_LEG_PWM_LOW_SIDE_MIN;
     const int8_t servo_l_dir              = (_sys_params.SERVO_L_DIR.get() < 0) ? -1 : 1;
     const int8_t servo_r_dir              = (_sys_params.SERVO_R_DIR.get() < 0) ? -1 : 1;
@@ -1452,70 +1412,6 @@ void AP_Fly_Wheel_Leg::force_disarm_on_touchdown()
                   (int)ok);
 }
 
-float AP_Fly_Wheel_Leg::body_height_from_servo_pwm(float pwm) const
-{
-    const float angle_rad       = radians((pwm - (float)FWL_SERVO_PWM_MID) * 180.0f / ((float)FWL_SERVO_PWM_MAX - (float)FWL_SERVO_PWM_MIN));
-    const float active_len      = _sys_params.ACTIVE_LEN.get();
-    const float passive_len     = _sys_params.PASSIVE_LEN.get();
-    const float servo_half_span = _sys_params.SERVO_HALF_SPAN.get();
-    const float active_y        = active_len * sinf(angle_rad);
-    const float passive_x       = servo_half_span + active_len * cosf(angle_rad);
-    const float passive_y       = safe_sqrt(MAX(0.0f, sq(passive_len) - sq(passive_x)));
-    return active_y + passive_y + 0.5f * MAX(0.0f, _sys_params.WHEEL_DIAMETER.get());
-}
-
-float AP_Fly_Wheel_Leg::inverse_kinematic(float target_height_mm) const
-{
-    const float active_len      = _sys_params.ACTIVE_LEN.get();
-    const float passive_len     = _sys_params.PASSIVE_LEN.get();
-    const float servo_half_span = _sys_params.SERVO_HALF_SPAN.get();
-    const float leg_height_mm   = target_height_mm - 0.5f * MAX(0.0f, _sys_params.WHEEL_DIAMETER.get());
-
-    if (!is_positive(active_len)) {
-        return (float)FWL_SERVO_PWM_MID;
-    }
-
-    const float amplitude = safe_sqrt(sq(leg_height_mm) + sq(servo_half_span));
-    if (!is_positive(amplitude)) {
-        return (float)FWL_SERVO_PWM_MID;
-    }
-
-    // 由 h = L1*sin(theta) + sqrt(L2^2 - (S + L1*cos(theta))^2)
-    // 化简得到：h*sin(theta) - S*cos(theta) = (L1^2 + h^2 + S^2 - L2^2) / (2*L1)
-    const float rhs       = (sq(active_len) + sq(leg_height_mm) + sq(servo_half_span) - sq(passive_len)) / (2.0f * active_len);
-    const float ratio     = constrain_float(rhs / amplitude, -1.0f, 1.0f);
-    const float phase_rad = atan2f(-servo_half_span, leg_height_mm);
-    const float base_rad  = asinf(ratio);
-
-    const float candidate_a_rad = wrap_PI(base_rad - phase_rad);
-    const float candidate_b_rad = wrap_PI(radians(180.0f) - base_rad - phase_rad);
-    const auto  angle_to_pwm    = [](float angle_rad) {
-        return (float)FWL_SERVO_PWM_MID + degrees(angle_rad) * ((float)FWL_SERVO_PWM_MAX - (float)FWL_SERVO_PWM_MIN) / 180.0f;
-    };
-    const auto pwm_in_height_range = [](float pwm) {
-        return pwm >= (float)FWL_LEG_HEIGHT_CH_MIN && pwm <= (float)FWL_LEG_HEIGHT_CH_MAX;
-    };
-
-    const float candidate_a_pwm   = angle_to_pwm(candidate_a_rad);
-    const float candidate_b_pwm   = angle_to_pwm(candidate_b_rad);
-    const bool  candidate_a_valid = pwm_in_height_range(candidate_a_pwm);
-    const bool  candidate_b_valid = pwm_in_height_range(candidate_b_pwm);
-
-    if (candidate_a_valid && !candidate_b_valid) {
-        return candidate_a_pwm;
-    }
-    if (candidate_b_valid && !candidate_a_valid) {
-        return candidate_b_pwm;
-    }
-    if (candidate_a_valid && candidate_b_valid) {
-        return candidate_a_pwm;
-    }
-
-    const float clamped_a_pwm = constrain_float(candidate_a_pwm, (float)FWL_LEG_HEIGHT_CH_MIN, (float)FWL_LEG_HEIGHT_CH_MAX);
-    const float clamped_b_pwm = constrain_float(candidate_b_pwm, (float)FWL_LEG_HEIGHT_CH_MIN, (float)FWL_LEG_HEIGHT_CH_MAX);
-    return (fabsf(candidate_a_pwm - clamped_a_pwm) <= fabsf(candidate_b_pwm - clamped_b_pwm)) ? clamped_a_pwm : clamped_b_pwm;
-}
-
 // @LoggerMessage: FWLS
 // @Description: FlyWheelLeg speed and pitch loop debug data for balance tuning
 // @Field: TimeUS: Time since system startup
@@ -1622,16 +1518,4 @@ void AP_Fly_Wheel_Leg::write_log_if_needed(uint64_t now_us)
         _last_log_us = now_us;
         write_log(now_us);
     }
-}
-
-uint16_t AP_Fly_Wheel_Leg::get_leg_pwm_min() const
-{
-    const float pwm_min = _channel_params.pwm_min.get();
-    return (pwm_min > 0.0f) ? (uint16_t)pwm_min : FWL_PWM_MIN;
-}
-
-uint16_t AP_Fly_Wheel_Leg::get_leg_pwm_max() const
-{
-    const float pwm_max = _channel_params.pwm_max.get();
-    return (pwm_max > 0.0f) ? (uint16_t)pwm_max : FWL_PWM_MAX;
 }

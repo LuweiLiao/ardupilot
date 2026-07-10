@@ -19,9 +19,6 @@ public:
     AP_Int8  balance_mix_channel;
     AP_Int8  roll_target_channel;
     AP_Int8  right_leg_lift_channel;
-
-    AP_Float pwm_min;
-    AP_Float pwm_max;
 };
 
 class AP_Fly_Wheel_Leg_Damiao_Params {
@@ -71,15 +68,6 @@ public:
 
     /* 右轮速度方向 (1 或 -1) */
     AP_Int8 TIRE_R_DIR;
-
-    /* 对称五连杆主动杆长度 (mm) */
-    AP_Float ACTIVE_LEN;
-
-    /* 对称五连杆从动杆长度 (mm) */
-    AP_Float PASSIVE_LEN;
-
-    /* 主动舵机半间距：舵机舵盘中心到机身中心的距离 (mm) */
-    AP_Float SERVO_HALF_SPAN;
 
     /* 轮子直径 (mm) */
     AP_Float WHEEL_DIAMETER;
@@ -262,6 +250,9 @@ public:
     AP_Int8  trigger_channel;
     AP_Float preload_pwm;
     AP_Float extend_pwm;
+    AP_Int16 preload_ms;
+    AP_Int16 extend_ms;
+    AP_Int16 return_ms;
 };
 
 class AP_Fly_Wheel_Leg_CTRL_Params {

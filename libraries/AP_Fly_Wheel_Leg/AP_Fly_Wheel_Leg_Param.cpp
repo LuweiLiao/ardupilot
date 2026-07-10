@@ -19,18 +19,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Description: 右轮速度方向 (1=正常, -1=反向)
     // @Values: -1:Reverse, 1:Normal
     AP_GROUPINFO("T_R_DIR", 6, AP_Fly_Wheel_Leg_SYS_Params, TIRE_R_DIR, -1),
-    // @Description: 两侧完全对称时的主动杆长度
-    // @Units: mm
-    // @Range: 0 1000
-    AP_GROUPINFO("ACT_LEN", 7, AP_Fly_Wheel_Leg_SYS_Params, ACTIVE_LEN, 120.0f),
-    // @Description: 两侧完全对称时的从动杆长度
-    // @Units: mm
-    // @Range: 0 1000
-    AP_GROUPINFO("PAS_LEN", 8, AP_Fly_Wheel_Leg_SYS_Params, PASSIVE_LEN, 180.0f),
-    // @Description: 主动舵机半间距，即舵机舵盘中心到机身中心的距离
-    // @Units: mm
-    // @Range: 0 1000
-    AP_GROUPINFO("SRV_HALF", 9, AP_Fly_Wheel_Leg_SYS_Params, SERVO_HALF_SPAN, 24.25f),
+    // 索引 7~9 原为 ACT_LEN/PAS_LEN/SRV_HALF；高度链路已改为直接 PWM，不再使用五连杆几何参数。
     // @Description: 轮子直径
     // @Units: mm
     // @Range: 0 1000
@@ -89,7 +78,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_XPOS_Params::var_info[] = {
     // @Description: 前进方向位置误差到 pitch_target 的比例增益
     // @Units: rad/m
     AP_GROUPINFO("P", 2, AP_Fly_Wheel_Leg_XPOS_Params, pos_p, 0.0f),
-    // @Description: 前进方向速度阻尼到 pitch_target 的增益
+    // @Description: 前进方向目标速度与实际速度误差到 pitch_target 的阻尼增益
     // @Units: s
     AP_GROUPINFO("D", 3, AP_Fly_Wheel_Leg_XPOS_Params, vel_d, 0.0f),
     // @Description: 前后杆满量程对应的前进方向位置目标移动速度
@@ -205,21 +194,25 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Description: 原地起跳伸腿高度 PWM
     // @Units: us
     AP_GROUPINFO("EXT_PWM", 4, AP_Fly_Wheel_Leg_JUMP_Params, extend_pwm, 1900.0f),
+    // @Description: 原地起跳预压保持时间
+    // @Units: ms
+    // @Range: 0 3000
+    AP_GROUPINFO("PRE_MS", 5, AP_Fly_Wheel_Leg_JUMP_Params, preload_ms, 120),
+    // @Description: 原地起跳伸腿保持时间
+    // @Units: ms
+    // @Range: 0 3000
+    AP_GROUPINFO("EXT_MS", 6, AP_Fly_Wheel_Leg_JUMP_Params, extend_ms, 600),
+    // @Description: 原地起跳回默认高度保持时间
+    // @Units: ms
+    // @Range: 0 3000
+    AP_GROUPINFO("RET_MS", 7, AP_Fly_Wheel_Leg_JUMP_Params, return_ms, 250),
     AP_GROUPEND
 };
 
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Description: 三段模式通道号；设为-1时默认轮腿控制。低位(<=1300us)上锁停轮并禁飞，中位(1300~1700us)轮腿控制，高位(>1700us)飞行模式
     AP_GROUPINFO("LOCK_CH", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, emergency_lock_channel, -1),
-    // 索引 2-8 原为腿高/油门/偏航/速度/转向相关参数；极简模式下不再复用。
-    // @Description: 最小PWM输出值 (μs)
-    // @Range: 900 1100
-    // @Units: us
-    AP_GROUPINFO("PWM_MIN", 9, AP_Fly_Wheel_Leg_CHANNEL_Params, pwm_min, 1000.0f),
-    // @Description: 最大PWM输出值 (μs)
-    // @Range: 1900 2100
-    // @Units: us
-    AP_GROUPINFO("PWM_MAX", 10, AP_Fly_Wheel_Leg_CHANNEL_Params, pwm_max, 2000.0f),
+    // 索引 2~10 原为腿高/油门/偏航/速度/转向/PWM限幅相关参数；极简模式下不再复用。
     // @Description: pitch_target 遥控输入通道号；设为-1时使用速度环生成 pitch_target
     AP_GROUPINFO("PIT_CH", 11, AP_Fly_Wheel_Leg_CHANNEL_Params, pitch_target_channel, -1),
     AP_GROUPINFO("SPD_CH", 12, AP_Fly_Wheel_Leg_CHANNEL_Params, speed_target_channel, -1),
