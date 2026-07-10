@@ -36,6 +36,18 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_SYS_Params::var_info[] = {
     // @Range: 0 1000
     AP_GROUPINFO("WHL_DIA", 10, AP_Fly_Wheel_Leg_SYS_Params, WHEEL_DIAMETER, 125.0f),
     // 索引 11 原为 RNG_OFS；Z 高度闭环已移除，不再使用激光高度偏移。
+    // @Description: 左后主动杆PWM独立偏移
+    // @Units: us
+    AP_GROUPINFO("LB_OFS", 12, AP_Fly_Wheel_Leg_SYS_Params, SERVO_LB_OFS, 0),
+    // @Description: 左前主动杆PWM独立偏移
+    // @Units: us
+    AP_GROUPINFO("LF_OFS", 13, AP_Fly_Wheel_Leg_SYS_Params, SERVO_LF_OFS, 0),
+    // @Description: 右后主动杆PWM独立偏移
+    // @Units: us
+    AP_GROUPINFO("RB_OFS", 14, AP_Fly_Wheel_Leg_SYS_Params, SERVO_RB_OFS, 0),
+    // @Description: 右前主动杆PWM独立偏移
+    // @Units: us
+    AP_GROUPINFO("RF_OFS", 15, AP_Fly_Wheel_Leg_SYS_Params, SERVO_RF_OFS, 0),
     AP_GROUPEND
 
 };

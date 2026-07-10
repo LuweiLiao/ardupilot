@@ -54,6 +54,18 @@ public:
     /* 右侧驱动舵机PWM偏移 (us) */
     AP_Int16 SERVO_R_OFS;
 
+    /* 左后主动杆PWM偏移 (us) */
+    AP_Int16 SERVO_LB_OFS;
+
+    /* 左前主动杆PWM偏移 (us) */
+    AP_Int16 SERVO_LF_OFS;
+
+    /* 右后主动杆PWM偏移 (us) */
+    AP_Int16 SERVO_RB_OFS;
+
+    /* 右前主动杆PWM偏移 (us) */
+    AP_Int16 SERVO_RF_OFS;
+
     /* 左轮速度方向 (1 或 -1) */
     AP_Int8 TIRE_L_DIR;
 
