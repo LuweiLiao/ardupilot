@@ -206,6 +206,16 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: ms
     // @Range: 0 3000
     AP_GROUPINFO("RET_MS", 7, AP_Fly_Wheel_Leg_JUMP_Params, return_ms, 250),
+    // @Description: 原地起跳预压/伸腿阶段旋翼辅助油门覆盖开关
+    // @Values: 0:Disabled,1:Enabled
+    AP_GROUPINFO("THR_EN", 8, AP_Fly_Wheel_Leg_JUMP_Params, extend_throttle_enable, 0),
+    // @Description: 原地起跳预压/伸腿阶段的旋翼辅助最大油门；需要 THR_EN=1 才生效
+    // @Range: 0 1
+    AP_GROUPINFO("EXT_THR", 9, AP_Fly_Wheel_Leg_JUMP_Params, extend_throttle, 0.0f),
+    // @Description: 从进入预压阶段开始的旋翼辅助油门覆盖持续时间；0=整个 Preload 和 Extend 阶段
+    // @Units: ms
+    // @Range: 0 3000
+    AP_GROUPINFO("THR_MS", 10, AP_Fly_Wheel_Leg_JUMP_Params, extend_throttle_ms, 0),
     AP_GROUPEND
 };
 

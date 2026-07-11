@@ -186,6 +186,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _down_rf_cm_filt(0.0f)
     , _ground_jump_state(GroundJumpState::Idle)
     , _ground_jump_state_start_ms(0)
+    , _ground_jump_throttle_start_ms(0)
     , _ground_jump_trigger_high(false)
     , _ground_jump_return_pwm(FWL_LEG_HEIGHT_DEFAULT)
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
@@ -756,6 +757,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
     const int8_t jump_channel = _ctrl_params.jump.trigger_channel.get();
     if (!ground_mode || _ctrl_params.jump.enable.get() <= 0 || jump_channel <= 0 || rc().in_rc_failsafe()) {
         _ground_jump_state = GroundJumpState::Idle;
+        _ground_jump_throttle_start_ms = 0;
         _ground_jump_trigger_high = false;
         return;
     }
@@ -771,6 +773,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
             _ground_jump_return_pwm = get_radio_height_target();
             _ground_jump_state = GroundJumpState::Preload;
             _ground_jump_state_start_ms = now_ms;
+            _ground_jump_throttle_start_ms = now_ms;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump preload");
         }
         break;
@@ -794,6 +797,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
     case GroundJumpState::Return:
         if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.return_ms.get())) {
             _ground_jump_state = GroundJumpState::Idle;
+            _ground_jump_throttle_start_ms = 0;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump done");
         }
         break;
@@ -1318,8 +1322,16 @@ float AP_Fly_Wheel_Leg::map_ground_rotor_throttle(float throttle_in)
         return throttle_in;
     }
 
-    const float throttle     = constrain_float(throttle_in, 0.0f, 1.0f);
-    const float max_throttle = constrain_float(_ctrl_params.assist.max_stand_throttle.get(), 0.0f, 1.0f);
+    const float throttle = constrain_float(throttle_in, 0.0f, 1.0f);
+    float max_throttle = _ctrl_params.assist.max_stand_throttle.get();
+    const bool jump_throttle_active = _ground_jump_state == GroundJumpState::Preload || _ground_jump_state == GroundJumpState::Extend;
+    if (jump_throttle_active && _ground_jump_throttle_start_ms != 0U && _ctrl_params.jump.extend_throttle_enable.get() > 0) {
+        const uint32_t throttle_ms = (uint32_t)MAX(0, (int)_ctrl_params.jump.extend_throttle_ms.get());
+        if (throttle_ms == 0U || AP_HAL::millis() - _ground_jump_throttle_start_ms < throttle_ms) {
+            max_throttle = _ctrl_params.jump.extend_throttle.get();
+        }
+    }
+    max_throttle = constrain_float(max_throttle, 0.0f, 1.0f);
     return throttle * max_throttle;
 }
 

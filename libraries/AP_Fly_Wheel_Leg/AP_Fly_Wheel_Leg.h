@@ -162,6 +162,7 @@ private:
     LowPassFilterFloat _rf_lpf;
     GroundJumpState _ground_jump_state;
     uint32_t _ground_jump_state_start_ms;
+    uint32_t _ground_jump_throttle_start_ms;
     bool     _ground_jump_trigger_high;
     float    _ground_jump_return_pwm;
 
