@@ -75,12 +75,15 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_XPOS_Params::var_info[] = {
     // @Description: Ground 旋翼辅助 pitch-only 下前进方向位置闭环开关
     // @Values: 0:Disabled,1:Enabled
     AP_GROUPINFO("EN", 1, AP_Fly_Wheel_Leg_XPOS_Params, enable, 0),
-    // @Description: 前进方向位置误差到 pitch_target 的比例增益
-    // @Units: rad/m
+    // @Description: 前进方向位置误差到目标速度的比例增益
+    // @Units: 1/s
     AP_GROUPINFO("P", 2, AP_Fly_Wheel_Leg_XPOS_Params, pos_p, 0.0f),
-    // @Description: 前进方向目标速度与实际速度误差到 pitch_target 的阻尼增益
-    // @Units: s
-    AP_GROUPINFO("D", 3, AP_Fly_Wheel_Leg_XPOS_Params, vel_d, 0.0f),
+    // @Description: 前进方向位置误差到目标速度修正量的积分增益；0=关闭积分
+    // @Units: 1/s/s
+    AP_GROUPINFO("I", 5, AP_Fly_Wheel_Leg_XPOS_Params, pos_i, 0.0f),
+    // @Description: 前进方向目标速度与实际速度误差到 pitch_target 的速度环P增益
+    // @Units: rad/(m/s)
+    AP_GROUPINFO("VP", 3, AP_Fly_Wheel_Leg_XPOS_Params, vel_p, 0.0f),
     // @Description: 前后杆满量程对应的前进方向位置目标移动速度
     // @Units: m/s
     AP_GROUPINFO("SPD", 4, AP_Fly_Wheel_Leg_XPOS_Params, speed_max, 0.5f),

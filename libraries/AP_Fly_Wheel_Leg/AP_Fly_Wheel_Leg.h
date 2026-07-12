@@ -147,6 +147,16 @@ private:
     bool     _ground_rotor_assist_pitch_only_active;
     bool     _forward_pos_target_valid;
     Vector2f _forward_pos_target_ne_m;
+    float    _forward_pos_error_i_m_s;  // 位置外环积分生成的目标速度修正量 (m/s)
+    bool     _xpos_loop_active;          // 旋翼辅助位置/速度闭环是否有效
+    float    _xpos_pilot_vel_target_m_s; // 遥控杆生成的前向目标速度 (m/s)
+    float    _xpos_target_pos_m;         // 目标位置在机体前向方向上的投影 (m)
+    float    _xpos_pos_m;                // 当前位置在机体前向方向上的投影 (m)
+    float    _xpos_pos_error_m;          // 前向位置误差 (m)
+    float    _xpos_vel_target_m_s;       // 最终前向目标速度 (m/s)
+    float    _xpos_forward_vel_m_s;      // 实际前向速度 (m/s)
+    float    _xpos_vel_error_m_s;        // 前向速度误差 (m/s)
+    float    _xpos_pitch_cmd_rad;        // 速度环输出的原始 pitch 命令 (rad)
     float    _rotor_thrust_raw[4];     // 旋翼混控后、总升力限制前的归一化推力
     float    _rotor_thrust_limited[4]; // 总升力限制后的归一化推力
     float    _rotor_thrust_sum_raw;

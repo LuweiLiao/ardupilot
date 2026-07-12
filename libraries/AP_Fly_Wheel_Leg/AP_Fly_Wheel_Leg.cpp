@@ -172,6 +172,16 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _ground_rotor_assist_pitch_only_active(false)
     , _forward_pos_target_valid(false)
     , _forward_pos_target_ne_m {}
+    , _forward_pos_error_i_m_s(0.0f)
+    , _xpos_loop_active(false)
+    , _xpos_pilot_vel_target_m_s(0.0f)
+    , _xpos_target_pos_m(0.0f)
+    , _xpos_pos_m(0.0f)
+    , _xpos_pos_error_m(0.0f)
+    , _xpos_vel_target_m_s(0.0f)
+    , _xpos_forward_vel_m_s(0.0f)
+    , _xpos_vel_error_m_s(0.0f)
+    , _xpos_pitch_cmd_rad(0.0f)
     , _rotor_thrust_raw {}
     , _rotor_thrust_limited {}
     , _rotor_thrust_sum_raw(0.0f)
@@ -396,6 +406,16 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _yaw_turn_output         = 0.0f;
     _forward_pos_target_valid = false;
     _forward_pos_target_ne_m.zero();
+    _forward_pos_error_i_m_s = 0.0f;
+    _xpos_loop_active         = false;
+    _xpos_pilot_vel_target_m_s = 0.0f;
+    _xpos_target_pos_m        = 0.0f;
+    _xpos_pos_m               = 0.0f;
+    _xpos_pos_error_m         = 0.0f;
+    _xpos_vel_target_m_s      = 0.0f;
+    _xpos_forward_vel_m_s     = 0.0f;
+    _xpos_vel_error_m_s       = 0.0f;
+    _xpos_pitch_cmd_rad       = 0.0f;
     _ctrl_params.balance.pitch_rate_pid.reset_I();
     _ctrl_params.balance.pitch_rate_pid.reset_filter();
     _ctrl_params.assist_pitch.pitch_rate_pid.reset_I();
@@ -502,6 +522,8 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
 
     if (_channel_params.pitch_target_channel.get() > 0) {
         _forward_pos_target_valid = false;
+        _forward_pos_error_i_m_s = 0.0f;
+        _xpos_loop_active = false;
         pitch_target = get_radio_pitch_target(active_pitch_limit_deg);
     } else if (!speed_loop_enabled) {
         if (!get_forward_position_pitch_target(active_pitch_limit_deg, safe_dt, pitch_target)) {
@@ -509,6 +531,8 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         }
     } else {
         _forward_pos_target_valid = false;
+        _forward_pos_error_i_m_s = 0.0f;
+        _xpos_loop_active = false;
         pitch_target = -_speed_output;
     }
 
@@ -987,6 +1011,8 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
         || _ctrl_params.xpos.enable.get() <= 0
         || _channel_params.speed_target_channel.get() <= 0) {
         _forward_pos_target_valid = false;
+        _forward_pos_error_i_m_s = 0.0f;
+        _xpos_loop_active = false;
         return false;
     }
 
@@ -994,6 +1020,8 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
     Vector2f vel_ne_m_s;
     if (!get_position_velocity_ne_m(pos_ne_m, vel_ne_m_s)) {
         _forward_pos_target_valid = false;
+        _forward_pos_error_i_m_s = 0.0f;
+        _xpos_loop_active = false;
         return false;
     }
 
@@ -1007,23 +1035,43 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
                                               1.0f);
     const int8_t speed_dir = (_channel_params.speed_target_dir.get() < 0) ? -1 : 1;
     const float  speed_max = MAX(0.0f, _ctrl_params.xpos.speed_max.get());
-    const float  vel_target_m_s = (float)speed_dir * speed_input * speed_max;
+    const float  pilot_vel_target_m_s = (float)speed_dir * speed_input * speed_max;
     const Vector2f forward_ne(cosf(yaw), sinf(yaw));
 
     if (!_forward_pos_target_valid) {
         _forward_pos_target_ne_m = pos_ne_m;
         _forward_pos_target_valid = true;
+        _forward_pos_error_i_m_s = 0.0f;
     }
 
     const float safe_dt = constrain_float(dt_s, 0.001f, 0.1f);
-    _forward_pos_target_ne_m += forward_ne * (vel_target_m_s * safe_dt);
+    _forward_pos_target_ne_m += forward_ne * (pilot_vel_target_m_s * safe_dt);
 
     const Vector2f pos_error_ne_m = _forward_pos_target_ne_m - pos_ne_m;
     const float pos_error_m = pos_error_ne_m.x * forward_ne.x + pos_error_ne_m.y * forward_ne.y;
     const float forward_vel_m_s = vel_ne_m_s.x * forward_ne.x + vel_ne_m_s.y * forward_ne.y;
+    const float pos_i = MAX(0.0f, _ctrl_params.xpos.pos_i.get());
+    if (pos_i > 0.0f && speed_max > 0.0f) {
+        _forward_pos_error_i_m_s += pos_i * pos_error_m * safe_dt;
+        _forward_pos_error_i_m_s = constrain_float(_forward_pos_error_i_m_s, -speed_max, speed_max);
+    } else {
+        _forward_pos_error_i_m_s = 0.0f;
+    }
+    const float vel_target_m_s = constrain_float(pilot_vel_target_m_s + _ctrl_params.xpos.pos_p.get() * pos_error_m + _forward_pos_error_i_m_s,
+                                                 -speed_max,
+                                                 speed_max);
     const float vel_error_m_s = vel_target_m_s - forward_vel_m_s;
-    const float pitch_cmd = -_ctrl_params.xpos.pos_p.get() * pos_error_m - _ctrl_params.xpos.vel_d.get() * vel_error_m_s;
+    const float pitch_cmd = -_ctrl_params.xpos.vel_p.get() * vel_error_m_s;
     const float pitch_limit_rad = radians(MAX(0.0f, pitch_limit_deg));
+    _xpos_loop_active          = true;
+    _xpos_pilot_vel_target_m_s = pilot_vel_target_m_s;
+    _xpos_target_pos_m         = _forward_pos_target_ne_m.x * forward_ne.x + _forward_pos_target_ne_m.y * forward_ne.y;
+    _xpos_pos_m                = pos_ne_m.x * forward_ne.x + pos_ne_m.y * forward_ne.y;
+    _xpos_pos_error_m          = pos_error_m;
+    _xpos_vel_target_m_s       = vel_target_m_s;
+    _xpos_forward_vel_m_s      = forward_vel_m_s;
+    _xpos_vel_error_m_s        = vel_error_m_s;
+    _xpos_pitch_cmd_rad        = pitch_cmd;
     target_rad = constrain_float(pitch_cmd, -pitch_limit_rad, pitch_limit_rad);
     return true;
 }
@@ -1425,20 +1473,23 @@ void AP_Fly_Wheel_Leg::force_disarm_on_touchdown()
 }
 
 // @LoggerMessage: FWLS
-// @Description: FlyWheelLeg speed and pitch loop debug data for balance tuning
+// @Description: FlyWheelLeg ground rotor-assist position and velocity loop debug data
 // @Field: TimeUS: Time since system startup
-// @Field: SpR: 遥控器原始目标轮速请求，单位 rad/s
-// @Field: SpT: 经过斜率限制后的速度环目标，单位 rad/s
-// @Field: Spd: Speed loop feedback in rad/s
-// @Field: SpP: Speed loop P term
-// @Field: SpI: Speed loop I term
-// @Field: SpD: Speed loop D term
-// @Field: SpO: Speed loop output in rad
-// @Field: PtT: Pitch loop target in degrees
-// @Field: Pit: Pitch loop feedback in degrees
-// @Field: RtT: Pitch rate target in deg/s
-// @Field: RtO: Pitch rate PID output
-// @Field: Rate: Pitch rate feedback in deg/s
+// @Field: XEn: 旋翼辅助位置/速度闭环有效标志
+// @Field: PvT: 遥控杆生成的前向目标速度，单位 m/s
+// @Field: PT: 目标位置在机体前向方向上的投影，单位 m
+// @Field: P: 当前位置在机体前向方向上的投影，单位 m
+// @Field: PE: 前向位置误差，单位 m
+// @Field: PI: 位置外环 I 项生成的目标速度修正量，单位 m/s
+// @Field: VT: 最终前向目标速度，单位 m/s
+// @Field: V: 实际前向速度，单位 m/s
+// @Field: VE: 前向速度误差，单位 m/s
+// @Field: PCd: 速度环输出的原始 pitch 命令，单位 deg
+// @Field: PtT: 最终 pitch_target，单位 deg
+// @Field: Pit: 实际 pitch，单位 deg
+// @Field: RtT: pitch rate target，单位 deg/s
+// @Field: RtO: pitch rate PID output
+// @Field: Rate: 实际 pitch rate，单位 deg/s
 // @LoggerMessage: FWLW
 // @Description: FlyWheelLeg wheel command and state debug data
 // @Field: TimeUS: Time since system startup
@@ -1474,16 +1525,19 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
     const uint32_t now_ms          = AP_HAL::millis();
     const bool     integrator_hold = flight_integrator_hold(now_ms) || unlock_integrator_hold(now_ms);
     AP::logger().Write("FWLS",
-                       "TimeUS,SpR,SpT,Spd,SpP,SpI,SpD,SpO,PtT,Pit,RtT,RtO,Rate",
-                       "Qffffffffffff",
+                       "TimeUS,XEn,PvT,PT,P,PE,PI,VT,V,VE,PCd,PtT,Pit,RtT,RtO,Rate",
+                       "Qfffffffffffffff",
                        now_us,
-                       wheel_speed_request,
-                       wheel_speed_target,
-                       wheel_speed,
-                       _ctrl_params.balance.speed_pid.get_p(),
-                       _ctrl_params.balance.speed_pid.get_i(),
-                       _ctrl_params.balance.speed_pid.get_d(),
-                       _speed_output,
+                       _xpos_loop_active ? 1.0f : 0.0f,
+                       _xpos_pilot_vel_target_m_s,
+                       _xpos_target_pos_m,
+                       _xpos_pos_m,
+                       _xpos_pos_error_m,
+                       _forward_pos_error_i_m_s,
+                       _xpos_vel_target_m_s,
+                       _xpos_forward_vel_m_s,
+                       _xpos_vel_error_m_s,
+                       degrees(_xpos_pitch_cmd_rad),
                        degrees(pitch_target),
                        degrees(pitch),
                        pitch_rate_target,
