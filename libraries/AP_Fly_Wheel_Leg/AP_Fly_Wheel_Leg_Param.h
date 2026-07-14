@@ -147,6 +147,7 @@ public:
     AP_Float pos_p;
     AP_Float pos_i;
     AP_Float vel_p;
+    AP_Float vel_d;
     AP_Float speed_max;
 };
 

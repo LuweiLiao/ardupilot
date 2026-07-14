@@ -84,6 +84,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_XPOS_Params::var_info[] = {
     // @Description: 前进方向目标速度与实际速度误差到 pitch_target 的速度环P增益
     // @Units: rad/(m/s)
     AP_GROUPINFO("VP", 3, AP_Fly_Wheel_Leg_XPOS_Params, vel_p, 0.0f),
+    // @Description: 前进方向实际加速度的速度环D增益；正向加速产生制动方向的 pitch 修正，0=关闭
+    // @Units: rad/(m/s/s)
+    // @Range: 0 10
+    AP_GROUPINFO("VD", 6, AP_Fly_Wheel_Leg_XPOS_Params, vel_d, 0.0f),
     // @Description: 前后杆满量程对应的前进方向位置目标移动速度
     // @Units: m/s
     AP_GROUPINFO("SPD", 4, AP_Fly_Wheel_Leg_XPOS_Params, speed_max, 0.5f),

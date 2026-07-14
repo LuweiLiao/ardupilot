@@ -181,6 +181,8 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _xpos_vel_target_m_s(0.0f)
     , _xpos_forward_vel_m_s(0.0f)
     , _xpos_vel_error_m_s(0.0f)
+    , _xpos_forward_accel_mss(0.0f)
+    , _xpos_vel_d_term_rad(0.0f)
     , _xpos_pitch_cmd_rad(0.0f)
     , _rotor_thrust_raw {}
     , _rotor_thrust_limited {}
@@ -415,6 +417,8 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _xpos_vel_target_m_s      = 0.0f;
     _xpos_forward_vel_m_s     = 0.0f;
     _xpos_vel_error_m_s       = 0.0f;
+    _xpos_forward_accel_mss   = 0.0f;
+    _xpos_vel_d_term_rad      = 0.0f;
     _xpos_pitch_cmd_rad       = 0.0f;
     _ctrl_params.balance.pitch_rate_pid.reset_I();
     _ctrl_params.balance.pitch_rate_pid.reset_filter();
@@ -1050,6 +1054,8 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
     const Vector2f pos_error_ne_m = _forward_pos_target_ne_m - pos_ne_m;
     const float pos_error_m = pos_error_ne_m.x * forward_ne.x + pos_error_ne_m.y * forward_ne.y;
     const float forward_vel_m_s = vel_ne_m_s.x * forward_ne.x + vel_ne_m_s.y * forward_ne.y;
+    const Vector3f &accel_ef_mss = _ahrs->get_accel_ef();
+    const float forward_accel_mss = accel_ef_mss.x * forward_ne.x + accel_ef_mss.y * forward_ne.y;
     const float pos_i = MAX(0.0f, _ctrl_params.xpos.pos_i.get());
     if (pos_i > 0.0f && speed_max > 0.0f) {
         _forward_pos_error_i_m_s += pos_i * pos_error_m * safe_dt;
@@ -1061,7 +1067,8 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
                                                  -speed_max,
                                                  speed_max);
     const float vel_error_m_s = vel_target_m_s - forward_vel_m_s;
-    const float pitch_cmd = -_ctrl_params.xpos.vel_p.get() * vel_error_m_s;
+    const float vel_d_term_rad = MAX(0.0f, _ctrl_params.xpos.vel_d.get()) * forward_accel_mss;
+    const float pitch_cmd = -_ctrl_params.xpos.vel_p.get() * vel_error_m_s + vel_d_term_rad;
     const float pitch_limit_rad = radians(MAX(0.0f, pitch_limit_deg));
     _xpos_loop_active          = true;
     _xpos_pilot_vel_target_m_s = pilot_vel_target_m_s;
@@ -1071,6 +1078,8 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
     _xpos_vel_target_m_s       = vel_target_m_s;
     _xpos_forward_vel_m_s      = forward_vel_m_s;
     _xpos_vel_error_m_s        = vel_error_m_s;
+    _xpos_forward_accel_mss    = forward_accel_mss;
+    _xpos_vel_d_term_rad       = vel_d_term_rad;
     _xpos_pitch_cmd_rad        = pitch_cmd;
     target_rad = constrain_float(pitch_cmd, -pitch_limit_rad, pitch_limit_rad);
     return true;
@@ -1484,6 +1493,8 @@ void AP_Fly_Wheel_Leg::force_disarm_on_touchdown()
 // @Field: VT: 最终前向目标速度，单位 m/s
 // @Field: V: 实际前向速度，单位 m/s
 // @Field: VE: 前向速度误差，单位 m/s
+// @Field: VA: 实际前向加速度，单位 m/s/s
+// @Field: VD: 速度环D项输出，单位 deg
 // @Field: PCd: 速度环输出的原始 pitch 命令，单位 deg
 // @Field: PtT: 最终 pitch_target，单位 deg
 // @Field: Pit: 实际 pitch，单位 deg
@@ -1525,8 +1536,8 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
     const uint32_t now_ms          = AP_HAL::millis();
     const bool     integrator_hold = flight_integrator_hold(now_ms) || unlock_integrator_hold(now_ms);
     AP::logger().Write("FWLS",
-                       "TimeUS,XEn,PvT,PT,P,PE,PI,VT,V,VE,PCd,PtT,Pit,RtT,RtO,Rate",
-                       "Qfffffffffffffff",
+                       "TimeUS,XEn,PvT,PT,P,PE,PI,VT,V,VE,VA,VD,PCd,PtT,Pit,RtT,RtO,Rate",
+                       "Qfffffffffffffffff",
                        now_us,
                        _xpos_loop_active ? 1.0f : 0.0f,
                        _xpos_pilot_vel_target_m_s,
@@ -1537,6 +1548,8 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
                        _xpos_vel_target_m_s,
                        _xpos_forward_vel_m_s,
                        _xpos_vel_error_m_s,
+                       _xpos_forward_accel_mss,
+                       degrees(_xpos_vel_d_term_rad),
                        degrees(_xpos_pitch_cmd_rad),
                        degrees(pitch_target),
                        degrees(pitch),

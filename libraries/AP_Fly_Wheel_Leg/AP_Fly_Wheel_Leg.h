@@ -156,6 +156,8 @@ private:
     float    _xpos_vel_target_m_s;       // 最终前向目标速度 (m/s)
     float    _xpos_forward_vel_m_s;      // 实际前向速度 (m/s)
     float    _xpos_vel_error_m_s;        // 前向速度误差 (m/s)
+    float    _xpos_forward_accel_mss;    // 实际前向加速度 (m/s/s)
+    float    _xpos_vel_d_term_rad;       // 速度环 D 项输出 (rad)
     float    _xpos_pitch_cmd_rad;        // 速度环输出的原始 pitch 命令 (rad)
     float    _rotor_thrust_raw[4];     // 旋翼混控后、总升力限制前的归一化推力
     float    _rotor_thrust_limited[4]; // 总升力限制后的归一化推力
