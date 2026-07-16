@@ -148,6 +148,7 @@ private:
     bool     _forward_pos_target_valid;
     Vector2f _forward_pos_target_ne_m;
     float    _forward_pos_error_i_m_s;  // 位置外环积分生成的目标速度修正量 (m/s)
+    float    _xpos_pos_d_term_m_s;      // 位置外环微分生成的目标速度修正量 (m/s)
     bool     _xpos_loop_active;          // 旋翼辅助位置/速度闭环是否有效
     float    _xpos_pilot_vel_target_m_s; // 遥控杆生成的前向目标速度 (m/s)
     float    _xpos_target_pos_m;         // 目标位置在机体前向方向上的投影 (m)
@@ -156,6 +157,7 @@ private:
     float    _xpos_vel_target_m_s;       // 最终前向目标速度 (m/s)
     float    _xpos_forward_vel_m_s;      // 实际前向速度 (m/s)
     float    _xpos_vel_error_m_s;        // 前向速度误差 (m/s)
+    float    _xpos_vel_i_term_rad;       // 速度环 I 项输出 (rad)
     float    _xpos_forward_accel_mss;    // 实际前向加速度 (m/s/s)
     float    _xpos_vel_d_term_rad;       // 速度环 D 项输出 (rad)
     float    _xpos_pitch_cmd_rad;        // 速度环输出的原始 pitch 命令 (rad)

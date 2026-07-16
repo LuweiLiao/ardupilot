@@ -173,6 +173,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _forward_pos_target_valid(false)
     , _forward_pos_target_ne_m {}
     , _forward_pos_error_i_m_s(0.0f)
+    , _xpos_pos_d_term_m_s(0.0f)
     , _xpos_loop_active(false)
     , _xpos_pilot_vel_target_m_s(0.0f)
     , _xpos_target_pos_m(0.0f)
@@ -181,6 +182,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _xpos_vel_target_m_s(0.0f)
     , _xpos_forward_vel_m_s(0.0f)
     , _xpos_vel_error_m_s(0.0f)
+    , _xpos_vel_i_term_rad(0.0f)
     , _xpos_forward_accel_mss(0.0f)
     , _xpos_vel_d_term_rad(0.0f)
     , _xpos_pitch_cmd_rad(0.0f)
@@ -409,6 +411,7 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _forward_pos_target_valid = false;
     _forward_pos_target_ne_m.zero();
     _forward_pos_error_i_m_s = 0.0f;
+    _xpos_pos_d_term_m_s     = 0.0f;
     _xpos_loop_active         = false;
     _xpos_pilot_vel_target_m_s = 0.0f;
     _xpos_target_pos_m        = 0.0f;
@@ -417,6 +420,7 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _xpos_vel_target_m_s      = 0.0f;
     _xpos_forward_vel_m_s     = 0.0f;
     _xpos_vel_error_m_s       = 0.0f;
+    _xpos_vel_i_term_rad      = 0.0f;
     _xpos_forward_accel_mss   = 0.0f;
     _xpos_vel_d_term_rad      = 0.0f;
     _xpos_pitch_cmd_rad       = 0.0f;
@@ -527,6 +531,7 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     if (_channel_params.pitch_target_channel.get() > 0) {
         _forward_pos_target_valid = false;
         _forward_pos_error_i_m_s = 0.0f;
+        _xpos_vel_i_term_rad = 0.0f;
         _xpos_loop_active = false;
         pitch_target = get_radio_pitch_target(active_pitch_limit_deg);
     } else if (!speed_loop_enabled) {
@@ -536,6 +541,7 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     } else {
         _forward_pos_target_valid = false;
         _forward_pos_error_i_m_s = 0.0f;
+        _xpos_vel_i_term_rad = 0.0f;
         _xpos_loop_active = false;
         pitch_target = -_speed_output;
     }
@@ -1016,6 +1022,7 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
         || _channel_params.speed_target_channel.get() <= 0) {
         _forward_pos_target_valid = false;
         _forward_pos_error_i_m_s = 0.0f;
+        _xpos_vel_i_term_rad = 0.0f;
         _xpos_loop_active = false;
         return false;
     }
@@ -1025,6 +1032,7 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
     if (!get_position_velocity_ne_m(pos_ne_m, vel_ne_m_s)) {
         _forward_pos_target_valid = false;
         _forward_pos_error_i_m_s = 0.0f;
+        _xpos_vel_i_term_rad = 0.0f;
         _xpos_loop_active = false;
         return false;
     }
@@ -1063,18 +1071,37 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
     } else {
         _forward_pos_error_i_m_s = 0.0f;
     }
-    const float vel_target_m_s = constrain_float(pilot_vel_target_m_s + _ctrl_params.xpos.pos_p.get() * pos_error_m + _forward_pos_error_i_m_s,
+    // 目标位置沿前向以 pilot_vel_target_m_s 移动，位置误差导数为目标速度减实际速度。
+    const float pos_d_term_m_s = MAX(0.0f, _ctrl_params.xpos.pos_d.get()) * (pilot_vel_target_m_s - forward_vel_m_s);
+    const float vel_target_m_s = constrain_float(pilot_vel_target_m_s + _ctrl_params.xpos.pos_p.get() * pos_error_m + _forward_pos_error_i_m_s + pos_d_term_m_s,
                                                  -speed_max,
                                                  speed_max);
     const float vel_error_m_s = vel_target_m_s - forward_vel_m_s;
-    const float vel_d_term_rad = MAX(0.0f, _ctrl_params.xpos.vel_d.get()) * forward_accel_mss;
-    const float pitch_cmd = -_ctrl_params.xpos.vel_p.get() * vel_error_m_s + vel_d_term_rad;
     const float pitch_limit_rad = radians(MAX(0.0f, pitch_limit_deg));
+    const float vel_p_term_rad = -_ctrl_params.xpos.vel_p.get() * vel_error_m_s;
+    const float vel_d_term_rad = MAX(0.0f, _ctrl_params.xpos.vel_d.get()) * forward_accel_mss;
+    const float vel_i = MAX(0.0f, _ctrl_params.xpos.vel_i.get());
+    if (vel_i > 0.0f && pitch_limit_rad > 0.0f) {
+        const float vel_i_delta_rad = -vel_i * vel_error_m_s * safe_dt;
+        const float vel_i_candidate_rad = constrain_float(_xpos_vel_i_term_rad + vel_i_delta_rad,
+                                                           -pitch_limit_rad,
+                                                           pitch_limit_rad);
+        const float pitch_cmd_candidate_rad = vel_p_term_rad + vel_i_candidate_rad + vel_d_term_rad;
+        const bool integrator_pushes_positive_limit = pitch_cmd_candidate_rad >= pitch_limit_rad && vel_i_delta_rad > 0.0f;
+        const bool integrator_pushes_negative_limit = pitch_cmd_candidate_rad <= -pitch_limit_rad && vel_i_delta_rad < 0.0f;
+        if (!integrator_pushes_positive_limit && !integrator_pushes_negative_limit) {
+            _xpos_vel_i_term_rad = vel_i_candidate_rad;
+        }
+    } else {
+        _xpos_vel_i_term_rad = 0.0f;
+    }
+    const float pitch_cmd = vel_p_term_rad + _xpos_vel_i_term_rad + vel_d_term_rad;
     _xpos_loop_active          = true;
     _xpos_pilot_vel_target_m_s = pilot_vel_target_m_s;
     _xpos_target_pos_m         = _forward_pos_target_ne_m.x * forward_ne.x + _forward_pos_target_ne_m.y * forward_ne.y;
     _xpos_pos_m                = pos_ne_m.x * forward_ne.x + pos_ne_m.y * forward_ne.y;
     _xpos_pos_error_m          = pos_error_m;
+    _xpos_pos_d_term_m_s       = pos_d_term_m_s;
     _xpos_vel_target_m_s       = vel_target_m_s;
     _xpos_forward_vel_m_s      = forward_vel_m_s;
     _xpos_vel_error_m_s        = vel_error_m_s;
@@ -1482,17 +1509,19 @@ void AP_Fly_Wheel_Leg::force_disarm_on_touchdown()
 }
 
 // @LoggerMessage: FWLS
-// @Description: FlyWheelLeg ground rotor-assist position and velocity loop debug data
-// @Field: TimeUS: Time since system startup
+// @Description: 飞轮腿 Ground 旋翼辅助位置和速度闭环调试数据
+// @Field: TimeUS: 系统启动后的时间，单位 us
 // @Field: XEn: 旋翼辅助位置/速度闭环有效标志
 // @Field: PvT: 遥控杆生成的前向目标速度，单位 m/s
 // @Field: PT: 目标位置在机体前向方向上的投影，单位 m
 // @Field: P: 当前位置在机体前向方向上的投影，单位 m
 // @Field: PE: 前向位置误差，单位 m
 // @Field: PI: 位置外环 I 项生成的目标速度修正量，单位 m/s
+// @Field: PD: 位置外环 D 项生成的目标速度修正量，单位 m/s
 // @Field: VT: 最终前向目标速度，单位 m/s
 // @Field: V: 实际前向速度，单位 m/s
 // @Field: VE: 前向速度误差，单位 m/s
+// @Field: VI: 速度环 I 项输出，单位 deg
 // @Field: VA: 实际前向加速度，单位 m/s/s
 // @Field: VD: 速度环D项输出，单位 deg
 // @Field: PCd: 速度环输出的原始 pitch 命令，单位 deg
@@ -1502,33 +1531,33 @@ void AP_Fly_Wheel_Leg::force_disarm_on_touchdown()
 // @Field: RtO: pitch rate PID output
 // @Field: Rate: 实际 pitch rate，单位 deg/s
 // @LoggerMessage: FWLW
-// @Description: FlyWheelLeg wheel command and state debug data
-// @Field: TimeUS: Time since system startup
-// @Field: CmdL: Left wheel command in rad/s
-// @Field: CmdR: Right wheel command in rad/s
-// @Field: Mode: Wheel control mode, 0=stop, 1=ground, 2=flight
-// @Field: Rf: Raw downward rangefinder reading in cm
-// @Field: RfF: Filtered downward rangefinder reading in cm
-// @Field: RfOK: Rangefinder healthy flag
-// @Field: AccZ: IMU body-frame Z acceleration in m/s/s
-// @Field: AzG: Absolute IMU Z acceleration normalized by gravity
-// @Field: Air: Airborne wheel inhibit latch
-// @Field: RBlk: Flight range gate blocked flag
-// @Field: IHold: Flight integrator hold flag
+// @Description: 飞轮腿轮子命令和状态调试数据
+// @Field: TimeUS: 系统启动后的时间，单位 us
+// @Field: CmdL: 左轮速度命令，单位 rad/s
+// @Field: CmdR: 右轮速度命令，单位 rad/s
+// @Field: Mode: 轮腿控制模式，0=停止，1=Ground，2=Flight
+// @Field: Rf: 原始下视测距值，单位 cm
+// @Field: RfF: 滤波后的下视测距值，单位 cm
+// @Field: RfOK: 下视测距是否有效，1=有效
+// @Field: AccZ: IMU 机体 Z 轴加速度，单位 m/s/s
+// @Field: AzG: Z 轴加速度绝对值相对于重力加速度的比值
+// @Field: Air: 轮子离地抑制锁存标志，1=已离地
+// @Field: RBlk: Flight 模式测距保护标志，1=禁止轮子输出
+// @Field: IHold: 轮腿积分项冻结标志，1=冻结
 // @LoggerMessage: FWLR
-// @Description: FlyWheelLeg rotor normalized thrust before and after total-thrust limiting
-// @Field: TimeUS: Time since system startup
-// @Field: Raw1: Motor 1 normalized thrust before limiting
-// @Field: Raw2: Motor 2 normalized thrust before limiting
-// @Field: Raw3: Motor 3 normalized thrust before limiting
-// @Field: Raw4: Motor 4 normalized thrust before limiting
-// @Field: RawS: Sum of normalized thrust before limiting
-// @Field: Lim1: Motor 1 normalized thrust after limiting
-// @Field: Lim2: Motor 2 normalized thrust after limiting
-// @Field: Lim3: Motor 3 normalized thrust after limiting
-// @Field: Lim4: Motor 4 normalized thrust after limiting
-// @Field: LimS: Sum of normalized thrust after limiting
-// @Field: Scl: Total-thrust scale factor applied
+// @Description: 飞轮腿旋翼归一化推力和总推力限制调试数据
+// @Field: TimeUS: 系统启动后的时间，单位 us
+// @Field: R1: 1 号旋翼总推力限制前的归一化推力
+// @Field: R2: 2 号旋翼总推力限制前的归一化推力
+// @Field: R3: 3 号旋翼总推力限制前的归一化推力
+// @Field: R4: 4 号旋翼总推力限制前的归一化推力
+// @Field: RS: 总推力限制前的四旋翼归一化推力和
+// @Field: L1: 1 号旋翼总推力限制后的归一化推力
+// @Field: L2: 2 号旋翼总推力限制后的归一化推力
+// @Field: L3: 3 号旋翼总推力限制后的归一化推力
+// @Field: L4: 4 号旋翼总推力限制后的归一化推力
+// @Field: LS: 总推力限制后的四旋翼归一化推力和
+// @Field: Scl: 施加的总推力缩放系数
 void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
 {
 #if HAL_LOGGING_ENABLED && CONFIG_HAL_BOARD != HAL_BOARD_SITL
@@ -1536,56 +1565,58 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
     const uint32_t now_ms          = AP_HAL::millis();
     const bool     integrator_hold = flight_integrator_hold(now_ms) || unlock_integrator_hold(now_ms);
     AP::logger().Write("FWLS",
-                       "TimeUS,XEn,PvT,PT,P,PE,PI,VT,V,VE,VA,VD,PCd,PtT,Pit,RtT,RtO,Rate",
-                       "Qfffffffffffffffff",
-                       now_us,
-                       _xpos_loop_active ? 1.0f : 0.0f,
-                       _xpos_pilot_vel_target_m_s,
-                       _xpos_target_pos_m,
-                       _xpos_pos_m,
-                       _xpos_pos_error_m,
-                       _forward_pos_error_i_m_s,
-                       _xpos_vel_target_m_s,
-                       _xpos_forward_vel_m_s,
-                       _xpos_vel_error_m_s,
-                       _xpos_forward_accel_mss,
-                       degrees(_xpos_vel_d_term_rad),
-                       degrees(_xpos_pitch_cmd_rad),
-                       degrees(pitch_target),
-                       degrees(pitch),
-                       pitch_rate_target,
-                       _pitch_rate_p_term,
-                       degrees(pitch_rate));
+                       "TimeUS,XEn,PvT,PT,P,PE,PI,PD,VT,V,VE,VI,VA,VD,PCd,PtT,Pit,RtT,RtO,Rate",
+                       "Qfffffffffffffffffff",
+                       now_us,                              // FWLS.TimeUS：系统启动后的时间，单位 us
+                       _xpos_loop_active ? 1.0f : 0.0f,      // FWLS.XEn：位置/速度闭环有效标志
+                       _xpos_pilot_vel_target_m_s,           // FWLS.PvT：遥控杆前向目标速度，单位 m/s
+                       _xpos_target_pos_m,                   // FWLS.PT：前向目标位置，单位 m
+                       _xpos_pos_m,                          // FWLS.P：前向实际位置，单位 m
+                       _xpos_pos_error_m,                    // FWLS.PE：前向位置误差，单位 m
+                       _forward_pos_error_i_m_s,             // FWLS.PI：位置环 I 项速度修正，单位 m/s
+                       _xpos_pos_d_term_m_s,                 // FWLS.PD：位置环 D 项速度修正，单位 m/s
+                       _xpos_vel_target_m_s,                 // FWLS.VT：最终前向目标速度，单位 m/s
+                       _xpos_forward_vel_m_s,                // FWLS.V：前向实际速度，单位 m/s
+                       _xpos_vel_error_m_s,                  // FWLS.VE：前向速度误差，单位 m/s
+                       degrees(_xpos_vel_i_term_rad),        // FWLS.VI：速度环 I 项俯仰输出，单位 deg
+                       _xpos_forward_accel_mss,              // FWLS.VA：前向实际加速度，单位 m/s/s
+                       degrees(_xpos_vel_d_term_rad),        // FWLS.VD：速度环 D 项俯仰输出，单位 deg
+                       degrees(_xpos_pitch_cmd_rad),         // FWLS.PCd：速度环原始俯仰命令，单位 deg
+                       degrees(pitch_target),                // FWLS.PtT：最终目标俯仰角，单位 deg
+                       degrees(pitch),                       // FWLS.Pit：实际俯仰角，单位 deg
+                       pitch_rate_target,                    // FWLS.RtT：目标俯仰角速度，单位 deg/s
+                       _pitch_rate_p_term,                   // FWLS.RtO：俯仰角速度 PID 输出
+                       degrees(pitch_rate));                 // FWLS.Rate：实际俯仰角速度，单位 deg/s
     AP::logger().Write("FWLW",
                        "TimeUS,CmdL,CmdR,Mode,Rf,RfF,RfOK,AccZ,AzG,Air,RBlk,IHold",
                        "Qfffffffffff",
-                       now_us,
-                       _left_wheel_speed_cmd,
-                       _right_wheel_speed_cmd,
-                       (float)_wheel_control_mode,
-                       (float)_down_rf_cm,
-                       _down_rf_cm_filt,
-                       _down_rf_healthy ? 1.0f : 0.0f,
-                       _accel_z_mss,
-                       _accel_z_ef_g,
-                       _wheel_airborne_inhibit ? 1.0f : 0.0f,
-                       range_blocked ? 1.0f : 0.0f,
-                       integrator_hold ? 1.0f : 0.0f);
+                       now_us,                               // FWLW.TimeUS：系统启动后的时间，单位 us
+                       _left_wheel_speed_cmd,                // FWLW.CmdL：左轮速度命令，单位 rad/s
+                       _right_wheel_speed_cmd,               // FWLW.CmdR：右轮速度命令，单位 rad/s
+                       (float)_wheel_control_mode,           // FWLW.Mode：轮腿控制模式
+                       (float)_down_rf_cm,                   // FWLW.Rf：原始下视测距值，单位 cm
+                       _down_rf_cm_filt,                     // FWLW.RfF：滤波后的下视测距值，单位 cm
+                       _down_rf_healthy ? 1.0f : 0.0f,       // FWLW.RfOK：下视测距有效标志
+                       _accel_z_mss,                         // FWLW.AccZ：IMU 机体 Z 轴加速度，单位 m/s/s
+                       _accel_z_ef_g,                        // FWLW.AzG：Z 轴加速度相对重力加速度的比值
+                       _wheel_airborne_inhibit ? 1.0f : 0.0f,// FWLW.Air：轮子离地抑制锁存标志
+                       range_blocked ? 1.0f : 0.0f,          // FWLW.RBlk：Flight 模式测距保护标志
+                       integrator_hold ? 1.0f : 0.0f);       // FWLW.IHold：轮腿积分项冻结标志
     AP::logger().Write("FWLR",
                        "TimeUS,R1,R2,R3,R4,RS,L1,L2,L3,L4,LS,Scl",
                        "Qfffffffffff",
-                       now_us,
-                       _rotor_thrust_raw[0],
-                       _rotor_thrust_raw[1],
-                       _rotor_thrust_raw[2],
-                       _rotor_thrust_raw[3],
-                       _rotor_thrust_sum_raw,
-                       _rotor_thrust_limited[0],
-                       _rotor_thrust_limited[1],
-                       _rotor_thrust_limited[2],
-                       _rotor_thrust_limited[3],
-                       _rotor_thrust_sum_limited,
-                       _rotor_thrust_scale);
+                       now_us,                               // FWLR.TimeUS：系统启动后的时间，单位 us
+                       _rotor_thrust_raw[0],                 // FWLR.R1：1 号旋翼限制前归一化推力
+                       _rotor_thrust_raw[1],                 // FWLR.R2：2 号旋翼限制前归一化推力
+                       _rotor_thrust_raw[2],                 // FWLR.R3：3 号旋翼限制前归一化推力
+                       _rotor_thrust_raw[3],                 // FWLR.R4：4 号旋翼限制前归一化推力
+                       _rotor_thrust_sum_raw,                // FWLR.RS：限制前的总归一化推力
+                       _rotor_thrust_limited[0],             // FWLR.L1：1 号旋翼限制后归一化推力
+                       _rotor_thrust_limited[1],             // FWLR.L2：2 号旋翼限制后归一化推力
+                       _rotor_thrust_limited[2],             // FWLR.L3：3 号旋翼限制后归一化推力
+                       _rotor_thrust_limited[3],             // FWLR.L4：4 号旋翼限制后归一化推力
+                       _rotor_thrust_sum_limited,            // FWLR.LS：限制后的总归一化推力
+                       _rotor_thrust_scale);                 // FWLR.Scl：总推力缩放系数
 #else
     (void)now_us;
 #endif

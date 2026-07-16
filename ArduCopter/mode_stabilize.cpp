@@ -22,6 +22,7 @@ float ModeStabilize::get_fwl_ground_linear_throttle() const
 
 void ModeStabilize::run_fwl_ground_stabilize(float target_roll, float target_yaw_rate)
 {
+    (void)target_roll;
     (void)target_yaw_rate;
 
     if (!motors->armed()) {
@@ -64,10 +65,11 @@ void ModeStabilize::run_fwl_ground_stabilize(float target_roll, float target_yaw
     }
 
     const float rotor_pitch_target = copter.flywheel_leg.ground_rotor_pitch_target_cd();
+    const float rotor_roll_target  = copter.ahrs.roll_sensor;
 
-    // FWL Ground 稳定模式：旋翼只辅助 roll/pitch/油门，yaw 目标每拍对齐当前航向，避免旋翼航向回拉。
+    // Ground 档锁定当前横滚目标，旋翼仅抑制横滚角速度，不拉平轮腿允许的静态横滚偏差。
     attitude_control->reset_yaw_target_and_rate();
-    attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(target_roll, rotor_pitch_target, 0.0f);
+    attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(rotor_roll_target, rotor_pitch_target, 0.0f);
     // 轮腿 Ground 辅助只使用受限油门，不使用飞行姿态的倾角油门补偿，避免位置/姿态闭环把机器人带飞。
     attitude_control->set_throttle_out(rotor_throttle, false, g.throttle_filt);
 }

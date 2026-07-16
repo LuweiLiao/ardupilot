@@ -81,9 +81,16 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_XPOS_Params::var_info[] = {
     // @Description: 前进方向位置误差到目标速度修正量的积分增益；0=关闭积分
     // @Units: 1/s/s
     AP_GROUPINFO("I", 5, AP_Fly_Wheel_Leg_XPOS_Params, pos_i, 0.0f),
+    // @Description: 前进方向位置误差变化率到目标速度修正量的微分增益；0=关闭微分
+    // @Range: 0 10
+    AP_GROUPINFO("D", 7, AP_Fly_Wheel_Leg_XPOS_Params, pos_d, 0.0f),
     // @Description: 前进方向目标速度与实际速度误差到 pitch_target 的速度环P增益
     // @Units: rad/(m/s)
     AP_GROUPINFO("VP", 3, AP_Fly_Wheel_Leg_XPOS_Params, vel_p, 0.0f),
+    // @Description: 前进方向目标速度与实际速度误差的积分增益，输出 pitch 修正；0=关闭积分
+    // @Units: rad/(m/s)/s
+    // @Range: 0 10
+    AP_GROUPINFO("VI", 8, AP_Fly_Wheel_Leg_XPOS_Params, vel_i, 0.0f),
     // @Description: 前进方向实际加速度的速度环D增益；正向加速产生制动方向的 pitch 修正，0=关闭
     // @Units: rad/(m/s/s)
     // @Range: 0 10
