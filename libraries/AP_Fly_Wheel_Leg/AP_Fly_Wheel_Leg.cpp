@@ -1508,56 +1508,6 @@ void AP_Fly_Wheel_Leg::force_disarm_on_touchdown()
                   (int)ok);
 }
 
-// @LoggerMessage: FWLS
-// @Description: 飞轮腿 Ground 旋翼辅助位置和速度闭环调试数据
-// @Field: TimeUS: 系统启动后的时间，单位 us
-// @Field: XEn: 旋翼辅助位置/速度闭环有效标志
-// @Field: PvT: 遥控杆生成的前向目标速度，单位 m/s
-// @Field: PT: 目标位置在机体前向方向上的投影，单位 m
-// @Field: P: 当前位置在机体前向方向上的投影，单位 m
-// @Field: PE: 前向位置误差，单位 m
-// @Field: PI: 位置外环 I 项生成的目标速度修正量，单位 m/s
-// @Field: PD: 位置外环 D 项生成的目标速度修正量，单位 m/s
-// @Field: VT: 最终前向目标速度，单位 m/s
-// @Field: V: 实际前向速度，单位 m/s
-// @Field: VE: 前向速度误差，单位 m/s
-// @Field: VI: 速度环 I 项输出，单位 deg
-// @Field: VA: 实际前向加速度，单位 m/s/s
-// @Field: VD: 速度环D项输出，单位 deg
-// @Field: PCd: 速度环输出的原始 pitch 命令，单位 deg
-// @Field: PtT: 最终 pitch_target，单位 deg
-// @Field: Pit: 实际 pitch，单位 deg
-// @Field: RtT: pitch rate target，单位 deg/s
-// @Field: RtO: pitch rate PID output
-// @Field: Rate: 实际 pitch rate，单位 deg/s
-// @LoggerMessage: FWLW
-// @Description: 飞轮腿轮子命令和状态调试数据
-// @Field: TimeUS: 系统启动后的时间，单位 us
-// @Field: CmdL: 左轮速度命令，单位 rad/s
-// @Field: CmdR: 右轮速度命令，单位 rad/s
-// @Field: Mode: 轮腿控制模式，0=停止，1=Ground，2=Flight
-// @Field: Rf: 原始下视测距值，单位 cm
-// @Field: RfF: 滤波后的下视测距值，单位 cm
-// @Field: RfOK: 下视测距是否有效，1=有效
-// @Field: AccZ: IMU 机体 Z 轴加速度，单位 m/s/s
-// @Field: AzG: Z 轴加速度绝对值相对于重力加速度的比值
-// @Field: Air: 轮子离地抑制锁存标志，1=已离地
-// @Field: RBlk: Flight 模式测距保护标志，1=禁止轮子输出
-// @Field: IHold: 轮腿积分项冻结标志，1=冻结
-// @LoggerMessage: FWLR
-// @Description: 飞轮腿旋翼归一化推力和总推力限制调试数据
-// @Field: TimeUS: 系统启动后的时间，单位 us
-// @Field: R1: 1 号旋翼总推力限制前的归一化推力
-// @Field: R2: 2 号旋翼总推力限制前的归一化推力
-// @Field: R3: 3 号旋翼总推力限制前的归一化推力
-// @Field: R4: 4 号旋翼总推力限制前的归一化推力
-// @Field: RS: 总推力限制前的四旋翼归一化推力和
-// @Field: L1: 1 号旋翼总推力限制后的归一化推力
-// @Field: L2: 2 号旋翼总推力限制后的归一化推力
-// @Field: L3: 3 号旋翼总推力限制后的归一化推力
-// @Field: L4: 4 号旋翼总推力限制后的归一化推力
-// @Field: LS: 总推力限制后的四旋翼归一化推力和
-// @Field: Scl: 施加的总推力缩放系数
 void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
 {
 #if HAL_LOGGING_ENABLED && CONFIG_HAL_BOARD != HAL_BOARD_SITL
