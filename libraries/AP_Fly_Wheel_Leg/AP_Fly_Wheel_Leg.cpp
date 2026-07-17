@@ -583,7 +583,11 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         _ctrl_params.leg.leg_pid.reset_filter();
     }
 
-    if (_wheel_control_mode == WheelControlMode_Ground) {
+    // 旋翼辅助 Ground 档只在跳跃期间启用腿部 roll 平衡：预压开始开启，回腿结束后关闭。
+    const bool jump_roll_balance_active = _ground_jump_state != GroundJumpState::Idle;
+    const bool roll_balance_enabled = _wheel_control_mode == WheelControlMode_Ground
+                                      && (!_ground_rotor_assist_pitch_only_active || jump_roll_balance_active);
+    if (roll_balance_enabled) {
         roll_target                       = get_radio_roll_target();
         const float  roll_pwm_max         = MAX(0.0f, _ctrl_params.roll.balance_pwm_max.get());
         const int8_t roll_dir             = (_ctrl_params.roll.balance_dir.get() < 0) ? -1 : 1;
