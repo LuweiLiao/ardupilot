@@ -4,14 +4,11 @@
 #include <AP_AHRS/AP_AHRS_View.h>
 #include <AP_HAL/AP_HAL.h>
 #include <AP_HAL/AP_HAL_Boards.h>
-#include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Motors/AP_Motors.h>
-#include <AP_Motors/AP_MotorsMulticopter.h>
 #include <AP_Param/AP_Param.h>
 #include <AP_RangeFinder/AP_RangeFinder.h>
 #include <Filter/LowPassFilter.h>
-#include <SRV_Channel/SRV_Channel.h>
 
 extern const AP_HAL::HAL& hal;
 
@@ -212,6 +209,8 @@ private:
     // 遥控输入处理
     void read_radio_input();
 
+    bool     init_platform();
+    static uint16_t default_leg_height_pwm();
     void     reset_controllers();
     void     update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
                                        float wheel_speed_rad_s, float dt_s,
