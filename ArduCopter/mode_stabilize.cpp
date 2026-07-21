@@ -66,10 +66,21 @@ void ModeStabilize::run_fwl_ground_stabilize(float target_roll, float target_yaw
 
     const float rotor_pitch_target = copter.flywheel_leg.ground_rotor_pitch_target_cd();
     const float rotor_roll_target  = copter.ahrs.roll_sensor;
+    const bool  rotor_yaw_hold     = copter.flywheel_leg.ground_rotor_yaw_hold_active();
 
-    // Ground 档锁定当前横滚目标，旋翼仅抑制横滚角速度，不拉平轮腿允许的静态横滚偏差。
-    attitude_control->reset_yaw_target_and_rate();
-    attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(rotor_roll_target, rotor_pitch_target, 0.0f);
+    // Ground 档锁定当前横滚目标，不拉平轮腿允许的静态横滚偏差。
+    if (rotor_yaw_hold) {
+        // 跳跃期间锁定触发瞬间航向，使用飞控原有航向角/角速度参数闭环。
+        attitude_control->input_euler_angle_roll_pitch_yaw(rotor_roll_target,
+                                                           rotor_pitch_target,
+                                                           copter.flywheel_leg.ground_rotor_yaw_target_cd(),
+                                                           true);
+    } else {
+        // 非跳跃期间旋翼不参与 Ground 航向闭环。
+        attitude_control->reset_yaw_target_and_rate();
+        attitude_control->get_rate_yaw_pid().reset_I();
+        attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw(rotor_roll_target, rotor_pitch_target, 0.0f);
+    }
     // 轮腿 Ground 辅助只使用受限油门，不使用飞行姿态的倾角油门补偿，避免位置/姿态闭环把机器人带飞。
     attitude_control->set_throttle_out(rotor_throttle, false, g.throttle_filt);
 }

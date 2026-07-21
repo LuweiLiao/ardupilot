@@ -144,6 +144,7 @@ public:
     AP_Fly_Wheel_Leg_XPOS_Params(void);
 
     AP_Int8  enable;
+    AP_Int8  mode;
     AP_Float pos_p;
     AP_Float pos_i;
     AP_Float pos_d;
@@ -151,6 +152,9 @@ public:
     AP_Float vel_i;
     AP_Float vel_d;
     AP_Float speed_max;
+    AP_Float decel_max;
+    AP_Float wheel_ff_gain;
+    AP_Float wheel_ff_accel;
 };
 
 class AP_Fly_Wheel_Leg_LEG_Params {
@@ -260,6 +264,8 @@ public:
     AP_Int8  extend_throttle_enable;
     AP_Float extend_throttle;
     AP_Int16 extend_throttle_ms;
+    AP_Float hold_pwm;
+    AP_Int16 hold_ms;
 };
 
 class AP_Fly_Wheel_Leg_CTRL_Params {

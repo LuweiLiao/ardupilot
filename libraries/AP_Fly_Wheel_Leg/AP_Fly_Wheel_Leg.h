@@ -38,6 +38,7 @@ public:
         Idle = 0,
         Preload,
         Extend,
+        Hold,
         Return,
     };
 
@@ -75,14 +76,21 @@ public:
         return _wheel_control_mode == WheelControlMode_Ground && _wheel_control_enabled;
     }
 
-    // Ground 档旋翼 yaw 不参与轮腿航向控制。
+    // Ground 档旋翼 yaw 速率输入保持为零；跳跃时使用锁存航向角闭环。
     float ground_rotor_yaw_rate_cd() const {
         return 0.0f;
     }
 
-    // Ground 档旋翼 yaw 目标保持当前航向，避免旋翼参与轮部航向闭环。
+    // 跳跃期间是否启用旋翼航向角闭环。
+    bool ground_rotor_yaw_hold_active() const {
+        return _wheel_control_mode == WheelControlMode_Ground
+            && _ground_jump_state != GroundJumpState::Idle
+            && yaw_target_valid;
+    }
+
+    // Ground 档跳跃期间使用触发瞬间锁存的航向角目标。
     float ground_rotor_yaw_target_cd() const {
-        return degrees(yaw) * 100.0f;
+        return degrees(yaw_target) * 100.0f;
     }
 
     // Ground 档旋翼油门输入映射：按 Stabilize 油门曲线输入，再由 FWL_AST_THR_MAX 限制最大辅助油门。
@@ -161,6 +169,7 @@ private:
     float    _xpos_forward_accel_mss;    // 实际前向加速度 (m/s/s)
     float    _xpos_vel_d_term_rad;       // 速度环 D 项输出 (rad)
     float    _xpos_pitch_cmd_rad;        // 速度环输出的原始 pitch 命令 (rad)
+    float    _xpos_wheel_ff_rad_s;       // 位置/速度闭环到轮速的受限前馈 (rad/s)
     float    _rotor_thrust_raw[4];     // 旋翼混控后、总升力限制前的归一化推力
     float    _rotor_thrust_limited[4]; // 总升力限制后的归一化推力
     float    _rotor_thrust_sum_raw;

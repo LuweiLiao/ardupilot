@@ -98,6 +98,21 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_XPOS_Params::var_info[] = {
     // @Description: 前后杆满量程对应的前进方向位置目标移动速度
     // @Units: m/s
     AP_GROUPINFO("SPD", 4, AP_Fly_Wheel_Leg_XPOS_Params, speed_max, 0.5f),
+    // @Description: 速度杆回中后接近位置目标时的最大减速度；根据剩余距离限制目标速度，0=关闭
+    // @Units: m/s/s
+    // @Range: 0 10
+    AP_GROUPINFO("DEC", 9, AP_Fly_Wheel_Leg_XPOS_Params, decel_max, 0.0f),
+    // @Description: 位置/速度闭环目标速度到轮速前馈的增益；0=关闭
+    // @Range: 0 1
+    AP_GROUPINFO("WFF", 10, AP_Fly_Wheel_Leg_XPOS_Params, wheel_ff_gain, 0.0f),
+    // @Description: 轮速前馈最大变化率，限制轮速指令变化速度；0=不限制
+    // @Units: rad/s/s
+    // @Range: 0 100
+    AP_GROUPINFO("WAC", 11, AP_Fly_Wheel_Leg_XPOS_Params, wheel_ff_accel, 5.0f),
+    // @Description: 旋翼辅助前进控制模式；模式1保持当前全程位置/速度闭环，模式2在前后杆中位时保持当前位置，有杆量时直接控制目标俯仰角
+    // @Values: 1:全程位置闭环,2:中位位置闭环/有杆开环俯仰
+    // @Range: 1 2
+    AP_GROUPINFO("MODE", 12, AP_Fly_Wheel_Leg_XPOS_Params, mode, 1),
     AP_GROUPEND
 };
 
@@ -220,16 +235,23 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: ms
     // @Range: 0 3000
     AP_GROUPINFO("RET_MS", 7, AP_Fly_Wheel_Leg_JUMP_Params, return_ms, 250),
-    // @Description: 原地起跳预压/伸腿阶段旋翼辅助油门覆盖开关
+    // @Description: 原地起跳伸腿阶段旋翼辅助油门覆盖开关
     // @Values: 0:Disabled,1:Enabled
     AP_GROUPINFO("THR_EN", 8, AP_Fly_Wheel_Leg_JUMP_Params, extend_throttle_enable, 0),
-    // @Description: 原地起跳预压/伸腿阶段的旋翼辅助最大油门；需要 THR_EN=1 才生效
+    // @Description: 原地起跳伸腿阶段的旋翼辅助最大油门；需要 THR_EN=1 才生效
     // @Range: 0 1
     AP_GROUPINFO("EXT_THR", 9, AP_Fly_Wheel_Leg_JUMP_Params, extend_throttle, 0.0f),
-    // @Description: 从进入预压阶段开始的旋翼辅助油门覆盖持续时间；0=整个 Preload 和 Extend 阶段
+    // @Description: 从进入伸腿阶段开始的旋翼辅助油门覆盖持续时间；0=整个 Extend 阶段
     // @Units: ms
     // @Range: 0 3000
     AP_GROUPINFO("THR_MS", 10, AP_Fly_Wheel_Leg_JUMP_Params, extend_throttle_ms, 0),
+    // @Description: 原地起跳伸腿结束后的腿部保持 PWM
+    // @Units: us
+    AP_GROUPINFO("HLD_PWM", 11, AP_Fly_Wheel_Leg_JUMP_Params, hold_pwm, 1500.0f),
+    // @Description: 原地起跳伸腿结束后保持 HLD_PWM 的时间；0=立即进入回默认高度阶段
+    // @Units: ms
+    // @Range: 0 3000
+    AP_GROUPINFO("HLD_MS", 12, AP_Fly_Wheel_Leg_JUMP_Params, hold_ms, 0),
     AP_GROUPEND
 };
 
@@ -237,8 +259,9 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Description: 三段模式通道号；设为-1时默认轮腿控制。低位(<=1300us)上锁停轮并禁飞，中位(1300~1700us)轮腿控制，高位(>1700us)飞行模式
     AP_GROUPINFO("LOCK_CH", 1, AP_Fly_Wheel_Leg_CHANNEL_Params, emergency_lock_channel, -1),
     // 索引 2~10 原为腿高/油门/偏航/速度/转向/PWM限幅相关参数；极简模式下不再复用。
-    // @Description: pitch_target 遥控输入通道号；设为-1时使用速度环生成 pitch_target
+    // @Description: 独立 pitch_target 遥控输入通道号；设为-1时由速度/位置闭环生成 pitch_target
     AP_GROUPINFO("PIT_CH", 11, AP_Fly_Wheel_Leg_CHANNEL_Params, pitch_target_channel, -1),
+    // @Description: 位置闭环速度目标通道
     AP_GROUPINFO("SPD_CH", 12, AP_Fly_Wheel_Leg_CHANNEL_Params, speed_target_channel, -1),
     // @Description: 速度目标通道输入方向；复用 ArduPilot pitch 等通道时若前后相反设为 -1
     // @Values: -1:Reverse, 1:Normal
