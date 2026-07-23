@@ -244,22 +244,18 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
     const uint32_t now_ms          = AP_HAL::millis();
     const bool     integrator_hold = flight_integrator_hold(now_ms) || unlock_integrator_hold(now_ms);
     AP::logger().Write("FWLS",
-                       "TimeUS,XEn,PvT,PT,P,PE,PI,PD,VT,V,VE,VI,VA,VD,PCd,PtT,Pit,RtT,RtO,Rate",
-                       "Qfffffffffffffffffff",
+                       "TimeUS,XEn,PvT,PT,P,PE,VT,V,VE,VA,PCd,PtT,Pit,RtT,RtO,Rate",
+                       "Qfffffffffffffff",
                        now_us,                              // FWLS.TimeUS：系统启动后的时间，单位 us
                        _xpos_loop_active ? 1.0f : 0.0f,      // FWLS.XEn：位置/速度闭环有效标志
                        _xpos_pilot_vel_target_m_s,           // FWLS.PvT：遥控杆前向目标速度，单位 m/s
                        _xpos_target_pos_m,                   // FWLS.PT：前向目标位置，单位 m
                        _xpos_pos_m,                          // FWLS.P：前向实际位置，单位 m
                        _xpos_pos_error_m,                    // FWLS.PE：前向位置误差，单位 m
-                       _forward_pos_error_i_m_s,             // FWLS.PI：位置环 I 项速度修正，单位 m/s
-                       _xpos_pos_d_term_m_s,                 // FWLS.PD：位置环 D 项速度修正，单位 m/s
                        _xpos_vel_target_m_s,                 // FWLS.VT：最终前向目标速度，单位 m/s
                        _xpos_forward_vel_m_s,                // FWLS.V：前向实际速度，单位 m/s
                        _xpos_vel_error_m_s,                  // FWLS.VE：前向速度误差，单位 m/s
-                       degrees(_xpos_vel_i_term_rad),        // FWLS.VI：速度环 I 项俯仰输出，单位 deg
                        _xpos_forward_accel_mss,              // FWLS.VA：前向实际加速度，单位 m/s/s
-                       degrees(_xpos_vel_d_term_rad),        // FWLS.VD：速度环 D 项俯仰输出，单位 deg
                        degrees(_xpos_pitch_cmd_rad),         // FWLS.PCd：速度环原始俯仰命令，单位 deg
                        degrees(pitch_target),                // FWLS.PtT：最终目标俯仰角，单位 deg
                        degrees(pitch),                       // FWLS.Pit：实际俯仰角，单位 deg

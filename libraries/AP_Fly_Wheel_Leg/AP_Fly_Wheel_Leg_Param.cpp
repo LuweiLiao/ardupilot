@@ -102,17 +102,8 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_XPOS_Params::var_info[] = {
     // @Units: m/s/s
     // @Range: 0 10
     AP_GROUPINFO("DEC", 9, AP_Fly_Wheel_Leg_XPOS_Params, decel_max, 0.0f),
-    // @Description: 位置/速度闭环目标速度到轮速前馈的增益；0=关闭
-    // @Range: 0 1
-    AP_GROUPINFO("WFF", 10, AP_Fly_Wheel_Leg_XPOS_Params, wheel_ff_gain, 0.0f),
-    // @Description: 轮速前馈最大变化率，限制轮速指令变化速度；0=不限制
-    // @Units: rad/s/s
-    // @Range: 0 100
-    AP_GROUPINFO("WAC", 11, AP_Fly_Wheel_Leg_XPOS_Params, wheel_ff_accel, 5.0f),
-    // @Description: 旋翼辅助前进控制模式；模式1保持当前全程位置/速度闭环，模式2在前后杆中位时保持当前位置，有杆量时直接控制目标俯仰角
-    // @Values: 1:全程位置闭环,2:中位位置闭环/有杆开环俯仰
-    // @Range: 1 2
-    AP_GROUPINFO("MODE", 12, AP_Fly_Wheel_Leg_XPOS_Params, mode, 1),
+    // 索引 10~11 原为 WFF/WAC；位置速度闭环不再直接叠加轮速前馈，索引不再复用。
+    // 索引 12 原为 MODE；前进控制固定使用全程位置闭环，索引不再复用。
     AP_GROUPEND
 };
 
@@ -170,16 +161,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_ASSIST_Params::var_info[] = {
     // @Description: Ground 档旋翼油门输入映射；按 Stabilize 油门曲线输入后允许的最大基础油门，0=无油门，1=满推力
     // @Range: 0 1
     AP_GROUPINFO("THR_MAX", 2, AP_Fly_Wheel_Leg_ASSIST_Params, max_stand_throttle, 0.35f),
-    // @Description: Ground 档旋翼 pitch 辅助对轮腿 pitch_target 与当前 pitch 误差的比例；0=不辅助，1=完整误差辅助
-    // @Range: 0 1
-    AP_GROUPINFO("PIT_ERR", 3, AP_Fly_Wheel_Leg_ASSIST_Params, pitch_error_gain, 0.3f),
-    // @Description: Ground 档旋翼 pitch 辅助角速度阻尼；单位为秒，输出等效 pitch 目标修正量
-    // @Range: 0 1
-    AP_GROUPINFO("PIT_DMP", 4, AP_Fly_Wheel_Leg_ASSIST_Params, pitch_rate_d, 0.08f),
-    // @Description: Ground 档旋翼 pitch 辅助相对当前姿态的最大目标角度修正
-    // @Range: 0 30
-    // @Units: deg
-    AP_GROUPINFO("PIT_LIM", 5, AP_Fly_Wheel_Leg_ASSIST_Params, pitch_limit_deg, 5.0f),
+    // 索引 3~5 原为 PIT_ERR/PIT_DMP/PIT_LIM；旋翼现在直接使用轮腿 pitch_target，索引不再复用。
     AP_GROUPEND
 };
 

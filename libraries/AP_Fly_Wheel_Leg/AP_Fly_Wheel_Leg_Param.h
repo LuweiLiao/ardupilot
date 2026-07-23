@@ -144,7 +144,6 @@ public:
     AP_Fly_Wheel_Leg_XPOS_Params(void);
 
     AP_Int8  enable;
-    AP_Int8  mode;
     AP_Float pos_p;
     AP_Float pos_i;
     AP_Float pos_d;
@@ -153,8 +152,6 @@ public:
     AP_Float vel_d;
     AP_Float speed_max;
     AP_Float decel_max;
-    AP_Float wheel_ff_gain;
-    AP_Float wheel_ff_accel;
 };
 
 class AP_Fly_Wheel_Leg_LEG_Params {
@@ -225,12 +222,6 @@ public:
 
     // Ground 档旋翼油门输入映射：油门满杆对应的最大基础油门
     AP_Float max_stand_throttle;
-    // Ground 档旋翼 pitch 辅助对轮腿 pitch 误差的比例
-    AP_Float pitch_error_gain;
-    // Ground 档旋翼 pitch 辅助角速度阻尼
-    AP_Float pitch_rate_d;
-    // Ground 档旋翼 pitch 辅助相对当前姿态的最大角度
-    AP_Float pitch_limit_deg;
 };
 
 class AP_Fly_Wheel_Leg_FLIGHT_Params {
