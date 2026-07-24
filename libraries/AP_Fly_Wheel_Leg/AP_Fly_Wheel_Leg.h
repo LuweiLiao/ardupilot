@@ -165,6 +165,7 @@ private:
     float    _xpos_forward_vel_m_s;      // 实际前向速度 (m/s)
     float    _xpos_vel_error_m_s;        // 前向速度误差 (m/s)
     float    _xpos_vel_i_term_rad;       // 速度环 I 项输出 (rad)
+    bool     _xpos_vel_pid_saturated_last; // 上一拍速度 PID 输出是否达到 pitch 限幅
     float    _xpos_forward_accel_mss;    // 实际前向加速度 (m/s/s)
     float    _xpos_pitch_cmd_rad;        // 速度环输出的原始 pitch 命令 (rad)
     float    _rotor_thrust_raw[4];     // 旋翼混控后、总升力限制前的归一化推力
@@ -184,6 +185,8 @@ private:
     uint32_t _ground_jump_state_start_ms;
     uint32_t _ground_jump_throttle_start_ms;
     bool     _ground_jump_trigger_high;
+    bool     _ground_jump_rotor_boost_active;
+    float    _ground_jump_rotor_gain_start;
     float    _ground_jump_return_pwm;
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
@@ -239,7 +242,7 @@ private:
     float    get_radio_pitch_target(float pitch_limit_deg) const;
     float    get_radio_pitch_target_from_speed_channel(float pitch_limit_deg) const;
     bool     get_position_velocity_ne_m(Vector2f &pos_ne_m, Vector2f &vel_ne_m_s) const;
-    bool     get_forward_position_pitch_target(float pitch_limit_deg, float dt_s, float &target_rad);
+    bool     get_forward_position_pitch_target(float pitch_limit_deg, float dt_s, bool hold_integrator, float &target_rad);
     float    get_radio_roll_target() const;
     float    get_radio_speed_target() const;
     float    get_radio_height_target() const;

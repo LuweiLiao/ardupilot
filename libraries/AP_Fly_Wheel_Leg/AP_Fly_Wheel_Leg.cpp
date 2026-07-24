@@ -25,6 +25,9 @@ constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
 constexpr float    FWL_SPEED_REVERSAL_EPS    = 0.05f; // 目标轮速换向清积分阈值 (rad/s)
 constexpr float    FWL_ROTOR_PITCH_GAIN_MIN  = 0.20f; // 机身直立时保留的最小旋翼俯仰增益
+constexpr float    FWL_JUMP_TOUCHDOWN_ACCEL_Z_MSS = -20.0f; // Ground 跳跃落地的 Z 轴冲击阈值 (m/s/s)
+constexpr float    FWL_JUMP_ROTOR_PITCH_GAIN = 0.60f; // Ground 跳跃 Extend 后的旋翼俯仰目标增益
+constexpr uint32_t FWL_JUMP_ROTOR_GAIN_RAMP_MS = 150U; // 跳跃旋翼俯仰增益斜坡时间 (ms)
 
 } // namespace
 
@@ -150,6 +153,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _xpos_forward_vel_m_s(0.0f)
     , _xpos_vel_error_m_s(0.0f)
     , _xpos_vel_i_term_rad(0.0f)
+    , _xpos_vel_pid_saturated_last(false)
     , _xpos_forward_accel_mss(0.0f)
     , _xpos_pitch_cmd_rad(0.0f)
     , _rotor_thrust_raw {}
@@ -168,6 +172,8 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _ground_jump_state_start_ms(0)
     , _ground_jump_throttle_start_ms(0)
     , _ground_jump_trigger_high(false)
+    , _ground_jump_rotor_boost_active(false)
+    , _ground_jump_rotor_gain_start(FWL_ROTOR_PITCH_GAIN_MIN)
     , _ground_jump_return_pwm(default_leg_height_pwm())
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     , _wheel_uart(nullptr)
@@ -375,8 +381,11 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _xpos_forward_vel_m_s     = 0.0f;
     _xpos_vel_error_m_s       = 0.0f;
     _xpos_vel_i_term_rad      = 0.0f;
+    _xpos_vel_pid_saturated_last = false;
     _xpos_forward_accel_mss   = 0.0f;
     _xpos_pitch_cmd_rad       = 0.0f;
+    _ctrl_params.xpos.velocity_pid.reset_I();
+    _ctrl_params.xpos.velocity_pid.reset_filter();
     _ctrl_params.balance.pitch_rate_pid.reset_I();
     _ctrl_params.balance.pitch_rate_pid.reset_filter();
     _ctrl_params.assist_pitch.pitch_rate_pid.reset_I();
@@ -451,16 +460,22 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         _forward_pos_target_valid = false;
         _forward_pos_error_i_m_s = 0.0f;
         _xpos_vel_i_term_rad = 0.0f;
+        _xpos_vel_pid_saturated_last = false;
+        _ctrl_params.xpos.velocity_pid.reset_I();
+        _ctrl_params.xpos.velocity_pid.reset_filter();
         _xpos_loop_active = false;
         pitch_target = get_radio_pitch_target(active_pitch_limit_deg);
     } else if (!speed_loop_enabled) {
-        if (!get_forward_position_pitch_target(active_pitch_limit_deg, safe_dt, pitch_target)) {
+        if (!get_forward_position_pitch_target(active_pitch_limit_deg, safe_dt, hold_integrator, pitch_target)) {
             pitch_target = get_radio_pitch_target_from_speed_channel(active_pitch_limit_deg);
         }
     } else {
         _forward_pos_target_valid = false;
         _forward_pos_error_i_m_s = 0.0f;
         _xpos_vel_i_term_rad = 0.0f;
+        _xpos_vel_pid_saturated_last = false;
+        _ctrl_params.xpos.velocity_pid.reset_I();
+        _ctrl_params.xpos.velocity_pid.reset_filter();
         _xpos_loop_active = false;
         pitch_target = -_speed_output;
     }
@@ -490,6 +505,13 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         const float pitch_ratio = constrain_float(fabsf(pitch_rad) / pitch_limit_rad, 0.0f, 1.0f);
         _wheel_pitch_gain = 1.0f;
         _rotor_pitch_gain = FWL_ROTOR_PITCH_GAIN_MIN + (1.0f - FWL_ROTOR_PITCH_GAIN_MIN) * pitch_ratio;
+        if (_ground_jump_rotor_boost_active) {
+            const float ramp = constrain_float((AP_HAL::millis() - _ground_jump_throttle_start_ms) / (float)FWL_JUMP_ROTOR_GAIN_RAMP_MS,
+                                               0.0f,
+                                               1.0f);
+            _rotor_pitch_gain = _ground_jump_rotor_gain_start
+                                + (FWL_JUMP_ROTOR_PITCH_GAIN - _ground_jump_rotor_gain_start) * ramp;
+        }
         _motors->set_pitch_scale(_rotor_pitch_gain);
     } else {
         _wheel_pitch_gain = 1.0f;
@@ -734,6 +756,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         _ground_jump_state = GroundJumpState::Idle;
         _ground_jump_throttle_start_ms = 0;
         _ground_jump_trigger_high = false;
+        _ground_jump_rotor_boost_active = false;
         yaw_target_valid = false;
         return;
     }
@@ -742,6 +765,14 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
     const bool trigger_high = jump_pwm > 1700;
     const bool trigger_rising = trigger_high && !_ground_jump_trigger_high;
     _ground_jump_trigger_high = trigger_high;
+
+    if (!trigger_high) {
+        // 跳跃拨杆退出后立即恢复按实际俯仰角计算的旋翼增益。
+        _ground_jump_rotor_boost_active = false;
+    } else if (_ground_jump_rotor_boost_active && _accel_z_mss < FWL_JUMP_TOUCHDOWN_ACCEL_Z_MSS) {
+        _ground_jump_rotor_boost_active = false;
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump touchdown ACCZ=%.1f", (double)_accel_z_mss);
+    }
 
     switch (_ground_jump_state) {
     case GroundJumpState::Idle:
@@ -761,6 +792,8 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
             _ground_jump_state = GroundJumpState::Extend;
             _ground_jump_state_start_ms = now_ms;
             _ground_jump_throttle_start_ms = now_ms;
+            _ground_jump_rotor_gain_start = _rotor_pitch_gain;
+            _ground_jump_rotor_boost_active = true;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump extend");
         }
         break;
@@ -843,7 +876,7 @@ bool AP_Fly_Wheel_Leg::get_position_velocity_ne_m(Vector2f &pos_ne_m, Vector2f &
     return true;
 }
 
-bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, float dt_s, float &target_rad)
+bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, float dt_s, bool hold_integrator, float &target_rad)
 {
     if (_wheel_control_mode != WheelControlMode_Ground
         || !_ground_rotor_assist_pitch_only_active
@@ -852,6 +885,9 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
         _forward_pos_target_valid = false;
         _forward_pos_error_i_m_s = 0.0f;
         _xpos_vel_i_term_rad = 0.0f;
+        _xpos_vel_pid_saturated_last = false;
+        _ctrl_params.xpos.velocity_pid.reset_I();
+        _ctrl_params.xpos.velocity_pid.reset_filter();
         _xpos_loop_active = false;
         return false;
     }
@@ -868,6 +904,9 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
         _forward_pos_target_valid = false;
         _forward_pos_error_i_m_s = 0.0f;
         _xpos_vel_i_term_rad = 0.0f;
+        _xpos_vel_pid_saturated_last = false;
+        _ctrl_params.xpos.velocity_pid.reset_I();
+        _ctrl_params.xpos.velocity_pid.reset_filter();
         _xpos_loop_active = false;
         return false;
     }
@@ -876,7 +915,7 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
                                               -1.0f,
                                               1.0f);
     const int8_t speed_dir = (_channel_params.speed_target_dir.get() < 0) ? -1 : 1;
-    const float  speed_max = MAX(0.0f, _ctrl_params.xpos.speed_max.get());
+    const float  speed_max = MAX(0.0f, _ctrl_params.xpos.position.speed_max.get());
     const float  pilot_vel_target_m_s = (float)speed_dir * speed_input * speed_max;
     const Vector2f forward_ne(cosf(yaw), sinf(yaw));
     const float forward_vel_m_s = vel_ne_m_s.x * forward_ne.x + vel_ne_m_s.y * forward_ne.y;
@@ -884,6 +923,10 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
     if (!_forward_pos_target_valid) {
         _forward_pos_target_ne_m = pos_ne_m;
         _forward_pos_error_i_m_s = 0.0f;
+        _xpos_vel_i_term_rad = 0.0f;
+        _xpos_vel_pid_saturated_last = false;
+        _ctrl_params.xpos.velocity_pid.reset_I();
+        _ctrl_params.xpos.velocity_pid.reset_filter();
         _forward_pos_target_valid = true;
     }
 
@@ -894,7 +937,7 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
     const float pos_error_m = pos_error_ne_m.x * forward_ne.x + pos_error_ne_m.y * forward_ne.y;
     const Vector3f &accel_ef_mss = _ahrs->get_accel_ef();
     const float forward_accel_mss = accel_ef_mss.x * forward_ne.x + accel_ef_mss.y * forward_ne.y;
-    const float pos_i = MAX(0.0f, _ctrl_params.xpos.pos_i.get());
+    const float pos_i = MAX(0.0f, _ctrl_params.xpos.position.pos_i.get());
     if (pos_i > 0.0f && speed_max > 0.0f) {
         _forward_pos_error_i_m_s += pos_i * pos_error_m * safe_dt;
         _forward_pos_error_i_m_s = constrain_float(_forward_pos_error_i_m_s, -speed_max, speed_max);
@@ -902,39 +945,29 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
         _forward_pos_error_i_m_s = 0.0f;
     }
     // 目标位置沿前向以 pilot_vel_target_m_s 移动，位置误差导数为目标速度减实际速度。
-    const float pos_d_term_m_s = MAX(0.0f, _ctrl_params.xpos.pos_d.get()) * (pilot_vel_target_m_s - forward_vel_m_s);
-    const float vel_target_raw_m_s = constrain_float(pilot_vel_target_m_s + _ctrl_params.xpos.pos_p.get() * pos_error_m + _forward_pos_error_i_m_s + pos_d_term_m_s,
-                                                     -speed_max,
-                                                     speed_max);
-    float vel_target_m_s = vel_target_raw_m_s;
-    const float decel_max = MAX(0.0f, _ctrl_params.xpos.decel_max.get());
-    if (is_zero(pilot_vel_target_m_s) && decel_max > 0.0f) {
-        // 停车速度由剩余距离决定：v^2=2*a*s；到达位置目标时速度目标自然收敛到零。
-        const float braking_speed_max_m_s = sqrtf(2.0f * decel_max * fabsf(pos_error_m));
-        vel_target_m_s = constrain_float(vel_target_raw_m_s,
-                                         -braking_speed_max_m_s,
-                                         braking_speed_max_m_s);
-    }
+    const float pos_d_term_m_s = MAX(0.0f, _ctrl_params.xpos.position.pos_d.get()) * (pilot_vel_target_m_s - forward_vel_m_s);
+    // POS_SPD 只定义摇杆满量程速度，位置环修正后的最终目标速度不再使用它限幅。
+    const float vel_target_m_s = pilot_vel_target_m_s
+                                 + _ctrl_params.xpos.position.pos_p.get() * pos_error_m
+                                 + _forward_pos_error_i_m_s
+                                 + pos_d_term_m_s;
     const float vel_error_m_s = vel_target_m_s - forward_vel_m_s;
     const float pitch_limit_rad = radians(MAX(0.0f, pitch_limit_deg));
-    const float vel_p_term_rad = -_ctrl_params.xpos.vel_p.get() * vel_error_m_s;
-    const float vel_d_term_rad = MAX(0.0f, _ctrl_params.xpos.vel_d.get()) * forward_accel_mss;
-    const float vel_i = MAX(0.0f, _ctrl_params.xpos.vel_i.get());
-    if (vel_i > 0.0f && pitch_limit_rad > 0.0f) {
-        const float vel_i_delta_rad = -vel_i * vel_error_m_s * safe_dt;
-        const float vel_i_candidate_rad = constrain_float(_xpos_vel_i_term_rad + vel_i_delta_rad,
-                                                           -pitch_limit_rad,
-                                                           pitch_limit_rad);
-        const float pitch_cmd_candidate_rad = vel_p_term_rad + vel_i_candidate_rad + vel_d_term_rad;
-        const bool integrator_pushes_positive_limit = pitch_cmd_candidate_rad >= pitch_limit_rad && vel_i_delta_rad > 0.0f;
-        const bool integrator_pushes_negative_limit = pitch_cmd_candidate_rad <= -pitch_limit_rad && vel_i_delta_rad < 0.0f;
-        if (!integrator_pushes_positive_limit && !integrator_pushes_negative_limit) {
-            _xpos_vel_i_term_rad = vel_i_candidate_rad;
-        }
-    } else {
-        _xpos_vel_i_term_rad = 0.0f;
+    AC_PID &velocity_pid = _ctrl_params.xpos.velocity_pid;
+    if (hold_integrator) {
+        velocity_pid.reset_I();
     }
-    const float pitch_cmd = vel_p_term_rad + _xpos_vel_i_term_rad + vel_d_term_rad;
+    const bool velocity_pid_limit = hold_integrator
+                                    || _xpos_vel_pid_saturated_last
+                                    || !is_positive(pitch_limit_rad);
+    // AC_PID 正输出对应正速度误差；轮腿前进需要负 pitch，因此对完整 PID 输出统一取反。
+    const float pitch_cmd = -velocity_pid.update_all(vel_target_m_s,
+                                                     forward_vel_m_s,
+                                                     safe_dt,
+                                                     velocity_pid_limit);
+    _xpos_vel_i_term_rad = -velocity_pid.get_i();
+    _xpos_vel_pid_saturated_last = !is_positive(pitch_limit_rad)
+                                   || fabsf(pitch_cmd) >= pitch_limit_rad;
     _xpos_loop_active          = true;
     _xpos_pilot_vel_target_m_s = pilot_vel_target_m_s;
     _xpos_target_pos_m         = _forward_pos_target_ne_m.x * forward_ne.x + _forward_pos_target_ne_m.y * forward_ne.y;

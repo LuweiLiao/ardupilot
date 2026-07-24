@@ -71,39 +71,36 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_ASSIST_PITCH_Params::var_info[] = {
     AP_GROUPEND
 };
 
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_XPOS_POS_Params::var_info[] = {
+    // @Description: 前进方向位置误差到目标速度的比例增益
+    // @Units: 1/s
+    AP_GROUPINFO("P", 1, AP_Fly_Wheel_Leg_XPOS_POS_Params, pos_p, 0.0f),
+    // @Description: 前进方向位置误差到目标速度修正量的积分增益；0=关闭积分
+    // @Units: 1/s/s
+    AP_GROUPINFO("I", 2, AP_Fly_Wheel_Leg_XPOS_POS_Params, pos_i, 0.0f),
+    // @Description: 前进方向位置误差变化率到目标速度修正量的微分增益；0=关闭微分
+    // @Range: 0 10
+    AP_GROUPINFO("D", 3, AP_Fly_Wheel_Leg_XPOS_POS_Params, pos_d, 0.0f),
+    // @Description: 前后杆满量程对应的前进方向位置目标移动速度
+    // @Units: m/s
+    AP_GROUPINFO("SPD", 4, AP_Fly_Wheel_Leg_XPOS_POS_Params, speed_max, 0.5f),
+    // 索引 5 原为 DEC；停车减速约束已移除，索引不再复用。
+    AP_GROUPEND
+};
+
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg_XPOS_Params::var_info[] = {
     // @Description: Ground 旋翼辅助 pitch-only 下前进方向位置闭环开关
     // @Values: 0:Disabled,1:Enabled
     AP_GROUPINFO("EN", 1, AP_Fly_Wheel_Leg_XPOS_Params, enable, 0),
-    // @Description: 前进方向位置误差到目标速度的比例增益
-    // @Units: 1/s
-    AP_GROUPINFO("P", 2, AP_Fly_Wheel_Leg_XPOS_Params, pos_p, 0.0f),
-    // @Description: 前进方向位置误差到目标速度修正量的积分增益；0=关闭积分
-    // @Units: 1/s/s
-    AP_GROUPINFO("I", 5, AP_Fly_Wheel_Leg_XPOS_Params, pos_i, 0.0f),
-    // @Description: 前进方向位置误差变化率到目标速度修正量的微分增益；0=关闭微分
-    // @Range: 0 10
-    AP_GROUPINFO("D", 7, AP_Fly_Wheel_Leg_XPOS_Params, pos_d, 0.0f),
-    // @Description: 前进方向目标速度与实际速度误差到 pitch_target 的速度环P增益
-    // @Units: rad/(m/s)
-    AP_GROUPINFO("VP", 3, AP_Fly_Wheel_Leg_XPOS_Params, vel_p, 0.0f),
-    // @Description: 前进方向目标速度与实际速度误差的积分增益，输出 pitch 修正；0=关闭积分
-    // @Units: rad/(m/s)/s
-    // @Range: 0 10
-    AP_GROUPINFO("VI", 8, AP_Fly_Wheel_Leg_XPOS_Params, vel_i, 0.0f),
-    // @Description: 前进方向实际加速度的速度环D增益；正向加速产生制动方向的 pitch 修正，0=关闭
-    // @Units: rad/(m/s/s)
-    // @Range: 0 10
-    AP_GROUPINFO("VD", 6, AP_Fly_Wheel_Leg_XPOS_Params, vel_d, 0.0f),
-    // @Description: 前后杆满量程对应的前进方向位置目标移动速度
-    // @Units: m/s
-    AP_GROUPINFO("SPD", 4, AP_Fly_Wheel_Leg_XPOS_Params, speed_max, 0.5f),
-    // @Description: 速度杆回中后接近位置目标时的最大减速度；根据剩余距离限制目标速度，0=关闭
-    // @Units: m/s/s
-    // @Range: 0 10
-    AP_GROUPINFO("DEC", 9, AP_Fly_Wheel_Leg_XPOS_Params, decel_max, 0.0f),
-    // 索引 10~11 原为 WFF/WAC；位置速度闭环不再直接叠加轮速前馈，索引不再复用。
-    // 索引 12 原为 MODE；前进控制固定使用全程位置闭环，索引不再复用。
+
+    // @Group: POS_
+    // @Path: AP_Fly_Wheel_Leg_Param.cpp
+    AP_SUBGROUPINFO(position, "POS_", 2, AP_Fly_Wheel_Leg_XPOS_Params, AP_Fly_Wheel_Leg_XPOS_POS_Params),
+
+    // @Group: VEL_
+    // @Path: ../AC_PID/AC_PID.cpp
+    AP_SUBGROUPINFO(velocity_pid, "VEL_", 3, AP_Fly_Wheel_Leg_XPOS_Params, AC_PID),
+
     AP_GROUPEND
 };
 
@@ -296,6 +293,11 @@ AP_Fly_Wheel_Leg_BAL_Params::AP_Fly_Wheel_Leg_BAL_Params(void)
 }
 
 AP_Fly_Wheel_Leg_ASSIST_PITCH_Params::AP_Fly_Wheel_Leg_ASSIST_PITCH_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_XPOS_POS_Params::AP_Fly_Wheel_Leg_XPOS_POS_Params(void)
 {
     AP_Param::setup_object_defaults(this, var_info);
 }

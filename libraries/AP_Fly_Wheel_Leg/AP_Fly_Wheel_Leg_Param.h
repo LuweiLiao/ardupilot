@@ -138,20 +138,40 @@ public:
     };
 };
 
+class AP_Fly_Wheel_Leg_XPOS_POS_Params {
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_XPOS_POS_Params(void);
+
+    AP_Float pos_p;
+    AP_Float pos_i;
+    AP_Float pos_d;
+    AP_Float speed_max;
+};
+
 class AP_Fly_Wheel_Leg_XPOS_Params {
 public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_XPOS_Params(void);
 
-    AP_Int8  enable;
-    AP_Float pos_p;
-    AP_Float pos_i;
-    AP_Float pos_d;
-    AP_Float vel_p;
-    AP_Float vel_i;
-    AP_Float vel_d;
-    AP_Float speed_max;
-    AP_Float decel_max;
+    AP_Int8 enable;
+    AP_Fly_Wheel_Leg_XPOS_POS_Params position;
+
+    // 前向速度误差输出 pitch 命令，控制方向在调用处统一取反。
+    AC_PID velocity_pid {
+        AC_PID::Defaults {
+            .p         = 0.0f,
+            .i         = 0.0f,
+            .d         = 0.0f,
+            .ff        = 0.0f,
+            .imax      = 0.174533f,
+            .filt_T_hz = 0.0f,
+            .filt_E_hz = 0.0f,
+            .filt_D_hz = 10.0f,
+            .srmax     = 0,
+            .srtau     = 1.0f,
+            .dff       = 0.0f }
+    };
 };
 
 class AP_Fly_Wheel_Leg_LEG_Params {
