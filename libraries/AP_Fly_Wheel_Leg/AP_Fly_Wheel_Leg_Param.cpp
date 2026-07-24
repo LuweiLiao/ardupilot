@@ -197,7 +197,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Description: Ground 档原地起跳功能开关
     // @Values: 0:Disabled,1:Enabled
     AP_GROUPINFO("EN", 1, AP_Fly_Wheel_Leg_JUMP_Params, enable, 0),
-    // @Description: Ground 档原地起跳触发通道，高位边沿触发一次起跳
+    // @Description: Ground 档原地起跳触发通道，高位边沿触发一次起跳，关闭拨杆后恢复跳跃前腿部 PWM
     AP_GROUPINFO("CH", 2, AP_Fly_Wheel_Leg_JUMP_Params, trigger_channel, -1),
     // @Description: 原地起跳预压腿部高度 PWM
     // @Units: us
@@ -213,7 +213,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: ms
     // @Range: 0 3000
     AP_GROUPINFO("EXT_MS", 6, AP_Fly_Wheel_Leg_JUMP_Params, extend_ms, 600),
-    // @Description: 原地起跳回默认高度保持时间
+    // @Description: 关闭跳跃拨杆后恢复跳跃前腿部 PWM 的保持时间
     // @Units: ms
     // @Range: 0 3000
     AP_GROUPINFO("RET_MS", 7, AP_Fly_Wheel_Leg_JUMP_Params, return_ms, 250),
@@ -227,13 +227,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: ms
     // @Range: 0 3000
     AP_GROUPINFO("THR_MS", 10, AP_Fly_Wheel_Leg_JUMP_Params, extend_throttle_ms, 0),
-    // @Description: 原地起跳伸腿结束后的腿部保持 PWM
+    // @Description: 原地起跳伸腿结束后持续保持的腿部 PWM，关闭跳跃拨杆后退出保持
     // @Units: us
     AP_GROUPINFO("HLD_PWM", 11, AP_Fly_Wheel_Leg_JUMP_Params, hold_pwm, 1500.0f),
-    // @Description: 原地起跳伸腿结束后保持 HLD_PWM 的时间；0=立即进入回默认高度阶段
-    // @Units: ms
-    // @Range: 0 3000
-    AP_GROUPINFO("HLD_MS", 12, AP_Fly_Wheel_Leg_JUMP_Params, hold_ms, 0),
+    // 索引 12 原为 HLD_MS，现由跳跃拨杆控制保持阶段退出，不再复用。
     AP_GROUPEND
 };
 

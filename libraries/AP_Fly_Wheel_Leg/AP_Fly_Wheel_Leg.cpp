@@ -24,6 +24,7 @@ constexpr uint8_t  FWL_ROTOR_MOTOR_COUNT     = 4; // 当前轮腿机为四旋翼
 constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
 constexpr float    FWL_SPEED_REVERSAL_EPS    = 0.05f; // 目标轮速换向清积分阈值 (rad/s)
+constexpr float    FWL_ROTOR_PITCH_GAIN_MIN  = 0.20f; // 机身直立时保留的最小旋翼俯仰增益
 
 } // namespace
 
@@ -127,6 +128,9 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _speed_i_term(0.0f)
     , _pitch_angle_p_term(0.0f)
     , _pitch_rate_p_term(0.0f)
+    , _wheel_pitch_gain(1.0f)
+    , _rotor_pitch_gain(1.0f)
+    , _wheel_pitch_output(0.0f)
     , _leg_balance_pwm(0.0f)
     , _leg_pid_saturated_last(false)
     , _roll_balance_pwm(0.0f)
@@ -343,6 +347,12 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _speed_i_term            = 0.0f;
     _pitch_angle_p_term      = 0.0f;
     _pitch_rate_p_term       = 0.0f;
+    _wheel_pitch_gain        = 1.0f;
+    _rotor_pitch_gain        = 1.0f;
+    _wheel_pitch_output      = 0.0f;
+    if (_motors != nullptr) {
+        _motors->set_pitch_scale(1.0f);
+    }
     _leg_balance_pwm         = 0.0f;
     _leg_pid_saturated_last  = false;
     _roll_balance_pwm        = 0.0f;
@@ -475,7 +485,20 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     _pitch_rate_p_term = active_pitch_rate_pid.update_all(pitch_rate_target, pitch_rate_deg_s, safe_dt, hold_integrator);
     _angle_output      = _pitch_rate_p_term;
 
-    float wheel_balance_output = _angle_output;
+    if (assist_pitch_params_active && active_pitch_limit_deg > 0.0f) {
+        const float pitch_limit_rad = radians(active_pitch_limit_deg);
+        const float pitch_ratio = constrain_float(fabsf(pitch_rad) / pitch_limit_rad, 0.0f, 1.0f);
+        _wheel_pitch_gain = 1.0f;
+        _rotor_pitch_gain = FWL_ROTOR_PITCH_GAIN_MIN + (1.0f - FWL_ROTOR_PITCH_GAIN_MIN) * pitch_ratio;
+        _motors->set_pitch_scale(_rotor_pitch_gain);
+    } else {
+        _wheel_pitch_gain = 1.0f;
+        _rotor_pitch_gain = 1.0f;
+        _motors->set_pitch_scale(1.0f);
+    }
+
+    _wheel_pitch_output = _wheel_pitch_gain * _angle_output;
+    const float wheel_balance_output = _wheel_pitch_output;
     if (get_radio_balance_mix_enabled()) {
         const float  leg_mix_gain        = constrain_float(_ctrl_params.leg.mix_ratio.get(), 0.0f, 1.0f);
         const float  leg_pwm_max         = MAX(0.0f, _ctrl_params.leg.balance_pwm_max.get());
@@ -744,21 +767,14 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
 
     case GroundJumpState::Extend:
         if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.extend_ms.get())) {
-            const uint32_t hold_ms = (uint32_t)MAX(0, (int)_ctrl_params.jump.hold_ms.get());
-            if (hold_ms > 0U) {
-                _ground_jump_state = GroundJumpState::Hold;
-                _ground_jump_state_start_ms = now_ms;
-                GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump hold");
-            } else {
-                _ground_jump_state = GroundJumpState::Return;
-                _ground_jump_state_start_ms = now_ms;
-                GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump return");
-            }
+            _ground_jump_state = GroundJumpState::Hold;
+            _ground_jump_state_start_ms = now_ms;
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump hold");
         }
         break;
 
     case GroundJumpState::Hold:
-        if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.hold_ms.get())) {
+        if (!trigger_high) {
             _ground_jump_state = GroundJumpState::Return;
             _ground_jump_state_start_ms = now_ms;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump return");

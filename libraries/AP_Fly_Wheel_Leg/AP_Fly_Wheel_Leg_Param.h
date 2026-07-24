@@ -256,7 +256,6 @@ public:
     AP_Float extend_throttle;
     AP_Int16 extend_throttle_ms;
     AP_Float hold_pwm;
-    AP_Int16 hold_ms;
 };
 
 class AP_Fly_Wheel_Leg_CTRL_Params {

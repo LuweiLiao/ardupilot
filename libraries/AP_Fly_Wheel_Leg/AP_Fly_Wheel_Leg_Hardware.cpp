@@ -262,6 +262,16 @@ void AP_Fly_Wheel_Leg::write_log(uint64_t now_us) const
                        pitch_rate_target,                    // FWLS.RtT：目标俯仰角速度，单位 deg/s
                        _pitch_rate_p_term,                   // FWLS.RtO：俯仰角速度 PID 输出
                        degrees(pitch_rate));                 // FWLS.Rate：实际俯仰角速度，单位 deg/s
+    AP::logger().Write("FWLA",
+                       "TimeUS,PAbs,PLim,WG,RG,WRaw,WOut",
+                       "Qffffff",
+                       now_us,                                      // FWLA.TimeUS：系统启动后的时间，单位us
+                       fabsf(degrees(pitch)),                        // FWLA.PAbs：实际俯仰角绝对值，单位deg
+                       MAX(0.0f, _ctrl_params.assist_pitch.pitch_limit_deg.get()), // FWLA.PLim：旋翼增益达到1的俯仰角，单位deg
+                       _wheel_pitch_gain,                            // FWLA.WG：轮部俯仰控制增益
+                       _rotor_pitch_gain,                            // FWLA.RG：旋翼俯仰控制增益
+                       _angle_output,                                // FWLA.WRaw：轮部增益调整前俯仰输出，单位rad/s
+                       _wheel_pitch_output);                         // FWLA.WOut：轮部增益调整后俯仰输出，单位rad/s
     AP::logger().Write("FWLW",
                        "TimeUS,CmdL,CmdR,Mode,Rf,RfF,RfOK,AccZ,AzG,Air,RBlk,IHold",
                        "Qfffffffffff",
