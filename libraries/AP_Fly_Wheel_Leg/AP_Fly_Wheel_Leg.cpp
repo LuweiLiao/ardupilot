@@ -25,7 +25,6 @@ constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
 constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
 constexpr float    FWL_SPEED_REVERSAL_EPS    = 0.05f; // 目标轮速换向清积分阈值 (rad/s)
 constexpr float    FWL_ROTOR_PITCH_GAIN_MIN  = 0.20f; // 机身直立时保留的最小旋翼俯仰增益
-constexpr float    FWL_JUMP_TOUCHDOWN_ACCEL_Z_MSS = -20.0f; // Ground 跳跃落地的 Z 轴冲击阈值 (m/s/s)
 constexpr float    FWL_JUMP_ROTOR_PITCH_GAIN = 0.60f; // Ground 跳跃 Extend 后的旋翼俯仰目标增益
 constexpr uint32_t FWL_JUMP_ROTOR_GAIN_RAMP_MS = 150U; // 跳跃旋翼俯仰增益斜坡时间 (ms)
 
@@ -172,7 +171,9 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _ground_jump_state_start_ms(0)
     , _ground_jump_throttle_start_ms(0)
     , _ground_jump_trigger_high(false)
+    , _ground_jump_control_active(false)
     , _ground_jump_rotor_boost_active(false)
+    , _ground_jump_rotor_pitch_integrator_reset_pending(false)
     , _ground_jump_rotor_gain_start(FWL_ROTOR_PITCH_GAIN_MIN)
     , _ground_jump_return_pwm(default_leg_height_pwm())
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
@@ -292,6 +293,8 @@ void AP_Fly_Wheel_Leg::update()
 
     const bool wheel_output_enabled = wheel_base_enabled && !wheel_airborne_inhibit && !flight_range_blocked;
     send_wheel_outputs(wheel_output_enabled);
+    // Ground 档仅在 Extend 阶段允许旋翼 yaw 输出，其余阶段由轮部控制航向。
+    _motors->set_yaw_scale(ground_mode ? (ground_rotor_yaw_hold_active() ? 1.0f : 0.0f) : 1.0f);
     // 旋翼输出调度：Stop→SHUT_DOWN；Ground→允许辅助旋翼输出；Flight→不干预
     if (_wheel_control_mode == WheelControlMode_Stop) {
         inhibit_rotor_outputs();
@@ -426,6 +429,8 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
                                                  bool  hold_integrator)
 {
     const float safe_dt = MAX(dt_s, 1.0e-3f);
+    const bool ground_mode = _wheel_control_mode == WheelControlMode_Ground;
+    const bool jump_pitch_control_active = ground_mode && _ground_jump_control_active;
 
     if (hold_integrator) {
         _ctrl_params.balance.speed_pid.reset_I();
@@ -456,7 +461,17 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     const bool  assist_pitch_params_active = !speed_loop_enabled;
     const float active_pitch_limit_deg     = assist_pitch_params_active ? _ctrl_params.assist_pitch.pitch_limit_deg.get() : _ctrl_params.balance.pitch_limit_deg.get();
 
-    if (_channel_params.pitch_target_channel.get() > 0) {
+    if (jump_pitch_control_active) {
+        // 跳跃控制有效时暂停位置闭环，落地检测后恢复位置闭环。
+        _forward_pos_target_valid = false;
+        _forward_pos_error_i_m_s = 0.0f;
+        _xpos_vel_i_term_rad = 0.0f;
+        _xpos_vel_pid_saturated_last = false;
+        _ctrl_params.xpos.velocity_pid.reset_I();
+        _ctrl_params.xpos.velocity_pid.reset_filter();
+        _xpos_loop_active = false;
+        pitch_target = get_radio_pitch_target_from_speed_channel(active_pitch_limit_deg);
+    } else if (_channel_params.pitch_target_channel.get() > 0) {
         _forward_pos_target_valid = false;
         _forward_pos_error_i_m_s = 0.0f;
         _xpos_vel_i_term_rad = 0.0f;
@@ -497,7 +512,12 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     idle_pitch_rate_pid.reset_I();
     idle_pitch_rate_pid.reset_filter();
 
-    _pitch_rate_p_term = active_pitch_rate_pid.update_all(pitch_rate_target, pitch_rate_deg_s, safe_dt, hold_integrator);
+    // 跳跃期间轮子离地，禁止轮部俯仰角速度积分继续累积。
+    const bool wheel_pitch_integrator_hold = hold_integrator || jump_pitch_control_active;
+    _pitch_rate_p_term = active_pitch_rate_pid.update_all(pitch_rate_target,
+                                                          pitch_rate_deg_s,
+                                                          safe_dt,
+                                                          wheel_pitch_integrator_hold);
     _angle_output      = _pitch_rate_p_term;
 
     if (assist_pitch_params_active && active_pitch_limit_deg > 0.0f) {
@@ -537,8 +557,8 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         _ctrl_params.leg.leg_pid.reset_filter();
     }
 
-    // 旋翼辅助 Ground 档只在跳跃期间启用腿部 roll 平衡：预压开始开启，回腿结束后关闭。
-    const bool jump_roll_balance_active = _ground_jump_state != GroundJumpState::Idle;
+    // 旋翼辅助 Ground 档只在落地前启用腿部 roll 平衡。
+    const bool jump_roll_balance_active = _ground_jump_control_active;
     const bool roll_balance_enabled = _wheel_control_mode == WheelControlMode_Ground
                                       && (!_ground_rotor_assist_pitch_only_active || jump_roll_balance_active);
     if (roll_balance_enabled) {
@@ -753,9 +773,14 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
     const bool ground_mode = _wheel_control_mode == WheelControlMode_Ground;
     const int8_t jump_channel = _ctrl_params.jump.trigger_channel.get();
     if (!ground_mode || _ctrl_params.jump.enable.get() <= 0 || jump_channel <= 0 || rc().in_rc_failsafe()) {
+        if (_ground_jump_control_active || _ground_jump_state != GroundJumpState::Idle || _ground_jump_trigger_high) {
+            reset_ground_jump_wheel_pitch_integrators();
+            _ground_jump_rotor_pitch_integrator_reset_pending = true;
+        }
         _ground_jump_state = GroundJumpState::Idle;
         _ground_jump_throttle_start_ms = 0;
         _ground_jump_trigger_high = false;
+        _ground_jump_control_active = false;
         _ground_jump_rotor_boost_active = false;
         yaw_target_valid = false;
         return;
@@ -766,23 +791,31 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
     const bool trigger_rising = trigger_high && !_ground_jump_trigger_high;
     _ground_jump_trigger_high = trigger_high;
 
-    if (!trigger_high) {
-        // 跳跃拨杆退出后立即恢复按实际俯仰角计算的旋翼增益。
+    const float touchdown_accel_z_mss = constrain_float(_ctrl_params.jump.touchdown_accel_z_mss.get(), -100.0f, 0.0f);
+    if (_ground_jump_rotor_boost_active && _accel_z_mss < touchdown_accel_z_mss) {
+        // 落地后退出全部跳跃控制；腿部仍保持 Hold PWM，直到拨杆关闭。
+        _ground_jump_control_active = false;
         _ground_jump_rotor_boost_active = false;
-    } else if (_ground_jump_rotor_boost_active && _accel_z_mss < FWL_JUMP_TOUCHDOWN_ACCEL_Z_MSS) {
-        _ground_jump_rotor_boost_active = false;
+        reset_ground_jump_wheel_pitch_integrators();
+        _ground_jump_rotor_pitch_integrator_reset_pending = true;
+        yaw_target_valid = false;
+        if (trigger_high) {
+            _ground_jump_state = GroundJumpState::Hold;
+            _ground_jump_state_start_ms = now_ms;
+        }
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump touchdown ACCZ=%.1f", (double)_accel_z_mss);
     }
 
     switch (_ground_jump_state) {
     case GroundJumpState::Idle:
         if (trigger_rising) {
+            reset_ground_jump_wheel_pitch_integrators();
+            _ground_jump_control_active = true;
             _ground_jump_return_pwm = get_radio_height_target();
             _ground_jump_state = GroundJumpState::Preload;
             _ground_jump_state_start_ms = now_ms;
             _ground_jump_throttle_start_ms = 0;
-            yaw_target = _ahrs->yaw;
-            yaw_target_valid = true;
+            yaw_target_valid = false;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump preload");
         }
         break;
@@ -794,6 +827,8 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
             _ground_jump_throttle_start_ms = now_ms;
             _ground_jump_rotor_gain_start = _rotor_pitch_gain;
             _ground_jump_rotor_boost_active = true;
+            yaw_target = _ahrs->yaw;
+            yaw_target_valid = true;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump extend");
         }
         break;
@@ -802,6 +837,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.extend_ms.get())) {
             _ground_jump_state = GroundJumpState::Hold;
             _ground_jump_state_start_ms = now_ms;
+            yaw_target_valid = false;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump hold");
         }
         break;
@@ -823,6 +859,12 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         }
         break;
     }
+}
+
+void AP_Fly_Wheel_Leg::reset_ground_jump_wheel_pitch_integrators()
+{
+    _ctrl_params.balance.pitch_rate_pid.reset_I();
+    _ctrl_params.assist_pitch.pitch_rate_pid.reset_I();
 }
 
 float AP_Fly_Wheel_Leg::get_radio_pitch_target(float pitch_limit_deg) const
@@ -960,11 +1002,13 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
     const bool velocity_pid_limit = hold_integrator
                                     || _xpos_vel_pid_saturated_last
                                     || !is_positive(pitch_limit_rad);
-    // AC_PID 正输出对应正速度误差；轮腿前进需要负 pitch，因此对完整 PID 输出统一取反。
-    const float pitch_cmd = -velocity_pid.update_all(vel_target_m_s,
-                                                     forward_vel_m_s,
-                                                     safe_dt,
-                                                     velocity_pid_limit);
+    const float velocity_feedback_rad = velocity_pid.update_all(vel_target_m_s,
+                                                                forward_vel_m_s,
+                                                                safe_dt,
+                                                                velocity_pid_limit);
+    const float velocity_feedforward_rad = velocity_pid.get_ff();
+    // AC_PID 的 update_all 不包含 FF；反馈和前馈相加后统一取反，保持前进对应负 pitch。
+    const float pitch_cmd = -(velocity_feedback_rad + velocity_feedforward_rad);
     _xpos_vel_i_term_rad = -velocity_pid.get_i();
     _xpos_vel_pid_saturated_last = !is_positive(pitch_limit_rad)
                                    || fabsf(pitch_cmd) >= pitch_limit_rad;
@@ -1063,7 +1107,8 @@ float AP_Fly_Wheel_Leg::map_ground_rotor_throttle(float throttle_in)
 
     const float throttle = constrain_float(throttle_in, 0.0f, 1.0f);
     float max_throttle = _ctrl_params.assist.max_stand_throttle.get();
-    const bool jump_throttle_active = _ground_jump_state == GroundJumpState::Extend;
+    const bool jump_throttle_active = _ground_jump_control_active
+                                      && _ground_jump_state == GroundJumpState::Extend;
     if (jump_throttle_active && _ground_jump_throttle_start_ms != 0U && _ctrl_params.jump.extend_throttle_enable.get() > 0) {
         const uint32_t throttle_ms = (uint32_t)MAX(0, (int)_ctrl_params.jump.extend_throttle_ms.get());
         if (throttle_ms == 0U || AP_HAL::millis() - _ground_jump_throttle_start_ms < throttle_ms) {

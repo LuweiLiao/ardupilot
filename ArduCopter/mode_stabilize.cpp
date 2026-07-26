@@ -25,6 +25,10 @@ void ModeStabilize::run_fwl_ground_stabilize(float target_roll, float target_yaw
     (void)target_roll;
     (void)target_yaw_rate;
 
+    if (copter.flywheel_leg.consume_ground_jump_rotor_pitch_integrator_reset()) {
+        attitude_control->get_rate_pitch_pid().reset_I();
+    }
+
     if (!motors->armed()) {
         motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
     } else if (copter.ap.throttle_zero

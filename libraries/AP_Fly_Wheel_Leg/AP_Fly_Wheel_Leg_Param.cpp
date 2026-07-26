@@ -228,6 +228,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: us
     AP_GROUPINFO("HLD_PWM", 11, AP_Fly_Wheel_Leg_JUMP_Params, hold_pwm, 1500.0f),
     // 索引 12 原为 HLD_MS，现由跳跃拨杆控制保持阶段退出，不再复用。
+    // @Description: 跳跃落地检测的机体系Z轴加速度阈值，ACCZ低于该值时判定落地
+    // @Units: m/s/s
+    // @Range: -100 0
+    AP_GROUPINFO("TD_AZ", 13, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_accel_z_mss, -20.0f),
     AP_GROUPEND
 };
 

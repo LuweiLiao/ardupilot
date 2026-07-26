@@ -30,6 +30,7 @@ AP_Motors *AP_Motors::_singleton;
 AP_Motors::AP_Motors(uint16_t speed_hz) :
     _speed_hz(speed_hz),
     _pitch_scale(1.0f),
+    _yaw_scale(1.0f),
     _throttle_filter(),
     _throttle_slew(),
     _throttle_slew_filter(),

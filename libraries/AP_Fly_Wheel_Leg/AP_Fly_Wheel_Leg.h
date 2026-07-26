@@ -73,19 +73,27 @@ public:
         return _wheel_control_mode == WheelControlMode_Ground && _wheel_control_enabled;
     }
 
+    // 消费跳跃落地或安全退出时产生的旋翼俯仰积分清零请求。
+    bool consume_ground_jump_rotor_pitch_integrator_reset() {
+        const bool reset_pending = _ground_jump_rotor_pitch_integrator_reset_pending;
+        _ground_jump_rotor_pitch_integrator_reset_pending = false;
+        return reset_pending;
+    }
+
     // Ground 档旋翼 yaw 速率输入保持为零；跳跃时使用锁存航向角闭环。
     float ground_rotor_yaw_rate_cd() const {
         return 0.0f;
     }
 
-    // 跳跃期间是否启用旋翼航向角闭环。
+    // 仅伸腿起跳阶段启用旋翼航向角闭环。
     bool ground_rotor_yaw_hold_active() const {
         return _wheel_control_mode == WheelControlMode_Ground
-            && _ground_jump_state != GroundJumpState::Idle
+            && _ground_jump_control_active
+            && _ground_jump_state == GroundJumpState::Extend
             && yaw_target_valid;
     }
 
-    // Ground 档跳跃期间使用触发瞬间锁存的航向角目标。
+    // Ground 档伸腿起跳时使用进入 Extend 瞬间锁存的航向角目标。
     float ground_rotor_yaw_target_cd() const {
         return degrees(yaw_target) * 100.0f;
     }
@@ -185,7 +193,9 @@ private:
     uint32_t _ground_jump_state_start_ms;
     uint32_t _ground_jump_throttle_start_ms;
     bool     _ground_jump_trigger_high;
+    bool     _ground_jump_control_active;
     bool     _ground_jump_rotor_boost_active;
+    bool     _ground_jump_rotor_pitch_integrator_reset_pending;
     float    _ground_jump_rotor_gain_start;
     float    _ground_jump_return_pwm;
 
@@ -227,6 +237,7 @@ private:
     void     reset_wheel_air_state();
     void     update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active);
     void     update_ground_jump(uint32_t now_ms);
+    void     reset_ground_jump_wheel_pitch_integrators();
     float    get_ground_jump_height_target(float radio_height_pwm) const;
     void     force_disarm_on_touchdown();
     void     send_wheel_outputs(bool wheel_output_enabled);
