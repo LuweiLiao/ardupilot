@@ -33,6 +33,7 @@ public:
 
     enum class GroundJumpState : uint8_t {
         Idle = 0,
+        Approach,
         Preload,
         Extend,
         Hold,
@@ -73,10 +74,10 @@ public:
         return _wheel_control_mode == WheelControlMode_Ground && _wheel_control_enabled;
     }
 
-    // 消费跳跃落地或安全退出时产生的旋翼俯仰积分清零请求。
-    bool consume_ground_jump_rotor_pitch_integrator_reset() {
-        const bool reset_pending = _ground_jump_rotor_pitch_integrator_reset_pending;
-        _ground_jump_rotor_pitch_integrator_reset_pending = false;
+    // 消费跳跃落地或安全退出时产生的旋翼角速度积分清零请求。
+    bool consume_ground_jump_rotor_integrator_reset() {
+        const bool reset_pending = _ground_jump_rotor_integrator_reset_pending;
+        _ground_jump_rotor_integrator_reset_pending = false;
         return reset_pending;
     }
 
@@ -195,8 +196,14 @@ private:
     bool     _ground_jump_trigger_high;
     bool     _ground_jump_control_active;
     bool     _ground_jump_rotor_boost_active;
-    bool     _ground_jump_rotor_pitch_integrator_reset_pending;
+    bool     _ground_jump_rf_airborne_confirmed;
+    uint8_t  _ground_jump_rf_near_count;
+    bool     _ground_jump_landing_boost_triggered;
+    bool     _ground_jump_landing_boost_active;
+    uint32_t _ground_jump_landing_boost_start_ms;
+    bool     _ground_jump_rotor_integrator_reset_pending;
     float    _ground_jump_rotor_gain_start;
+    float    _ground_jump_takeoff_pitch_rad;
     float    _ground_jump_return_pwm;
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
@@ -237,6 +244,7 @@ private:
     void     reset_wheel_air_state();
     void     update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active);
     void     update_ground_jump(uint32_t now_ms);
+    void     reset_ground_jump_landing_detection();
     void     reset_ground_jump_wheel_pitch_integrators();
     float    get_ground_jump_height_target(float radio_height_pwm) const;
     void     force_disarm_on_touchdown();

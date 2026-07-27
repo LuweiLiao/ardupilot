@@ -232,6 +232,29 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: m/s/s
     // @Range: -100 0
     AP_GROUPINFO("TD_AZ", 13, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_accel_z_mss, -20.0f),
+    // @Description: 自动跳跃助跑阶段的前向目标速度，正值为机体前进方向
+    // @Units: m/s
+    // @Range: -5 5
+    AP_GROUPINFO("APP_SPD", 14, AP_Fly_Wheel_Leg_JUMP_Params, approach_speed_m_s, 0.5f),
+    // @Description: 自动跳跃助跑阶段的最长持续时间；达到90%目标速度时可提前进入预压
+    // @Units: ms
+    // @Range: 0 5000
+    AP_GROUPINFO("APP_MS", 15, AP_Fly_Wheel_Leg_JUMP_Params, approach_ms, 500),
+    // @Description: 自动跳跃下降接近地面时触发旋翼反冲的下视测距阈值；0=关闭测距反冲
+    // @Units: cm
+    // @Range: 0 1000
+    AP_GROUPINFO("TD_RF", 16, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_range_cm, 0.0f),
+    // @Description: 测距触发后复用 EXT_THR 的旋翼反冲持续时间；0=不增加油门但仍等待冲击确认落地
+    // @Units: ms
+    // @Range: 0 500
+    AP_GROUPINFO("TD_MS", 17, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_boost_ms, 100),
+    // @Description: 测距反冲已经触发后用于确认实际落地冲击的机体系 Z 轴加速度阈值
+    // @Units: m/s/s
+    // @Range: -100 0
+    AP_GROUPINFO("TD_BAZ", 18, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_boost_accel_z_mss, -12.0f),
+    // @Description: 测距触发后的落地反冲最大油门比例；0=关闭落地油门反冲
+    // @Range: 0 1
+    AP_GROUPINFO("TD_THR", 19, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_boost_throttle, 1.0f),
     AP_GROUPEND
 };
 

@@ -25,8 +25,9 @@ void ModeStabilize::run_fwl_ground_stabilize(float target_roll, float target_yaw
     (void)target_roll;
     (void)target_yaw_rate;
 
-    if (copter.flywheel_leg.consume_ground_jump_rotor_pitch_integrator_reset()) {
-        attitude_control->get_rate_pitch_pid().reset_I();
+    if (copter.flywheel_leg.consume_ground_jump_rotor_integrator_reset()) {
+        // 跳跃落地冲击后统一清除旋翼三轴角速度积分，避免残余力矩影响重新站立。
+        attitude_control->reset_rate_controller_I_terms();
     }
 
     if (!motors->armed()) {
