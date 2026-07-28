@@ -228,33 +228,29 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: us
     AP_GROUPINFO("HLD_PWM", 11, AP_Fly_Wheel_Leg_JUMP_Params, hold_pwm, 1500.0f),
     // 索引 12 原为 HLD_MS，现由跳跃拨杆控制保持阶段退出，不再复用。
-    // @Description: 跳跃落地检测的机体系Z轴加速度阈值，ACCZ低于该值时判定落地
-    // @Units: m/s/s
-    // @Range: -100 0
-    AP_GROUPINFO("TD_AZ", 13, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_accel_z_mss, -20.0f),
-    // @Description: 自动跳跃助跑阶段的前向目标速度，正值为机体前进方向
-    // @Units: m/s
-    // @Range: -5 5
-    AP_GROUPINFO("APP_SPD", 14, AP_Fly_Wheel_Leg_JUMP_Params, approach_speed_m_s, 0.5f),
-    // @Description: 自动跳跃助跑阶段的最长持续时间；达到90%目标速度时可提前进入预压
+    // 索引 13 原为 TD_AZ；现在由抛物线轨迹末端统一结束跳跃，索引不再复用。
+    // 索引 14/15 原为 APP_SPD/APP_MS；跳跃已取消助跑阶段，索引不再复用。
+    // 索引 16~19 原为 TD_RF/TD_MS/TD_BAZ/TD_THR；测距反冲已删除，索引不再复用。
+    // @Description: 最高点前受控水平轨迹的距离尺度；最高点后退出水平闭环并依靠惯性运动，最终落点不严格保证；正值沿起跳航向前进，负值向后
+    // @Units: m
+    // @Range: -10 10
+    AP_GROUPINFO("DIST", 20, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_distance_m, 1.0f),
+    // @Description: 相对正式起跳点的抛物线最高高度
+    // @Units: m
+    // @Range: 0 5
+    AP_GROUPINFO("HGT", 21, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_height_m, 1.0f),
+    // @Description: 达到下降油门触发速度后，旋翼油门平滑回落到起跳前 Ground 辅助油门的时间
     // @Units: ms
-    // @Range: 0 5000
-    AP_GROUPINFO("APP_MS", 15, AP_Fly_Wheel_Leg_JUMP_Params, approach_ms, 500),
-    // @Description: 自动跳跃下降接近地面时触发旋翼反冲的下视测距阈值；0=关闭测距反冲
-    // @Units: cm
-    // @Range: 0 1000
-    AP_GROUPINFO("TD_RF", 16, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_range_cm, 0.0f),
-    // @Description: 测距触发后复用 EXT_THR 的旋翼反冲持续时间；0=不增加油门但仍等待冲击确认落地
-    // @Units: ms
-    // @Range: 0 500
-    AP_GROUPINFO("TD_MS", 17, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_boost_ms, 100),
-    // @Description: 测距反冲已经触发后用于确认实际落地冲击的机体系 Z 轴加速度阈值
-    // @Units: m/s/s
-    // @Range: -100 0
-    AP_GROUPINFO("TD_BAZ", 18, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_boost_accel_z_mss, -12.0f),
-    // @Description: 测距触发后的落地反冲最大油门比例；0=关闭落地油门反冲
-    // @Range: 0 1
-    AP_GROUPINFO("TD_THR", 19, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_boost_throttle, 1.0f),
+    // @Range: 50 5000
+    AP_GROUPINFO("DN_MS", 22, AP_Fly_Wheel_Leg_JUMP_Params, throttle_ramp_down_ms, 500),
+    // @Description: 跳跃轨迹使用的最大竖直加速度；数值越大，上升和下降越快
+    // @Units: cm/s/s
+    // @Range: 50 750
+    AP_GROUPINFO("ACC_Z", 23, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_accel_z_cmss, 500.0f),
+    // @Description: 经过规划最高点阶段后，实际下降速度达到该正值幅度时开始减小旋翼油门
+    // @Units: cm/s
+    // @Range: 0 100
+    AP_GROUPINFO("DN_VZ", 24, AP_Fly_Wheel_Leg_JUMP_Params, throttle_ramp_trigger_descent_speed_cms, 10.0f),
     AP_GROUPEND
 };
 

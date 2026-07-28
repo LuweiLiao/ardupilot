@@ -33,7 +33,6 @@ public:
 
     enum class GroundJumpState : uint8_t {
         Idle = 0,
-        Approach,
         Preload,
         Extend,
         Hold,
@@ -98,6 +97,37 @@ public:
     float ground_rotor_yaw_target_cd() const {
         return degrees(yaw_target) * 100.0f;
     }
+
+    // 正式起跳后由 Copter 原生位置控制器接管旋翼姿态和总油门。
+    bool ground_jump_trajectory_active() const {
+        return _wheel_control_mode == WheelControlMode_Ground
+            && _ground_jump_control_active
+            && (_ground_jump_state == GroundJumpState::Extend
+                || _ground_jump_state == GroundJumpState::Hold);
+    }
+
+    float ground_jump_trajectory_distance_m() const {
+        return _ctrl_params.jump.trajectory_distance_m.get();
+    }
+
+    float ground_jump_trajectory_height_m() const {
+        return MAX(0.0f, _ctrl_params.jump.trajectory_height_m.get());
+    }
+
+    float ground_jump_throttle_ramp_down_s() const {
+        return MAX(0.05f, _ctrl_params.jump.throttle_ramp_down_ms.get() * 0.001f);
+    }
+
+    float ground_jump_trajectory_accel_z_cmss() const {
+        return constrain_float(_ctrl_params.jump.trajectory_accel_z_cmss.get(), 50.0f, 750.0f);
+    }
+
+    float ground_jump_throttle_ramp_trigger_descent_speed_cms() const {
+        return constrain_float(_ctrl_params.jump.throttle_ramp_trigger_descent_speed_cms.get(), 0.0f, 100.0f);
+    }
+
+    // 油门平滑回落完成后结束跳跃，并请求统一清除轮腿和旋翼积分。
+    void complete_ground_jump_trajectory();
 
     // Ground 档旋翼油门输入映射：按 Stabilize 油门曲线输入，再由 FWL_AST_THR_MAX 限制最大辅助油门。
     float map_ground_rotor_throttle(float throttle_in);
@@ -196,11 +226,6 @@ private:
     bool     _ground_jump_trigger_high;
     bool     _ground_jump_control_active;
     bool     _ground_jump_rotor_boost_active;
-    bool     _ground_jump_rf_airborne_confirmed;
-    uint8_t  _ground_jump_rf_near_count;
-    bool     _ground_jump_landing_boost_triggered;
-    bool     _ground_jump_landing_boost_active;
-    uint32_t _ground_jump_landing_boost_start_ms;
     bool     _ground_jump_rotor_integrator_reset_pending;
     float    _ground_jump_rotor_gain_start;
     float    _ground_jump_takeoff_pitch_rad;
@@ -244,7 +269,6 @@ private:
     void     reset_wheel_air_state();
     void     update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active);
     void     update_ground_jump(uint32_t now_ms);
-    void     reset_ground_jump_landing_detection();
     void     reset_ground_jump_wheel_pitch_integrators();
     float    get_ground_jump_height_target(float radio_height_pwm) const;
     void     force_disarm_on_touchdown();

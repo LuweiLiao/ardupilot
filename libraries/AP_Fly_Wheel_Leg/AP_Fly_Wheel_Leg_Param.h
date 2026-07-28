@@ -276,13 +276,11 @@ public:
     AP_Float extend_throttle;
     AP_Int16 extend_throttle_ms;
     AP_Float hold_pwm;
-    AP_Float touchdown_accel_z_mss;
-    AP_Float approach_speed_m_s;
-    AP_Int16 approach_ms;
-    AP_Float touchdown_range_cm;
-    AP_Int16 touchdown_boost_ms;
-    AP_Float touchdown_boost_accel_z_mss;
-    AP_Float touchdown_boost_throttle;
+    AP_Float trajectory_distance_m;
+    AP_Float trajectory_height_m;
+    AP_Int16 throttle_ramp_down_ms;
+    AP_Float trajectory_accel_z_cmss;
+    AP_Float throttle_ramp_trigger_descent_speed_cms;
 };
 
 class AP_Fly_Wheel_Leg_CTRL_Params {

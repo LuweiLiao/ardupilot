@@ -1663,7 +1663,22 @@ protected:
 private:
 
     void run_fwl_ground_stabilize(float target_roll, float target_yaw_rate);
+    bool run_fwl_ground_jump_trajectory(float ground_rotor_throttle);
+    void reset_fwl_ground_jump_trajectory();
     float get_fwl_ground_linear_throttle() const;
+
+    bool     _fwl_jump_trajectory_running{false};
+    uint32_t _fwl_jump_trajectory_start_ms{0};
+    Vector3f _fwl_jump_trajectory_origin_cm{};
+    float    _fwl_jump_trajectory_heading_rad{0.0f};
+    float    _fwl_jump_trajectory_duration_s{0.0f};
+    float    _fwl_jump_trajectory_distance_cm{0.0f};
+    float    _fwl_jump_trajectory_height_cm{0.0f};
+    bool     _fwl_jump_horizontal_inertial_active{false};
+    bool     _fwl_jump_throttle_ramp_active{false};
+    uint32_t _fwl_jump_throttle_ramp_start_ms{0};
+    float    _fwl_jump_throttle_ramp_start{0.0f};
+    float    _fwl_jump_ground_throttle{0.0f};
 
 };
 
