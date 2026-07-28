@@ -4,6 +4,7 @@
 #include "AP_Fly_Wheel_Leg.h"
 #include <AP_Arming/AP_Arming.h>
 #include <AP_HAL/AP_HAL.h>
+#include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Motors/AP_MotorsMulticopter.h>
 #include <AP_RangeFinder/AP_RangeFinder_Backend.h>
@@ -1262,6 +1263,37 @@ void AP_Fly_Wheel_Leg::write_log_if_needed(uint64_t now_us)
 {
     if (now_us - _last_log_us >= FWL_LOG_PERIOD_US) {
         _last_log_us = now_us;
+        write_ground_jump_log(now_us);
         write_log(now_us);
     }
+}
+
+void AP_Fly_Wheel_Leg::write_ground_jump_log(uint64_t now_us) const
+{
+#if HAL_LOGGING_ENABLED
+    if (!_ground_jump_log_valid) {
+        return;
+    }
+
+    AP::logger().Write("FWLJ",
+                       "TimeUS,Q,XPt,XP,XVt,XV,XAt,XA,ZPt,ZP,ZVt,ZV,ZAt,ZA,Thr",
+                       "Qffffffffffffff",
+                       now_us,
+                       _ground_jump_log_data.q,
+                       _ground_jump_log_data.target_pos_x_m,
+                       _ground_jump_log_data.actual_pos_x_m,
+                       _ground_jump_log_data.target_vel_x_m_s,
+                       _ground_jump_log_data.actual_vel_x_m_s,
+                       _ground_jump_log_data.target_accel_x_mss,
+                       _ground_jump_log_data.actual_accel_x_mss,
+                       _ground_jump_log_data.target_pos_z_m,
+                       _ground_jump_log_data.actual_pos_z_m,
+                       _ground_jump_log_data.target_vel_z_m_s,
+                       _ground_jump_log_data.actual_vel_z_m_s,
+                       _ground_jump_log_data.target_accel_z_mss,
+                       _ground_jump_log_data.actual_accel_z_mss,
+                       _ground_jump_log_data.throttle);
+#else
+    (void)now_us;
+#endif
 }

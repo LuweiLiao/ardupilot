@@ -46,6 +46,24 @@ public:
         uint64_t last_speed_loop_us; // 上次角度慢环更新时间戳
     };
 
+    // 自动跳跃轨迹日志，X 沿起跳航向为正，Z 向上为正。
+    struct GroundJumpLogData {
+        float q;
+        float target_pos_x_m;
+        float actual_pos_x_m;
+        float target_vel_x_m_s;
+        float actual_vel_x_m_s;
+        float target_accel_x_mss;
+        float actual_accel_x_mss;
+        float target_pos_z_m;
+        float actual_pos_z_m;
+        float target_vel_z_m_s;
+        float actual_vel_z_m_s;
+        float target_accel_z_mss;
+        float actual_accel_z_mss;
+        float throttle;
+    };
+
     // 构造函数
     AP_Fly_Wheel_Leg();
 
@@ -124,6 +142,15 @@ public:
 
     float ground_jump_throttle_ramp_trigger_descent_speed_cms() const {
         return constrain_float(_ctrl_params.jump.throttle_ramp_trigger_descent_speed_cms.get(), 0.0f, 100.0f);
+    }
+
+    void set_ground_jump_log_data(const GroundJumpLogData &data) {
+        _ground_jump_log_data = data;
+        _ground_jump_log_valid = true;
+    }
+
+    void clear_ground_jump_log_data() {
+        _ground_jump_log_valid = false;
     }
 
     // 油门平滑回落完成后结束跳跃，并请求统一清除轮腿和旋翼积分。
@@ -230,6 +257,8 @@ private:
     float    _ground_jump_rotor_gain_start;
     float    _ground_jump_takeoff_pitch_rad;
     float    _ground_jump_return_pwm;
+    GroundJumpLogData _ground_jump_log_data{};
+    bool     _ground_jump_log_valid{false};
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     AP_HAL::UARTDriver *_wheel_uart;
@@ -277,6 +306,7 @@ private:
     void     limit_rotor_ground_thrust(float *thrust, uint8_t num_motors);
     void     inhibit_rotor_outputs();
     void     write_log_if_needed(uint64_t now_us);
+    void     write_ground_jump_log(uint64_t now_us) const;
     void     write_leg_pwm_outputs();
     float    get_body_wheel_speed();
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL

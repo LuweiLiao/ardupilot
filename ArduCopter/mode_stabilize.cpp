@@ -22,6 +22,7 @@ float ModeStabilize::get_fwl_ground_linear_throttle() const
 
 void ModeStabilize::reset_fwl_ground_jump_trajectory()
 {
+    copter.flywheel_leg.clear_ground_jump_log_data();
     _fwl_jump_trajectory_running = false;
     _fwl_jump_trajectory_start_ms = 0;
     _fwl_jump_trajectory_duration_s = 0.0f;
@@ -125,6 +126,29 @@ bool ModeStabilize::run_fwl_ground_jump_trajectory(float ground_rotor_throttle)
     const float x_cms = distance_cm * q_dot;
     const float x_cmss = distance_cm * q_dotdot;
 
+    const auto update_jump_log = [&]() {
+        const Vector3f actual_pos_neu_cm = inertial_nav.get_position_neu_cm();
+        const Vector3f actual_vel_neu_cms = inertial_nav.get_velocity_neu_cms();
+        const Vector3f &actual_accel_ef_mss = copter.flywheel_leg.get_ahrs().get_accel_ef();
+        const Vector3f actual_pos_from_origin_cm = actual_pos_neu_cm - _fwl_jump_trajectory_origin_cm;
+        AP_Fly_Wheel_Leg::GroundJumpLogData data{};
+        data.q = q;
+        data.target_pos_x_m = x_cm * 0.01f;
+        data.actual_pos_x_m = actual_pos_from_origin_cm.xy() * forward_ne * 0.01f;
+        data.target_vel_x_m_s = x_cms * 0.01f;
+        data.actual_vel_x_m_s = actual_vel_neu_cms.xy() * forward_ne * 0.01f;
+        data.target_accel_x_mss = x_cmss * 0.01f;
+        data.actual_accel_x_mss = actual_accel_ef_mss.xy() * forward_ne;
+        data.target_pos_z_m = z_cm * 0.01f;
+        data.actual_pos_z_m = actual_pos_from_origin_cm.z * 0.01f;
+        data.target_vel_z_m_s = z_cms * 0.01f;
+        data.actual_vel_z_m_s = actual_vel_neu_cms.z * 0.01f;
+        data.target_accel_z_mss = z_cmss * 0.01f;
+        data.actual_accel_z_mss = -(actual_accel_ef_mss.z + GRAVITY_MSS);
+        data.throttle = attitude_control->get_throttle_in();
+        copter.flywheel_leg.set_ground_jump_log_data(data);
+    };
+
     if (!_fwl_jump_throttle_ramp_active) {
         Vector3f pos_target_neu_cm = _fwl_jump_trajectory_origin_cm;
         pos_target_neu_cm.xy() += forward_ne * x_cm;
@@ -174,6 +198,7 @@ bool ModeStabilize::run_fwl_ground_jump_trajectory(float ground_rotor_throttle)
         const float ramp_throttle = _fwl_jump_throttle_ramp_start
                                     + (ground_rotor_throttle - _fwl_jump_throttle_ramp_start) * ramp_blend;
         attitude_control->set_throttle_out(ramp_throttle, false, g.throttle_filt);
+        update_jump_log();
 
         if (ramp_progress < 1.0f) {
             return true;
@@ -187,6 +212,7 @@ bool ModeStabilize::run_fwl_ground_jump_trajectory(float ground_rotor_throttle)
         reset_fwl_ground_jump_trajectory();
         return false;
     }
+    update_jump_log();
     return true;
 }
 
