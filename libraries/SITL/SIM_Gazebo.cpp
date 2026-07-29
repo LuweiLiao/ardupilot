@@ -124,6 +124,8 @@ void Gazebo::recv_fdm(const struct sitl_input &input)
     sitl->state.wheelEncoderAngle[1] = pkt.wheel_angle[1];
     sitl->state.wheelEncoderRate[0] = pkt.wheel_rate[0];
     sitl->state.wheelEncoderRate[1] = pkt.wheel_rate[1];
+    // Gazebo下视激光距离直接交给SITL测距后端，单位为米。
+    rangefinder_m[0] = static_cast<float>(pkt.rangefinder_m);
 
     // auto-adjust to simulation frame rate
     time_now_us += static_cast<uint64_t>(deltat * 1.0e6);

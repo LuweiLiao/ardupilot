@@ -70,6 +70,7 @@ private:
       double position_xyz[3];
       double wheel_angle[2];
       double wheel_rate[2];
+      double rangefinder_m;
     };
 
     void recv_fdm(const struct sitl_input &input);
