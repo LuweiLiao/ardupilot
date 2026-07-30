@@ -175,7 +175,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_FLIGHT_Params::var_info[] = {
     // @Description: 飞行档判定已离地的下视测距高度
     // @Units: cm
     AP_GROUPINFO("AIR_CM", 5, AP_Fly_Wheel_Leg_FLIGHT_Params, airborne_latch_rf_cm, 60.0f),
-    // @Description: 触地判定的向上加速度阈值
+    // @Description: 飞行档及跳平台触地判定的向上加速度阈值
     // @Units: m/s/s
     AP_GROUPINFO("TD_AZ", 6, AP_Fly_Wheel_Leg_FLIGHT_Params, touchdown_az_up_ms2, 15.0f),
     // @Description: 触地后冻结轮部积分项的时间
@@ -235,7 +235,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: m
     // @Range: -10 10
     AP_GROUPINFO("DIST", 20, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_distance_m, 1.0f),
-    // @Description: 相对正式起跳点的抛物线最高高度
+    // @Description: 普通跳跃相对起跳点的抛物线最高高度；跳平台时为检测到台面前单调上升的最大相对高度
     // @Units: m
     // @Range: 0 5
     AP_GROUPINFO("HGT", 21, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_height_m, 1.0f),
@@ -247,10 +247,16 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: cm/s/s
     // @Range: 50 750
     AP_GROUPINFO("ACC_Z", 23, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_accel_z_cmss, 500.0f),
-    // @Description: 经过规划最高点阶段后，实际下降速度达到该正值幅度时开始减小旋翼油门
+    // @Description: 普通跳跃中开始减小旋翼油门的下降速度阈值；跳平台中为检测到台面后的最大下降速度
     // @Units: cm/s
     // @Range: 0 100
     AP_GROUPINFO("DN_VZ", 24, AP_Fly_Wheel_Leg_JUMP_Params, throttle_ramp_trigger_descent_speed_cms, 10.0f),
+    // @Description: Ground 档跳平台独立触发通道；高位边沿触发，不改变 CH 对应的普通跳跃逻辑
+    AP_GROUPINFO("STP_CH", 25, AP_Fly_Wheel_Leg_JUMP_Params, step_trigger_channel, -1),
+    // @Description: 跳平台过程中判定下方表面高度发生突变的最小高度
+    // @Units: cm
+    // @Range: 2 200
+    AP_GROUPINFO("STP_DH", 26, AP_Fly_Wheel_Leg_JUMP_Params, step_height_trigger_cm, 10.0f),
     AP_GROUPEND
 };
 

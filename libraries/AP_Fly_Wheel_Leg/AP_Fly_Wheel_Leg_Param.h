@@ -281,6 +281,8 @@ public:
     AP_Int16 throttle_ramp_down_ms;
     AP_Float trajectory_accel_z_cmss;
     AP_Float throttle_ramp_trigger_descent_speed_cms;
+    AP_Int8  step_trigger_channel;
+    AP_Float step_height_trigger_cm;
 };
 
 class AP_Fly_Wheel_Leg_CTRL_Params {

@@ -62,6 +62,7 @@ public:
         float target_accel_z_mss;
         float actual_accel_z_mss;
         float throttle;
+        float range_m;
     };
 
     // 构造函数
@@ -124,6 +125,10 @@ public:
                 || _ground_jump_state == GroundJumpState::Hold);
     }
 
+    bool ground_step_jump_trajectory_active() const {
+        return ground_jump_trajectory_active() && _ground_jump_step_mode;
+    }
+
     float ground_jump_trajectory_distance_m() const {
         return _ctrl_params.jump.trajectory_distance_m.get();
     }
@@ -144,6 +149,22 @@ public:
         return constrain_float(_ctrl_params.jump.throttle_ramp_trigger_descent_speed_cms.get(), 0.0f, 100.0f);
     }
 
+    float ground_step_jump_height_trigger_cm() const {
+        return constrain_float(_ctrl_params.jump.step_height_trigger_cm.get(), 2.0f, 200.0f);
+    }
+
+    float ground_jump_touchdown_az_up_mss() const {
+        return MAX(0.0f, _ctrl_params.flight.touchdown_az_up_ms2.get());
+    }
+
+    bool get_downward_range_cm(float &range_cm) const {
+        if (!_down_rf_healthy || !is_positive(_down_rf_cm_filt)) {
+            return false;
+        }
+        range_cm = _down_rf_cm_filt;
+        return true;
+    }
+
     void set_ground_jump_log_data(const GroundJumpLogData &data) {
         _ground_jump_log_data = data;
         _ground_jump_log_valid = true;
@@ -155,6 +176,9 @@ public:
 
     // 油门平滑回落完成后结束跳跃，并请求统一清除轮腿和旋翼积分。
     void complete_ground_jump_trajectory();
+
+    // 使用指定的EKF水平位置初始化Ground前向位置闭环目标。
+    void set_forward_position_target_ne_m(const Vector2f &target_ne_m);
 
     // Ground 档旋翼油门输入映射：按 Stabilize 油门曲线输入，再由 FWL_AST_THR_MAX 限制最大辅助油门。
     float map_ground_rotor_throttle(float throttle_in);
@@ -251,6 +275,8 @@ private:
     uint32_t _ground_jump_state_start_ms;
     uint32_t _ground_jump_throttle_start_ms;
     bool     _ground_jump_trigger_high;
+    bool     _ground_jump_step_trigger_high;
+    bool     _ground_jump_step_mode;
     bool     _ground_jump_control_active;
     bool     _ground_jump_rotor_boost_active;
     bool     _ground_jump_rotor_integrator_reset_pending;

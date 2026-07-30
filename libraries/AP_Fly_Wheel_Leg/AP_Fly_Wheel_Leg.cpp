@@ -172,6 +172,8 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _ground_jump_state_start_ms(0)
     , _ground_jump_throttle_start_ms(0)
     , _ground_jump_trigger_high(false)
+    , _ground_jump_step_trigger_high(false)
+    , _ground_jump_step_mode(false)
     , _ground_jump_control_active(false)
     , _ground_jump_rotor_boost_active(false)
     , _ground_jump_rotor_integrator_reset_pending(false)
@@ -791,9 +793,9 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
     const bool ground_mode = _wheel_control_mode == WheelControlMode_Ground;
     const bool rotors_armed = _motors != nullptr && _motors->armed();
     const int8_t jump_channel = _ctrl_params.jump.trigger_channel.get();
-    const bool jump_input_available = _ctrl_params.jump.enable.get() > 0
-                                      && jump_channel > 0
-                                      && !rc().in_rc_failsafe();
+    const int8_t step_channel = _ctrl_params.jump.step_trigger_channel.get();
+    const bool jump_enabled = _ctrl_params.jump.enable.get() > 0 && !rc().in_rc_failsafe();
+    const bool jump_input_available = jump_enabled && (jump_channel > 0 || step_channel > 0);
     if (!ground_mode || !rotors_armed || !jump_input_available) {
         if (_ground_jump_control_active || _ground_jump_state != GroundJumpState::Idle) {
             reset_ground_jump_wheel_pitch_integrators();
@@ -801,7 +803,9 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         }
         _ground_jump_state = GroundJumpState::Idle;
         _ground_jump_throttle_start_ms = 0;
-        _ground_jump_trigger_high = jump_input_available && hal.rcin->read(jump_channel - 1) > 1700;
+        _ground_jump_trigger_high = jump_enabled && jump_channel > 0 && hal.rcin->read(jump_channel - 1) > 1700;
+        _ground_jump_step_trigger_high = jump_enabled && step_channel > 0 && hal.rcin->read(step_channel - 1) > 1700;
+        _ground_jump_step_mode = false;
         _ground_jump_control_active = false;
         _ground_jump_rotor_boost_active = false;
         _ground_jump_takeoff_pitch_rad = 0.0f;
@@ -809,14 +813,18 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         return;
     }
 
-    const uint16_t jump_pwm = hal.rcin->read(jump_channel - 1);
-    const bool trigger_high = jump_pwm > 1700;
-    const bool trigger_rising = trigger_high && !_ground_jump_trigger_high;
-    _ground_jump_trigger_high = trigger_high;
+    const bool jump_trigger_high = jump_channel > 0 && hal.rcin->read(jump_channel - 1) > 1700;
+    const bool step_trigger_high = step_channel > 0 && hal.rcin->read(step_channel - 1) > 1700;
+    const bool jump_trigger_rising = jump_trigger_high && !_ground_jump_trigger_high;
+    const bool step_trigger_rising = step_trigger_high && !_ground_jump_step_trigger_high;
+    _ground_jump_trigger_high = jump_trigger_high;
+    _ground_jump_step_trigger_high = step_trigger_high;
+    const bool active_trigger_high = _ground_jump_step_mode ? step_trigger_high : jump_trigger_high;
 
-    if (!trigger_high
+    if (!active_trigger_high
         && _ground_jump_state == GroundJumpState::Preload) {
         _ground_jump_state = GroundJumpState::Idle;
+        _ground_jump_step_mode = false;
         _ground_jump_control_active = false;
         _ground_jump_takeoff_pitch_rad = 0.0f;
         _forward_pos_target_valid = false;
@@ -826,8 +834,9 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
 
     switch (_ground_jump_state) {
     case GroundJumpState::Idle:
-        if (trigger_rising) {
+        if (jump_trigger_rising || step_trigger_rising) {
             reset_ground_jump_wheel_pitch_integrators();
+            _ground_jump_step_mode = step_trigger_rising;
             _ground_jump_control_active = false;
             _ground_jump_rotor_boost_active = false;
             _ground_jump_takeoff_pitch_rad = 0.0f;
@@ -837,7 +846,8 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
             _ground_jump_throttle_start_ms = 0;
             _forward_pos_target_valid = false;
             yaw_target_valid = false;
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump preload");
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO,
+                          _ground_jump_step_mode ? "[FWL] step preload" : "[FWL] jump preload");
         }
         break;
 
@@ -849,6 +859,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
             if (!get_position_velocity_ne_m(pos_ne_m, vel_ne_m_s)
                 || !_ahrs->get_relative_position_D_origin(pos_d_m)) {
                 _ground_jump_state = GroundJumpState::Idle;
+                _ground_jump_step_mode = false;
                 _forward_pos_target_valid = false;
                 GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "[FWL] jump trajectory EKF invalid");
                 break;
@@ -863,7 +874,8 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
             _forward_pos_target_valid = false;
             yaw_target = _ahrs->yaw;
             yaw_target_valid = true;
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump extend");
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO,
+                          _ground_jump_step_mode ? "[FWL] step extend" : "[FWL] jump extend");
         }
         break;
     }
@@ -878,7 +890,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         break;
 
     case GroundJumpState::Hold:
-        if (!trigger_high && !_ground_jump_rotor_boost_active) {
+        if (!active_trigger_high && !_ground_jump_rotor_boost_active) {
             _ground_jump_state = GroundJumpState::Return;
             _ground_jump_state_start_ms = now_ms;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump return");
@@ -889,6 +901,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.return_ms.get())) {
             _ground_jump_state = GroundJumpState::Idle;
             _ground_jump_throttle_start_ms = 0;
+            _ground_jump_step_mode = false;
             _ground_jump_takeoff_pitch_rad = 0.0f;
             yaw_target_valid = false;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump done");
@@ -918,6 +931,17 @@ void AP_Fly_Wheel_Leg::complete_ground_jump_trajectory()
     _ground_jump_state = GroundJumpState::Hold;
     _ground_jump_state_start_ms = AP_HAL::millis();
     GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump trajectory complete");
+}
+
+void AP_Fly_Wheel_Leg::set_forward_position_target_ne_m(const Vector2f &target_ne_m)
+{
+    _forward_pos_target_ne_m = target_ne_m;
+    _forward_pos_error_i_m_s = 0.0f;
+    _xpos_vel_i_term_rad = 0.0f;
+    _xpos_vel_pid_saturated_last = false;
+    _ctrl_params.xpos.velocity_pid.reset_I();
+    _ctrl_params.xpos.velocity_pid.reset_filter();
+    _forward_pos_target_valid = true;
 }
 
 float AP_Fly_Wheel_Leg::get_radio_pitch_target(float pitch_limit_deg) const
@@ -1276,8 +1300,8 @@ void AP_Fly_Wheel_Leg::write_ground_jump_log(uint64_t now_us) const
     }
 
     AP::logger().Write("FWLJ",
-                       "TimeUS,Q,XPt,XP,XVt,XV,XAt,XA,ZPt,ZP,ZVt,ZV,ZAt,ZA,Thr",
-                       "Qffffffffffffff",
+                       "TimeUS,Q,XPt,XP,XVt,XV,XAt,XA,ZPt,ZP,ZVt,ZV,ZAt,ZA,Thr,Rf",
+                       "Qfffffffffffffff",
                        now_us,
                        _ground_jump_log_data.q,
                        _ground_jump_log_data.target_pos_x_m,
@@ -1292,7 +1316,8 @@ void AP_Fly_Wheel_Leg::write_ground_jump_log(uint64_t now_us) const
                        _ground_jump_log_data.actual_vel_z_m_s,
                        _ground_jump_log_data.target_accel_z_mss,
                        _ground_jump_log_data.actual_accel_z_mss,
-                       _ground_jump_log_data.throttle);
+                       _ground_jump_log_data.throttle,
+                       _ground_jump_log_data.range_m);
 #else
     (void)now_us;
 #endif

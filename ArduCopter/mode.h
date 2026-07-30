@@ -1664,6 +1664,7 @@ private:
 
     void run_fwl_ground_stabilize(float target_roll, float target_yaw_rate);
     bool run_fwl_ground_jump_trajectory(float ground_rotor_throttle);
+    bool run_fwl_ground_step_jump_trajectory(float ground_rotor_throttle);
     void reset_fwl_ground_jump_trajectory();
     float get_fwl_ground_linear_throttle() const;
 
@@ -1679,6 +1680,18 @@ private:
     uint32_t _fwl_jump_throttle_ramp_start_ms{0};
     float    _fwl_jump_throttle_ramp_start{0.0f};
     float    _fwl_jump_ground_throttle{0.0f};
+    bool     _fwl_ground_rotor_height_reference_valid{false};
+    float    _fwl_ground_rotor_height_reference_cm{0.0f};
+    bool     _fwl_step_jump_range_reference_valid{false};
+    float    _fwl_step_jump_range_reference_cm{0.0f};
+    uint32_t _fwl_step_jump_surface_stable_start_ms{0};
+    bool     _fwl_step_jump_braking_active{false};
+    float    _fwl_step_jump_surface_height_cm{0.0f};
+    float    _fwl_step_jump_predicted_range_cm{0.0f};
+    uint32_t _fwl_step_jump_range_predict_ms{0};
+    uint32_t _fwl_step_jump_stopped_start_ms{0};
+    bool     _fwl_step_jump_safe_position_valid{false};
+    Vector2f _fwl_step_jump_safe_position_ne_cm{};
 
 };
 
