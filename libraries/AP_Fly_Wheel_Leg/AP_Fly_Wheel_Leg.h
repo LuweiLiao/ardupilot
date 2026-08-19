@@ -99,6 +99,13 @@ public:
         return reset_pending;
     }
 
+    // 消费 Ground 换向、归中或重新起步时产生的旋翼 pitch 积分清零请求。
+    bool consume_ground_speed_rotor_pitch_integrator_reset() {
+        const bool reset_pending = _ground_speed_rotor_pitch_integrator_reset_pending;
+        _ground_speed_rotor_pitch_integrator_reset_pending = false;
+        return reset_pending;
+    }
+
     // Ground 档旋翼 yaw 速率输入保持为零；跳跃时使用锁存航向角闭环。
     float ground_rotor_yaw_rate_cd() const {
         return 0.0f;
@@ -280,11 +287,24 @@ private:
     bool     _ground_jump_control_active;
     bool     _ground_jump_rotor_boost_active;
     bool     _ground_jump_rotor_integrator_reset_pending;
+    bool     _ground_speed_rotor_pitch_integrator_reset_pending;
     float    _ground_jump_rotor_gain_start;
     float    _ground_jump_takeoff_pitch_rad;
     float    _ground_jump_return_pwm;
+    float    _leg_height_target_pwm; // 当前腿高目标，单位 PWM；暂时没有腿长传感器时作为腿长曲线代理量
     GroundJumpLogData _ground_jump_log_data{};
     bool     _ground_jump_log_valid{false};
+
+    // 能量消耗统计：跳跃窗口和飞行(起飞)窗口分别独立累计，便于对比峰值功率短时冲击与长时间持续耗能。
+    float    _batt_voltage_v;          // 电池瞬时电压 (V)
+    float    _batt_current_a;          // 电池瞬时电流 (A)
+    float    _batt_power_w;            // 电池瞬时功率 (W)，= 电压*电流
+    float    _jump_energy_j;           // 本次起跳窗口累计消耗能量 (J)，起跳预压触发时清零，跳跃流程结束后保持
+    float    _jump_energy_peak_power_w;// 本次起跳窗口内的峰值功率 (W)
+    bool     _jump_energy_capture_active; // 起跳能量统计窗口是否正在累计
+    float    _flight_energy_j;         // 本次 Flight 档(起飞飞行)累计消耗能量 (J)，进入 Flight 档时清零
+    float    _flight_energy_peak_power_w; // 本次 Flight 档窗口内的峰值功率 (W)
+    void     update_energy_accounting(float dt_s);
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     AP_HAL::UARTDriver *_wheel_uart;
@@ -325,6 +345,7 @@ private:
     void     update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active);
     void     update_ground_jump(uint32_t now_ms);
     void     reset_ground_jump_wheel_pitch_integrators();
+    void     reset_ground_speed_command_integrators();
     float    get_ground_jump_height_target(float radio_height_pwm) const;
     void     force_disarm_on_touchdown();
     void     send_wheel_outputs(bool wheel_output_enabled);
@@ -333,6 +354,8 @@ private:
     void     inhibit_rotor_outputs();
     void     write_log_if_needed(uint64_t now_us);
     void     write_ground_jump_log(uint64_t now_us) const;
+    void     write_energy_log(uint64_t now_us) const;
+    void     write_paper_log(uint64_t now_us) const;
     void     write_leg_pwm_outputs();
     float    get_body_wheel_speed();
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL

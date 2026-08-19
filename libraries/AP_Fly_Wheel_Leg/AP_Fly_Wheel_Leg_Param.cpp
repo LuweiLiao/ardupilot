@@ -55,7 +55,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_BAL_Params::var_info[] = {
     // @Range: 0 100
     // @Units: rad/s
     AP_GROUPINFO("SPD_LIM", 5, AP_Fly_Wheel_Leg_BAL_Params, speed_limit, 30.0f),
-    // 索引 6 原为 SPD_SLEW；速度目标现在直接跟随遥控请求，不再使用斜率限制。
+    // @Description: 遥控速度请求到实际轮速目标的斜率限制，避免换向时轮部和旋翼目标同时阶跃
+    // @Range: 0.1 100
+    // @Units: rad/s/s
+    AP_GROUPINFO("SPD_SLEW", 6, AP_Fly_Wheel_Leg_BAL_Params, speed_slew_rate, 8.0f),
     AP_GROUPEND
 };
 
@@ -158,7 +161,17 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_ASSIST_Params::var_info[] = {
     // @Description: Ground 档旋翼油门输入映射；按 Stabilize 油门曲线输入后允许的最大基础油门，0=无油门，1=满推力
     // @Range: 0 1
     AP_GROUPINFO("THR_MAX", 2, AP_Fly_Wheel_Leg_ASSIST_Params, max_stand_throttle, 0.35f),
-    // 索引 3~5 原为 PIT_ERR/PIT_DMP/PIT_LIM；旋翼现在直接使用轮腿 pitch_target，索引不再复用。
+    // @Description: Ground 旋翼辅助对轮腿 pitch 误差的比例，限制旋翼抢占轮部平衡控制权
+    // @Range: 0 1
+    AP_GROUPINFO("PIT_ERR", 3, AP_Fly_Wheel_Leg_ASSIST_Params, pitch_error_gain, 0.3f),
+    // @Description: Ground 旋翼辅助的 pitch 角速度阻尼，抑制换向时的倾角过冲
+    // @Range: 0 1
+    // @Units: s
+    AP_GROUPINFO("PIT_DMP", 4, AP_Fly_Wheel_Leg_ASSIST_Params, pitch_rate_d, 0.08f),
+    // @Description: Ground 旋翼目标相对当前 pitch 的最大修正角，避免换向时旋翼姿态目标阶跃
+    // @Range: 0 30
+    // @Units: deg
+    AP_GROUPINFO("PIT_LIM", 5, AP_Fly_Wheel_Leg_ASSIST_Params, pitch_limit_deg, 5.0f),
     AP_GROUPEND
 };
 

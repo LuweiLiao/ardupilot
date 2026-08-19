@@ -94,6 +94,14 @@ bool ModeStabilize::run_fwl_ground_jump_trajectory(float ground_rotor_throttle)
         _fwl_jump_throttle_ramp_active = false;
         _fwl_jump_throttle_ramp_start_ms = 0;
         _fwl_jump_throttle_ramp_start = 0.0f;
+        float range_cm = 0.0f;
+        const float range_vertical_scale = cosf(copter.flywheel_leg.get_ahrs().roll)
+                                           * cosf(copter.flywheel_leg.get_ahrs().pitch);
+        _fwl_step_jump_range_reference_valid = range_vertical_scale > 0.5f
+                                               && copter.flywheel_leg.get_downward_range_cm(range_cm);
+        _fwl_step_jump_range_reference_cm = _fwl_step_jump_range_reference_valid
+                                            ? range_cm * range_vertical_scale
+                                            : 0.0f;
         _fwl_jump_trajectory_running = true;
         GCS_SEND_TEXT(MAV_SEVERITY_INFO,
                       "[FWL] jump D=%.2f H=%.2f A=%.0f T=%.2f",
@@ -120,6 +128,20 @@ bool ModeStabilize::run_fwl_ground_jump_trajectory(float ground_rotor_throttle)
     const float actual_vel_z_up_cms = inertial_nav.get_velocity_z_up_cms();
     const Vector3f current_pos_neu_cm = inertial_nav.get_position_neu_cm();
     const Vector3f current_vel_neu_cms = inertial_nav.get_velocity_neu_cms();
+    float range_vertical_cm = 0.0f;
+    float range_cm = 0.0f;
+    const float range_vertical_scale = cosf(copter.flywheel_leg.get_ahrs().roll)
+                                       * cosf(copter.flywheel_leg.get_ahrs().pitch);
+    const bool range_valid = range_vertical_scale > 0.5f
+                             && copter.flywheel_leg.get_downward_range_cm(range_cm);
+    if (range_valid) {
+        range_vertical_cm = range_cm * range_vertical_scale;
+    }
+    const bool touchdown_detected = _fwl_step_jump_range_reference_valid
+                                    && range_valid
+                                    && range_vertical_cm <= _fwl_step_jump_range_reference_cm + 5.0f
+                                    && (fabsf(actual_vel_z_up_cms) <= 5.0f
+                                        || copter.ins.get_accel().z < -copter.flywheel_leg.ground_jump_touchdown_az_up_mss());
     const float throttle_ramp_trigger_descent_speed_cms = copter.flywheel_leg.ground_jump_throttle_ramp_trigger_descent_speed_cms();
     const bool descent_speed_reached = actual_vel_z_up_cms <= -throttle_ramp_trigger_descent_speed_cms;
     const bool throttle_ramp_trigger = (q >= 0.5f && descent_speed_reached)
@@ -231,7 +253,11 @@ bool ModeStabilize::run_fwl_ground_jump_trajectory(float ground_rotor_throttle)
             return true;
         }
 
-        // 油门平滑回到普通 Ground 辅助值后，清除空中控制积分并退出跳跃控制。
+        if (!touchdown_detected) {
+            return true;
+        }
+
+        // 确认触地并完成油门平滑回落后，清除空中控制积分并退出跳跃控制。
         pos_control->get_vel_xy_pid().reset_I();
         pos_control->get_vel_z_pid().reset_I();
         pos_control->get_accel_z_pid().reset_I();
@@ -331,6 +357,7 @@ bool ModeStabilize::run_fwl_ground_step_jump_trajectory(float ground_rotor_throt
 
     const Vector3f actual_pos_neu_cm = inertial_nav.get_position_neu_cm();
     const Vector3f actual_vel_neu_cms = inertial_nav.get_velocity_neu_cms();
+    const float actual_vel_z_up_cms = inertial_nav.get_velocity_z_up_cms();
     const Vector3f actual_pos_from_origin_cm = actual_pos_neu_cm - _fwl_jump_trajectory_origin_cm;
     const Vector3f &actual_accel_ef_mss = copter.flywheel_leg.get_ahrs().get_accel_ef();
     float range_vertical_cm = 0.0f;
@@ -342,6 +369,11 @@ bool ModeStabilize::run_fwl_ground_step_jump_trajectory(float ground_rotor_throt
     if (range_valid) {
         range_vertical_cm = range_cm * range_vertical_scale;
     }
+    const bool touchdown_detected = _fwl_step_jump_range_reference_valid
+                                    && range_valid
+                                    && range_vertical_cm <= _fwl_step_jump_range_reference_cm + 5.0f
+                                    && (fabsf(actual_vel_z_up_cms) <= 5.0f
+                                        || copter.ins.get_accel().z < -copter.flywheel_leg.ground_jump_touchdown_az_up_mss());
 
     float measured_surface_height_cm = 0.0f;
     if (_fwl_step_jump_range_reference_valid && range_valid) {
@@ -391,19 +423,12 @@ bool ModeStabilize::run_fwl_ground_step_jump_trajectory(float ground_rotor_throt
     float target_z_cms = height_cm * q_dot;
     float target_z_cmss = height_cm * q_dotdot;
     bool throttle_ramp_trigger = false;
-
     if (_fwl_step_jump_braking_active) {
-        const bool range_at_contact = range_valid
-                                      && range_vertical_cm <= _fwl_step_jump_range_reference_cm + 5.0f;
-        const float accel_body_z_mss = copter.ins.get_accel().z;
-        const bool touchdown_impact = accel_body_z_mss
-                                      < -copter.flywheel_leg.ground_jump_touchdown_az_up_mss();
-        if (range_at_contact && touchdown_impact) {
+        if (touchdown_detected) {
             // 优先返回开始垂直下降时的安全位置；提前触地时使用水平制动器的停止目标。
             const Vector2f ground_hold_position_ne_cm = _fwl_step_jump_safe_position_valid
                                                         ? _fwl_step_jump_safe_position_ne_cm
                                                         : pos_control->get_pos_desired_cm().xy().tofloat();
-            // 台阶确认后不再等待下降子状态；触地即退出空中闭环并恢复Ground油门。
             pos_control->get_vel_xy_pid().reset_I();
             pos_control->get_vel_z_pid().reset_I();
             pos_control->get_accel_z_pid().reset_I();
@@ -411,9 +436,9 @@ bool ModeStabilize::run_fwl_ground_step_jump_trajectory(float ground_rotor_throt
             attitude_control->reset_target_and_rate();
             attitude_control->set_throttle_out(ground_rotor_throttle, false, g.throttle_filt);
             GCS_SEND_TEXT(MAV_SEVERITY_INFO,
-                          "[FWL] step touchdown RF=%.1f AZ=%.1f",
+                          "[FWL] step touchdown RF=%.1f VZup=%.1f",
                           (double)range_vertical_cm,
-                          (double)accel_body_z_mss);
+                          (double)actual_vel_z_up_cms);
             copter.flywheel_leg.complete_ground_jump_trajectory();
             copter.flywheel_leg.set_forward_position_target_ne_m(ground_hold_position_ne_cm * 0.01f);
             reset_fwl_ground_jump_trajectory();
@@ -501,8 +526,7 @@ bool ModeStabilize::run_fwl_ground_step_jump_trajectory(float ground_rotor_throt
             }
             pos_control->update_xy_controller();
             pos_control->update_z_controller();
-
-            // 平台可能在规划最高点之后才进入测距视野，因此平台模式只在整段原轨迹结束时后备退出。
+            // 平台可能在规划最高点之后才进入测距视野，轨迹结束时作为后备触发油门回落。
             throttle_ramp_trigger = progress >= 1.0f;
         }
     }
@@ -525,8 +549,7 @@ bool ModeStabilize::run_fwl_ground_step_jump_trajectory(float ground_rotor_throt
         _fwl_jump_throttle_ramp_active = true;
         _fwl_jump_throttle_ramp_start_ms = now_ms;
         _fwl_jump_throttle_ramp_start = attitude_control->get_throttle_in();
-        GCS_SEND_TEXT(MAV_SEVERITY_INFO,
-                      "[FWL] step touchdown H=%.2f",
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] step touchdown H=%.2f",
                       (double)(_fwl_step_jump_surface_height_cm * 0.01f));
     }
 
@@ -564,6 +587,10 @@ bool ModeStabilize::run_fwl_ground_step_jump_trajectory(float ground_rotor_throt
             return true;
         }
 
+        if (!touchdown_detected) {
+            return true;
+        }
+
         pos_control->get_vel_xy_pid().reset_I();
         pos_control->get_vel_z_pid().reset_I();
         pos_control->get_accel_z_pid().reset_I();
@@ -584,6 +611,10 @@ void ModeStabilize::run_fwl_ground_stabilize(float target_roll, float target_yaw
     if (copter.flywheel_leg.consume_ground_jump_rotor_integrator_reset()) {
         // 跳跃轨迹结束后统一清除旋翼三轴角速度积分，避免残余力矩影响重新站立。
         attitude_control->reset_rate_controller_I_terms();
+    }
+    if (copter.flywheel_leg.consume_ground_speed_rotor_pitch_integrator_reset()) {
+        // Ground 换向、归中或重新起步时只清除 pitch 积分，不扰动 roll 平衡积分。
+        attitude_control->get_rate_pitch_pid().reset_I();
     }
 
     const bool jump_trajectory_active = copter.flywheel_leg.ground_jump_trajectory_active();

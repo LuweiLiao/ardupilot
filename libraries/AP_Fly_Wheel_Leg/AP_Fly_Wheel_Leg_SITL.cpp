@@ -188,6 +188,7 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
     };
 
     if (_wheel_control_mode == WheelControlMode_Flight) {
+        _leg_height_target_pwm = (float)default_leg_height_pwm();
         _leg_balance_pwm        = 0.0f;
         _leg_pid_saturated_last = false;
         const float left_lb_out  = (float)FWL_PWM_MIDDLE + _sys_params.SERVO_L_OFS.get();
@@ -204,6 +205,7 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
 
     // 仿真主动杆以 1500us 为统一中位，直接由高度通道偏移生成四路 PWM。
     const float  height_pwm_cmd      = get_ground_jump_height_target(get_radio_height_target());
+    _leg_height_target_pwm           = height_pwm_cmd;
     const float  height_travel       = height_pwm_cmd - (float)FWL_PWM_MIDDLE;
     const int8_t servo_l_dir         = (_sys_params.SERVO_L_DIR.get() < 0) ? -1 : 1;
     const int8_t servo_r_dir         = (_sys_params.SERVO_R_DIR.get() < 0) ? -1 : 1;

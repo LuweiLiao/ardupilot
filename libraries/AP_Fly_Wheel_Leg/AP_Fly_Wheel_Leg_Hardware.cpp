@@ -149,6 +149,7 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
     };
 
     if (_wheel_control_mode == WheelControlMode_Flight) {
+        _leg_height_target_pwm = (float)default_leg_height_pwm();
         _leg_balance_pwm         = 0.0f;
         _leg_pid_saturated_last  = false;
         const float left_lb_out  = (float)clamp_high_side_pwm(left_rear_center_pwm);
@@ -170,6 +171,7 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
     }
 
     const float  height_pwm_cmd = get_ground_jump_height_target(get_radio_height_target());
+    _leg_height_target_pwm      = height_pwm_cmd;
     const float  height_travel  = height_pwm_cmd - (float)FWL_LEG_PWM_LOW_SIDE_MIN;
     const int8_t servo_l_dir    = (_sys_params.SERVO_L_DIR.get() < 0) ? -1 : 1;
     const int8_t servo_r_dir    = (_sys_params.SERVO_R_DIR.get() < 0) ? -1 : 1;

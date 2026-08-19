@@ -3,6 +3,7 @@
 
 #include "AP_Fly_Wheel_Leg.h"
 #include <AP_Arming/AP_Arming.h>
+#include <AP_BattMonitor/AP_BattMonitor.h>
 #include <AP_HAL/AP_HAL.h>
 #include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
@@ -28,6 +29,26 @@ constexpr float    FWL_SPEED_REVERSAL_EPS    = 0.05f; // 目标轮速换向清�
 constexpr float    FWL_ROTOR_PITCH_GAIN_MIN  = 0.20f; // 机身直立时保留的最小旋翼俯仰增益
 constexpr float    FWL_JUMP_ROTOR_PITCH_GAIN = 0.60f; // Ground 跳跃 Extend 后的旋翼俯仰目标增益
 constexpr uint32_t FWL_JUMP_ROTOR_GAIN_RAMP_MS = 150U; // 跳跃旋翼俯仰增益斜坡时间 (ms)
+
+int8_t speed_command_direction(float speed_rad_s)
+{
+    if (speed_rad_s > FWL_SPEED_REVERSAL_EPS) {
+        return 1;
+    }
+    if (speed_rad_s < -FWL_SPEED_REVERSAL_EPS) {
+        return -1;
+    }
+    return 0;
+}
+
+float slew_limit(float current, float target, float rate_limit, float dt_s)
+{
+    if (!is_positive(rate_limit)) {
+        return target;
+    }
+    const float max_delta = rate_limit * MAX(dt_s, 0.0f);
+    return current + constrain_float(target - current, -max_delta, max_delta);
+}
 
 } // namespace
 
@@ -177,9 +198,19 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _ground_jump_control_active(false)
     , _ground_jump_rotor_boost_active(false)
     , _ground_jump_rotor_integrator_reset_pending(false)
+    , _ground_speed_rotor_pitch_integrator_reset_pending(false)
     , _ground_jump_rotor_gain_start(FWL_ROTOR_PITCH_GAIN_MIN)
     , _ground_jump_takeoff_pitch_rad(0.0f)
     , _ground_jump_return_pwm(default_leg_height_pwm())
+    , _leg_height_target_pwm(default_leg_height_pwm())
+    , _batt_voltage_v(0.0f)
+    , _batt_current_a(0.0f)
+    , _batt_power_w(0.0f)
+    , _jump_energy_j(0.0f)
+    , _jump_energy_peak_power_w(0.0f)
+    , _jump_energy_capture_active(false)
+    , _flight_energy_j(0.0f)
+    , _flight_energy_peak_power_w(0.0f)
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     , _wheel_uart(nullptr)
     , _wheel_uart_parse_state(0)
@@ -249,6 +280,7 @@ void AP_Fly_Wheel_Leg::update()
 
     get_attitude_and_wheel_feedback();
     update_rangefinder_feedback(dt_s);
+    update_energy_accounting(dt_s);
 
     const bool     flight_mode_active   = _wheel_control_mode == WheelControlMode_Flight;
     const uint32_t now_ms               = AP_HAL::millis();
@@ -270,19 +302,25 @@ void AP_Fly_Wheel_Leg::update()
         _ctrl_params.balance.speed_pid.reset_I();
         _ctrl_params.balance.speed_pid.reset_filter();
         _speed_output               = 0.0f;
-        wheel_speed_request         = 0.0f;
-        wheel_speed_target          = 0.0f;
     }
 
-    const bool speed_loop_enabled = ground_mode && !pitch_only_active;
-    const float requested_wheel_speed_target = (speed_loop_enabled && _channel_params.speed_target_channel.get() > 0) ? get_radio_speed_target() : 0.0f;
-    if (fabsf(wheel_speed_request) > FWL_SPEED_REVERSAL_EPS
-        && fabsf(requested_wheel_speed_target) > FWL_SPEED_REVERSAL_EPS
-        && (wheel_speed_request < 0.0f) != (requested_wheel_speed_target < 0.0f)) {
-        _ctrl_params.balance.speed_pid.reset_I();
-    }
+    // 速度目标是轮端速度模式的共同驱动量，与俯仰速度环输出保持不同物理量。
+    // 即使 Ground 旋翼辅助处于 pitch-only，轮端仍需持续跟踪该目标速度。
+    const float requested_wheel_speed_target = (ground_mode && _channel_params.speed_target_channel.get() > 0) ? get_radio_speed_target() : 0.0f;
+    const int8_t previous_request_direction = speed_command_direction(wheel_speed_request);
+    const int8_t requested_speed_direction  = speed_command_direction(requested_wheel_speed_target);
+    const int8_t previous_target_direction  = speed_command_direction(wheel_speed_target);
     wheel_speed_request = requested_wheel_speed_target;
-    wheel_speed_target  = wheel_speed_request;
+    wheel_speed_target = slew_limit(wheel_speed_target,
+                                    wheel_speed_request,
+                                    MAX(0.1f, _ctrl_params.balance.speed_slew_rate.get()),
+                                    dt_s);
+    const int8_t current_target_direction = speed_command_direction(wheel_speed_target);
+    if (previous_request_direction != requested_speed_direction
+        || previous_target_direction != current_target_direction) {
+        // 遥控方向变化及斜坡过零时清除旧方向控制历史，随后由新目标重新建立平衡积分。
+        reset_ground_speed_command_integrators();
+    }
     if (wheel_base_enabled && !flight_range_blocked) {
         update_balance_controller(pitch, pitch_rate, wheel_speed, dt_s, hold_integrator);
     } else {
@@ -340,275 +378,21 @@ void AP_Fly_Wheel_Leg::read_radio_input()
         if (new_mode != WheelControlMode_Flight) {
             reset_wheel_air_state();
         }
+        // 进入 Flight 档：视为一次“完整起飞”开始，能量窗口清零重新累计。
+        if (new_mode == WheelControlMode_Flight) {
+            _flight_energy_j            = 0.0f;
+            _flight_energy_peak_power_w = 0.0f;
+        }
+        // 离开 Flight 档：本次起飞飞行结束，打印本次累计能量和峰值功率，便于与跳跃能量对比。
+        if (_wheel_control_mode == WheelControlMode_Flight) {
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO,
+                          "[FWL] flight session done E=%.1fJ Pk=%.1fW",
+                          (double)_flight_energy_j,
+                          (double)_flight_energy_peak_power_w);
+        }
     }
     _wheel_control_mode    = new_mode;
     _wheel_control_enabled = _wheel_control_mode != WheelControlMode_Stop;
-}
-
-void AP_Fly_Wheel_Leg::reset_controllers()
-{
-    wheel_speed_target       = 0.0f;
-    wheel_speed_request      = 0.0f;
-    _left_wheel_speed_body   = 0.0f;
-    _right_wheel_speed_body  = 0.0f;
-    _left_wheel_speed_cmd    = 0.0f;
-    _right_wheel_speed_cmd   = 0.0f;
-    _speed_error_integral    = 0.0f;
-    _speed_output            = 0.0f;
-    _angle_output            = 0.0f;
-    _speed_p_term            = 0.0f;
-    _speed_i_term            = 0.0f;
-    _pitch_angle_p_term      = 0.0f;
-    _pitch_rate_p_term       = 0.0f;
-    _wheel_pitch_gain        = 1.0f;
-    _rotor_pitch_gain        = 1.0f;
-    _wheel_pitch_output      = 0.0f;
-    if (_motors != nullptr) {
-        _motors->set_pitch_scale(1.0f);
-    }
-    _leg_balance_pwm         = 0.0f;
-    _leg_pid_saturated_last  = false;
-    _roll_balance_pwm        = 0.0f;
-    _roll_pid_saturated_last = false;
-    pitch_target             = 0.0f;
-    pitch_rate_target        = 0.0f;
-    roll_target              = 0.0f;
-    yaw_target               = yaw;
-    yaw_target_valid         = false;
-    _yaw_turn_output         = 0.0f;
-    _forward_pos_target_valid = false;
-    _forward_pos_target_ne_m.zero();
-    _forward_pos_error_i_m_s = 0.0f;
-    _xpos_loop_active         = false;
-    _xpos_pilot_vel_target_m_s = 0.0f;
-    _xpos_target_pos_m        = 0.0f;
-    _xpos_pos_m               = 0.0f;
-    _xpos_pos_error_m         = 0.0f;
-    _xpos_vel_target_m_s      = 0.0f;
-    _xpos_forward_vel_m_s     = 0.0f;
-    _xpos_vel_error_m_s       = 0.0f;
-    _xpos_vel_i_term_rad      = 0.0f;
-    _xpos_vel_pid_saturated_last = false;
-    _xpos_forward_accel_mss   = 0.0f;
-    _xpos_pitch_cmd_rad       = 0.0f;
-    _ctrl_params.xpos.velocity_pid.reset_I();
-    _ctrl_params.xpos.velocity_pid.reset_filter();
-    _ctrl_params.balance.pitch_rate_pid.reset_I();
-    _ctrl_params.balance.pitch_rate_pid.reset_filter();
-    _ctrl_params.assist_pitch.pitch_rate_pid.reset_I();
-    _ctrl_params.assist_pitch.pitch_rate_pid.reset_filter();
-    _ctrl_params.balance.speed_pid.reset_I();
-    _ctrl_params.balance.speed_pid.reset_filter();
-    _ctrl_params.leg.leg_pid.reset_I();
-    _ctrl_params.leg.leg_pid.reset_filter();
-    _ctrl_params.roll.roll_pid.reset_I();
-    _ctrl_params.roll.roll_pid.reset_filter();
-}
-
-float AP_Fly_Wheel_Leg::get_radio_yaw_rate_target() const
-{
-    if (_wheel_control_mode != WheelControlMode_Ground) {
-        return 0.0f;
-    }
-
-    const int8_t turn_channel = _channel_params.turn_channel.get();
-    if (turn_channel <= 0) {
-        return 0.0f;
-    }
-
-    const uint16_t turn_pwm   = hal.rcin->read(turn_channel - 1);
-    const float    turn_input = constrain_float(((float)turn_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
-                                             -1.0f,
-                                             1.0f);
-    if (fabsf(turn_input) <= 0.05f) {
-        return 0.0f;
-    }
-
-    return turn_input * radians(MAX(0.0f, _ctrl_params.yaw.turn_speed_limit.get()));
-}
-
-void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
-                                                 float wheel_speed_rad_s,
-                                                 float dt_s,
-                                                 bool  hold_integrator)
-{
-    const float safe_dt = MAX(dt_s, 1.0e-3f);
-    const bool ground_mode = _wheel_control_mode == WheelControlMode_Ground;
-    const bool jump_ground_preload_active = ground_mode
-                                            && _ground_jump_state == GroundJumpState::Preload;
-    const bool jump_pitch_control_active = ground_mode && _ground_jump_control_active;
-
-    if (hold_integrator) {
-        _ctrl_params.balance.speed_pid.reset_I();
-        _ctrl_params.balance.pitch_rate_pid.reset_I();
-        _ctrl_params.assist_pitch.pitch_rate_pid.reset_I();
-        _ctrl_params.leg.leg_pid.reset_I();
-        _ctrl_params.roll.roll_pid.reset_I();
-    }
-
-    // 速度环：Ground 旋翼辅助解锁后锁存 pitch-only，避免速度外环和旋翼俯仰辅助互相拉扯。
-    const uint64_t now_us      = AP_HAL::micros64();
-    const uint64_t speed_dt_us = now_us - _state.last_speed_loop_us;
-    const bool speed_loop_enabled = _wheel_control_mode != WheelControlMode_Ground || !_ground_rotor_assist_pitch_only_active;
-    if (speed_loop_enabled && speed_dt_us >= FWL_SPEED_LOOP_PERIOD_US) {
-        const float speed_dt      = constrain_float(speed_dt_us * 1.0e-6f, 0.001f, 0.1f);
-        _state.last_speed_loop_us = now_us;
-
-        _speed_output = _ctrl_params.balance.speed_pid.update_all(wheel_speed_target,
-                                                                  wheel_speed_rad_s,
-                                                                  speed_dt,
-                                                                  hold_integrator);
-    } else if (!speed_loop_enabled) {
-        _ctrl_params.balance.speed_pid.reset_I();
-        _ctrl_params.balance.speed_pid.reset_filter();
-        _speed_output = 0.0f;
-    }
-
-    const bool  assist_pitch_params_active = !speed_loop_enabled;
-    const float active_pitch_limit_deg     = assist_pitch_params_active ? _ctrl_params.assist_pitch.pitch_limit_deg.get() : _ctrl_params.balance.pitch_limit_deg.get();
-
-    if (jump_pitch_control_active) {
-        // 跳跃控制有效时暂停位置闭环，落地检测后恢复位置闭环。
-        _forward_pos_target_valid = false;
-        _forward_pos_error_i_m_s = 0.0f;
-        _xpos_vel_i_term_rad = 0.0f;
-        _xpos_vel_pid_saturated_last = false;
-        _ctrl_params.xpos.velocity_pid.reset_I();
-        _ctrl_params.xpos.velocity_pid.reset_filter();
-        _xpos_loop_active = false;
-        pitch_target = (_ground_jump_state == GroundJumpState::Extend) ? _ground_jump_takeoff_pitch_rad : 0.0f;
-    } else if (jump_ground_preload_active) {
-        // 预压阶段固定当前位置，不读取速度杆或独立 pitch 通道。
-        if (!get_forward_position_pitch_target(active_pitch_limit_deg, safe_dt, hold_integrator, pitch_target)) {
-            pitch_target = 0.0f;
-        }
-    } else if (_channel_params.pitch_target_channel.get() > 0) {
-        _forward_pos_target_valid = false;
-        _forward_pos_error_i_m_s = 0.0f;
-        _xpos_vel_i_term_rad = 0.0f;
-        _xpos_vel_pid_saturated_last = false;
-        _ctrl_params.xpos.velocity_pid.reset_I();
-        _ctrl_params.xpos.velocity_pid.reset_filter();
-        _xpos_loop_active = false;
-        pitch_target = get_radio_pitch_target(active_pitch_limit_deg);
-    } else if (!speed_loop_enabled) {
-        if (!get_forward_position_pitch_target(active_pitch_limit_deg, safe_dt, hold_integrator, pitch_target)) {
-            pitch_target = get_radio_pitch_target_from_speed_channel(active_pitch_limit_deg);
-        }
-    } else {
-        _forward_pos_target_valid = false;
-        _forward_pos_error_i_m_s = 0.0f;
-        _xpos_vel_i_term_rad = 0.0f;
-        _xpos_vel_pid_saturated_last = false;
-        _ctrl_params.xpos.velocity_pid.reset_I();
-        _ctrl_params.xpos.velocity_pid.reset_filter();
-        _xpos_loop_active = false;
-        pitch_target = -_speed_output;
-    }
-
-    // 角度慢环：目标俯仰角 -> 目标俯仰角速度。
-    const float pitch_error = degrees(pitch_target - pitch_rad);
-    if (now_us - _state.last_angle_loop_us >= FWL_ANGLE_LOOP_PERIOD_US) {
-        _state.last_angle_loop_us = now_us;
-        const float pitch_p       = assist_pitch_params_active ? _ctrl_params.assist_pitch.pitch_p.get() : _ctrl_params.balance.pitch_p.get();
-        _pitch_angle_p_term       = pitch_p * pitch_error;
-        pitch_rate_target         = _pitch_angle_p_term;
-    }
-
-    // 角速度快环：目标俯仰角速度 -> 左右同向轮速修正。
-    const float pitch_rate_deg_s = degrees(pitch_rate_rad_s);
-
-    AC_PID &active_pitch_rate_pid = assist_pitch_params_active ? _ctrl_params.assist_pitch.pitch_rate_pid : _ctrl_params.balance.pitch_rate_pid;
-    AC_PID &idle_pitch_rate_pid   = assist_pitch_params_active ? _ctrl_params.balance.pitch_rate_pid : _ctrl_params.assist_pitch.pitch_rate_pid;
-    idle_pitch_rate_pid.reset_I();
-    idle_pitch_rate_pid.reset_filter();
-
-    // 跳跃期间轮子离地，禁止轮部俯仰角速度积分继续累积。
-    const bool wheel_pitch_integrator_hold = hold_integrator || jump_pitch_control_active;
-    _pitch_rate_p_term = active_pitch_rate_pid.update_all(pitch_rate_target,
-                                                          pitch_rate_deg_s,
-                                                          safe_dt,
-                                                          wheel_pitch_integrator_hold);
-    _angle_output      = _pitch_rate_p_term;
-
-    if (jump_pitch_control_active) {
-        // 空中抛物线轨迹由 AC_PosControl 生成完整推力向量，禁止再次缩放旋翼 pitch。
-        _wheel_pitch_gain = 1.0f;
-        _rotor_pitch_gain = 1.0f;
-        _motors->set_pitch_scale(1.0f);
-    } else if (assist_pitch_params_active && active_pitch_limit_deg > 0.0f) {
-        const float pitch_limit_rad = radians(active_pitch_limit_deg);
-        const float pitch_ratio = constrain_float(fabsf(pitch_rad) / pitch_limit_rad, 0.0f, 1.0f);
-        _wheel_pitch_gain = 1.0f;
-        _rotor_pitch_gain = FWL_ROTOR_PITCH_GAIN_MIN + (1.0f - FWL_ROTOR_PITCH_GAIN_MIN) * pitch_ratio;
-        if (_ground_jump_rotor_boost_active) {
-            const float ramp = constrain_float((AP_HAL::millis() - _ground_jump_throttle_start_ms) / (float)FWL_JUMP_ROTOR_GAIN_RAMP_MS,
-                                               0.0f,
-                                               1.0f);
-            _rotor_pitch_gain = _ground_jump_rotor_gain_start
-                                + (FWL_JUMP_ROTOR_PITCH_GAIN - _ground_jump_rotor_gain_start) * ramp;
-        }
-        _motors->set_pitch_scale(_rotor_pitch_gain);
-    } else {
-        _wheel_pitch_gain = 1.0f;
-        _rotor_pitch_gain = 1.0f;
-        _motors->set_pitch_scale(1.0f);
-    }
-
-    _wheel_pitch_output = _wheel_pitch_gain * _angle_output;
-    const float wheel_balance_output = _wheel_pitch_output;
-    if (get_radio_balance_mix_enabled()) {
-        const float  leg_mix_gain        = constrain_float(_ctrl_params.leg.mix_ratio.get(), 0.0f, 1.0f);
-        const float  leg_pwm_max         = MAX(0.0f, _ctrl_params.leg.balance_pwm_max.get());
-        const int8_t leg_dir             = (_ctrl_params.leg.balance_dir.get() < 0) ? -1 : 1;
-        const bool   leg_hold_integrator = hold_integrator || _leg_pid_saturated_last;
-        const float  leg_pid_out         = _ctrl_params.leg.leg_pid.update_all(pitch_target, pitch_rad, safe_dt, leg_hold_integrator);
-        const float  leg_pwm_unclamped   = leg_mix_gain * (float)leg_dir * leg_pid_out;
-        _leg_balance_pwm                 = constrain_float(leg_pwm_unclamped, -leg_pwm_max, leg_pwm_max);
-        _leg_pid_saturated_last          = fabsf(leg_pwm_unclamped) >= leg_pwm_max;
-    } else {
-        _leg_balance_pwm        = 0.0f;
-        _leg_pid_saturated_last = false;
-        _ctrl_params.leg.leg_pid.reset_I();
-        _ctrl_params.leg.leg_pid.reset_filter();
-    }
-
-    // 旋翼辅助 Ground 档只在落地前启用腿部 roll 平衡。
-    const bool jump_roll_balance_active = _ground_jump_control_active
-                                          || jump_ground_preload_active;
-    const bool roll_balance_enabled = _wheel_control_mode == WheelControlMode_Ground
-                                      && (!_ground_rotor_assist_pitch_only_active || jump_roll_balance_active);
-    if (roll_balance_enabled) {
-        roll_target                       = get_radio_roll_target();
-        const float  roll_pwm_max         = MAX(0.0f, _ctrl_params.roll.balance_pwm_max.get());
-        const int8_t roll_dir             = (_ctrl_params.roll.balance_dir.get() < 0) ? -1 : 1;
-        const bool   roll_hold_integrator = hold_integrator || _roll_pid_saturated_last;
-        const float  roll_pid_out         = _ctrl_params.roll.roll_pid.update_all(roll_target, roll, safe_dt, roll_hold_integrator);
-        const float  roll_pwm_unclamped   = (float)roll_dir * roll_pid_out;
-        _roll_balance_pwm                 = constrain_float(roll_pwm_unclamped, -roll_pwm_max, roll_pwm_max);
-        _roll_pid_saturated_last          = fabsf(roll_pwm_unclamped) >= roll_pwm_max;
-    } else {
-        roll_target              = 0.0f;
-        _roll_balance_pwm        = 0.0f;
-        _roll_pid_saturated_last = false;
-        _ctrl_params.roll.roll_pid.reset_I();
-        _ctrl_params.roll.roll_pid.reset_filter();
-    }
-
-    const float yaw_speed = update_yaw_turn_output(safe_dt);
-
-    const float wheel_speed_limit_rad_s = MAX(0.0f, _damiao_params.vel_max.get());
-    const float left_balance_yaw_output = wheel_balance_output + yaw_speed;
-    const float right_balance_yaw_output = wheel_balance_output - yaw_speed;
-    float wheel_drive_output = 0.0f;
-    _left_wheel_speed_cmd = constrain_float(wheel_drive_output + left_balance_yaw_output,
-                                            -wheel_speed_limit_rad_s,
-                                            wheel_speed_limit_rad_s);
-    _right_wheel_speed_cmd = constrain_float(wheel_drive_output + right_balance_yaw_output,
-                                             -wheel_speed_limit_rad_s,
-                                             wheel_speed_limit_rad_s);
-    // _left_wheel_speed_cmd  = _angle_output - _speed_output;
-    // _right_wheel_speed_cmd = _angle_output - _speed_output;
 }
 
 float AP_Fly_Wheel_Leg::update_dt(uint64_t now_us)
@@ -697,628 +481,4 @@ void AP_Fly_Wheel_Leg::update_rangefinder_feedback(float dt_s)
                                  _down_rf_healthy ? 1U : 0U);
         }
     }
-}
-
-bool AP_Fly_Wheel_Leg::flight_wheel_range_blocked() const
-{
-    if (_wheel_control_mode != WheelControlMode_Flight) {
-        return false;
-    }
-    if (!_down_rf_healthy) {
-        return true;
-    }
-
-    const float flight_rf_limit_cm = MAX(0.0f, _ctrl_params.flight.flight_wheel_rf_cm.get());
-    return _down_rf_cm_filt > flight_rf_limit_cm;
-}
-
-bool AP_Fly_Wheel_Leg::flight_integrator_hold(uint32_t now_ms) const
-{
-    if (_wheel_control_mode != WheelControlMode_Flight) {
-        return false;
-    }
-
-    const uint32_t touchdown_i_hold_ms = (uint32_t)MAX(0, (int)_ctrl_params.flight.touchdown_integrator_hold_ms.get());
-    const bool     in_touchdown_grace  = _last_touchdown_ms != 0U && (now_ms - _last_touchdown_ms) < touchdown_i_hold_ms;
-    return _wheel_airborne_inhibit || in_touchdown_grace;
-}
-
-bool AP_Fly_Wheel_Leg::unlock_integrator_hold(uint32_t now_ms) const
-{
-    if (_wheel_control_mode == WheelControlMode_Stop) {
-        return false;
-    }
-
-    const uint32_t unlock_i_hold_ms = (uint32_t)MAX(0, (int)_ctrl_params.flight.unlock_integrator_hold_ms.get());
-    return _last_unlock_ms != 0U && (now_ms - _last_unlock_ms) < unlock_i_hold_ms;
-}
-
-void AP_Fly_Wheel_Leg::reset_wheel_air_state()
-{
-    _wheel_airborne_inhibit = false;
-}
-
-void AP_Fly_Wheel_Leg::update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active)
-{
-    const Vector3f& accel_body = AP::ins().get_accel();
-    _accel_z_mss               = accel_body.z;
-    _accel_z_ef_g              = fabsf(_accel_z_mss) / GRAVITY_MSS;
-
-    if (!wheel_control_enabled || !flight_mode_active) {
-        reset_wheel_air_state();
-        return;
-    }
-
-    if (_ctrl_params.flight.airborne_detect_enable.get() <= 0) {
-        reset_wheel_air_state();
-        return;
-    }
-
-    const float flight_rf_limit_cm    = MAX(0.0f, _ctrl_params.flight.flight_wheel_rf_cm.get());
-    const bool  rf_says_low           = _down_rf_healthy && _down_rf_cm_filt < flight_rf_limit_cm;
-    const bool  az_up_hard_impact     = _accel_z_mss < -MAX(0.0f, _ctrl_params.flight.touchdown_az_up_ms2.get());
-    const float airborne_rf_cm        = MAX(0.0f, _ctrl_params.flight.airborne_latch_rf_cm.get());
-    const bool  rf_says_airborne      = _down_rf_healthy && _down_rf_cm_filt > airborne_rf_cm;
-    const float airborne_z_g_max      = MAX(0.0f, _ctrl_params.flight.airborne_z_g_max.get());
-    const float touchdown_z_g_trigger = MAX(0.0f, _ctrl_params.flight.touchdown_z_g_trigger.get());
-
-    if (!_wheel_airborne_inhibit) {
-        if (rf_says_airborne && _accel_z_ef_g < airborne_z_g_max) {
-            _wheel_airborne_inhibit = true;
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO,
-                          "[FWL] AIRBORNE LATCH: rf=%.1f>%.0f azG=%.2f<%.2f",
-                          (double)_down_rf_cm_filt,
-                          (double)airborne_rf_cm,
-                          (double)_accel_z_ef_g,
-                          (double)airborne_z_g_max);
-        }
-        return;
-    }
-
-    const bool az_hard_impact = _accel_z_ef_g >= touchdown_z_g_trigger || az_up_hard_impact;
-    if (az_hard_impact && rf_says_low) {
-        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE,
-                      "[FWL] TOUCHDOWN: azG=%.2f rf=%.1f",
-                      (double)_accel_z_ef_g,
-                      (double)_down_rf_cm_filt);
-        force_disarm_on_touchdown();
-        reset_wheel_air_state();
-        reset_controllers();
-        _last_touchdown_ms = AP_HAL::millis();
-    }
-}
-
-void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
-{
-    const bool ground_mode = _wheel_control_mode == WheelControlMode_Ground;
-    const bool rotors_armed = _motors != nullptr && _motors->armed();
-    const int8_t jump_channel = _ctrl_params.jump.trigger_channel.get();
-    const int8_t step_channel = _ctrl_params.jump.step_trigger_channel.get();
-    const bool jump_enabled = _ctrl_params.jump.enable.get() > 0 && !rc().in_rc_failsafe();
-    const bool jump_input_available = jump_enabled && (jump_channel > 0 || step_channel > 0);
-    if (!ground_mode || !rotors_armed || !jump_input_available) {
-        if (_ground_jump_control_active || _ground_jump_state != GroundJumpState::Idle) {
-            reset_ground_jump_wheel_pitch_integrators();
-            _ground_jump_rotor_integrator_reset_pending = true;
-        }
-        _ground_jump_state = GroundJumpState::Idle;
-        _ground_jump_throttle_start_ms = 0;
-        _ground_jump_trigger_high = jump_enabled && jump_channel > 0 && hal.rcin->read(jump_channel - 1) > 1700;
-        _ground_jump_step_trigger_high = jump_enabled && step_channel > 0 && hal.rcin->read(step_channel - 1) > 1700;
-        _ground_jump_step_mode = false;
-        _ground_jump_control_active = false;
-        _ground_jump_rotor_boost_active = false;
-        _ground_jump_takeoff_pitch_rad = 0.0f;
-        yaw_target_valid = false;
-        return;
-    }
-
-    const bool jump_trigger_high = jump_channel > 0 && hal.rcin->read(jump_channel - 1) > 1700;
-    const bool step_trigger_high = step_channel > 0 && hal.rcin->read(step_channel - 1) > 1700;
-    const bool jump_trigger_rising = jump_trigger_high && !_ground_jump_trigger_high;
-    const bool step_trigger_rising = step_trigger_high && !_ground_jump_step_trigger_high;
-    _ground_jump_trigger_high = jump_trigger_high;
-    _ground_jump_step_trigger_high = step_trigger_high;
-    const bool active_trigger_high = _ground_jump_step_mode ? step_trigger_high : jump_trigger_high;
-
-    if (!active_trigger_high
-        && _ground_jump_state == GroundJumpState::Preload) {
-        _ground_jump_state = GroundJumpState::Idle;
-        _ground_jump_step_mode = false;
-        _ground_jump_control_active = false;
-        _ground_jump_takeoff_pitch_rad = 0.0f;
-        _forward_pos_target_valid = false;
-        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump preload cancel");
-        return;
-    }
-
-    switch (_ground_jump_state) {
-    case GroundJumpState::Idle:
-        if (jump_trigger_rising || step_trigger_rising) {
-            reset_ground_jump_wheel_pitch_integrators();
-            _ground_jump_step_mode = step_trigger_rising;
-            _ground_jump_control_active = false;
-            _ground_jump_rotor_boost_active = false;
-            _ground_jump_takeoff_pitch_rad = 0.0f;
-            _ground_jump_return_pwm = get_radio_height_target();
-            _ground_jump_state = GroundJumpState::Preload;
-            _ground_jump_state_start_ms = now_ms;
-            _ground_jump_throttle_start_ms = 0;
-            _forward_pos_target_valid = false;
-            yaw_target_valid = false;
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO,
-                          _ground_jump_step_mode ? "[FWL] step preload" : "[FWL] jump preload");
-        }
-        break;
-
-    case GroundJumpState::Preload: {
-        if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.preload_ms.get())) {
-            Vector2f pos_ne_m;
-            Vector2f vel_ne_m_s;
-            float pos_d_m;
-            if (!get_position_velocity_ne_m(pos_ne_m, vel_ne_m_s)
-                || !_ahrs->get_relative_position_D_origin(pos_d_m)) {
-                _ground_jump_state = GroundJumpState::Idle;
-                _ground_jump_step_mode = false;
-                _forward_pos_target_valid = false;
-                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "[FWL] jump trajectory EKF invalid");
-                break;
-            }
-            _ground_jump_state = GroundJumpState::Extend;
-            _ground_jump_state_start_ms = now_ms;
-            _ground_jump_throttle_start_ms = now_ms;
-            _ground_jump_control_active = true;
-            _ground_jump_rotor_gain_start = _rotor_pitch_gain;
-            _ground_jump_rotor_boost_active = true;
-            _ground_jump_takeoff_pitch_rad = _ahrs->pitch;
-            _forward_pos_target_valid = false;
-            yaw_target = _ahrs->yaw;
-            yaw_target_valid = true;
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO,
-                          _ground_jump_step_mode ? "[FWL] step extend" : "[FWL] jump extend");
-        }
-        break;
-    }
-
-    case GroundJumpState::Extend:
-        if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.extend_ms.get())) {
-            _ground_jump_state = GroundJumpState::Hold;
-            _ground_jump_state_start_ms = now_ms;
-            yaw_target_valid = false;
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump hold");
-        }
-        break;
-
-    case GroundJumpState::Hold:
-        if (!active_trigger_high && !_ground_jump_rotor_boost_active) {
-            _ground_jump_state = GroundJumpState::Return;
-            _ground_jump_state_start_ms = now_ms;
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump return");
-        }
-        break;
-
-    case GroundJumpState::Return:
-        if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.return_ms.get())) {
-            _ground_jump_state = GroundJumpState::Idle;
-            _ground_jump_throttle_start_ms = 0;
-            _ground_jump_step_mode = false;
-            _ground_jump_takeoff_pitch_rad = 0.0f;
-            yaw_target_valid = false;
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump done");
-        }
-        break;
-    }
-}
-
-void AP_Fly_Wheel_Leg::reset_ground_jump_wheel_pitch_integrators()
-{
-    _ctrl_params.balance.pitch_rate_pid.reset_I();
-    _ctrl_params.assist_pitch.pitch_rate_pid.reset_I();
-}
-
-void AP_Fly_Wheel_Leg::complete_ground_jump_trajectory()
-{
-    if (!ground_jump_trajectory_active()) {
-        return;
-    }
-
-    _ground_jump_control_active = false;
-    _ground_jump_rotor_boost_active = false;
-    _ground_jump_takeoff_pitch_rad = 0.0f;
-    reset_controllers();
-    _ground_jump_rotor_integrator_reset_pending = true;
-    yaw_target_valid = false;
-    _ground_jump_state = GroundJumpState::Hold;
-    _ground_jump_state_start_ms = AP_HAL::millis();
-    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump trajectory complete");
-}
-
-void AP_Fly_Wheel_Leg::set_forward_position_target_ne_m(const Vector2f &target_ne_m)
-{
-    _forward_pos_target_ne_m = target_ne_m;
-    _forward_pos_error_i_m_s = 0.0f;
-    _xpos_vel_i_term_rad = 0.0f;
-    _xpos_vel_pid_saturated_last = false;
-    _ctrl_params.xpos.velocity_pid.reset_I();
-    _ctrl_params.xpos.velocity_pid.reset_filter();
-    _forward_pos_target_valid = true;
-}
-
-float AP_Fly_Wheel_Leg::get_radio_pitch_target(float pitch_limit_deg) const
-{
-    const int8_t pitch_channel = _channel_params.pitch_target_channel.get();
-    if (pitch_channel <= 0) {
-        return 0.0f;
-    }
-
-    const uint16_t pitch_pwm = hal.rcin->read(pitch_channel - 1);
-
-    const float pitch_input = constrain_float(((float)pitch_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
-                                              -1.0f,
-                                              1.0f);
-    return pitch_input * radians(MAX(0.0f, pitch_limit_deg));
-}
-
-float AP_Fly_Wheel_Leg::get_radio_pitch_target_from_speed_channel(float pitch_limit_deg) const
-{
-    const int8_t speed_channel = _channel_params.speed_target_channel.get();
-    if (speed_channel <= 0) {
-        return 0.0f;
-    }
-
-    uint16_t speed_pwm = hal.rcin->read(speed_channel - 1);
-
-    if (speed_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE && speed_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
-        speed_pwm = FWL_PWM_MIDDLE;
-    }
-
-    const float speed_input = constrain_float(((float)speed_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
-                                              -1.0f,
-                                              1.0f);
-    const int8_t speed_dir = (_channel_params.speed_target_dir.get() < 0) ? -1 : 1;
-    return -(float)speed_dir * speed_input * radians(MAX(0.0f, pitch_limit_deg));
-}
-
-bool AP_Fly_Wheel_Leg::get_position_velocity_ne_m(Vector2f &pos_ne_m, Vector2f &vel_ne_m_s) const
-{
-    if (_ahrs == nullptr) {
-        return false;
-    }
-
-    Vector3f vel_ned;
-    if (!_ahrs->get_relative_position_NE_origin(pos_ne_m) || !_ahrs->get_velocity_NED(vel_ned)) {
-        return false;
-    }
-
-    vel_ne_m_s.x = vel_ned.x;
-    vel_ne_m_s.y = vel_ned.y;
-    return true;
-}
-
-bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, float dt_s, bool hold_integrator, float &target_rad)
-{
-    const bool jump_ground_preload_active = _ground_jump_state == GroundJumpState::Preload;
-    if (_wheel_control_mode != WheelControlMode_Ground
-        || !_ground_rotor_assist_pitch_only_active
-        || _ctrl_params.xpos.enable.get() <= 0
-        || (!jump_ground_preload_active && _channel_params.speed_target_channel.get() <= 0)) {
-        _forward_pos_target_valid = false;
-        _forward_pos_error_i_m_s = 0.0f;
-        _xpos_vel_i_term_rad = 0.0f;
-        _xpos_vel_pid_saturated_last = false;
-        _ctrl_params.xpos.velocity_pid.reset_I();
-        _ctrl_params.xpos.velocity_pid.reset_filter();
-        _xpos_loop_active = false;
-        return false;
-    }
-
-    uint16_t speed_pwm = FWL_PWM_MIDDLE;
-    if (!jump_ground_preload_active) {
-        speed_pwm = hal.rcin->read(_channel_params.speed_target_channel.get() - 1);
-        if (speed_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE
-            && speed_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
-            speed_pwm = FWL_PWM_MIDDLE;
-        }
-    }
-
-    Vector2f pos_ne_m;
-    Vector2f vel_ne_m_s;
-    if (!get_position_velocity_ne_m(pos_ne_m, vel_ne_m_s)) {
-        _forward_pos_target_valid = false;
-        _forward_pos_error_i_m_s = 0.0f;
-        _xpos_vel_i_term_rad = 0.0f;
-        _xpos_vel_pid_saturated_last = false;
-        _ctrl_params.xpos.velocity_pid.reset_I();
-        _ctrl_params.xpos.velocity_pid.reset_filter();
-        _xpos_loop_active = false;
-        return false;
-    }
-
-    const float speed_input = constrain_float(((float)speed_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
-                                              -1.0f,
-                                              1.0f);
-    const int8_t speed_dir = (_channel_params.speed_target_dir.get() < 0) ? -1 : 1;
-    const float  speed_max = MAX(0.0f, _ctrl_params.xpos.position.speed_max.get());
-    const float pilot_vel_target_m_s = jump_ground_preload_active
-                                       ? 0.0f
-                                       : (float)speed_dir * speed_input * speed_max;
-    const Vector2f forward_ne(cosf(yaw), sinf(yaw));
-    const float forward_vel_m_s = vel_ne_m_s.x * forward_ne.x + vel_ne_m_s.y * forward_ne.y;
-
-    if (!_forward_pos_target_valid) {
-        _forward_pos_target_ne_m = pos_ne_m;
-        _forward_pos_error_i_m_s = 0.0f;
-        _xpos_vel_i_term_rad = 0.0f;
-        _xpos_vel_pid_saturated_last = false;
-        _ctrl_params.xpos.velocity_pid.reset_I();
-        _ctrl_params.xpos.velocity_pid.reset_filter();
-        _forward_pos_target_valid = true;
-    }
-
-    const float safe_dt = constrain_float(dt_s, 0.001f, 0.1f);
-    _forward_pos_target_ne_m += forward_ne * (pilot_vel_target_m_s * safe_dt);
-
-    const Vector2f pos_error_ne_m = _forward_pos_target_ne_m - pos_ne_m;
-    const float pos_error_m = pos_error_ne_m.x * forward_ne.x + pos_error_ne_m.y * forward_ne.y;
-    const Vector3f &accel_ef_mss = _ahrs->get_accel_ef();
-    const float forward_accel_mss = accel_ef_mss.x * forward_ne.x + accel_ef_mss.y * forward_ne.y;
-    const float pos_i = MAX(0.0f, _ctrl_params.xpos.position.pos_i.get());
-    if (pos_i > 0.0f && speed_max > 0.0f) {
-        _forward_pos_error_i_m_s += pos_i * pos_error_m * safe_dt;
-        _forward_pos_error_i_m_s = constrain_float(_forward_pos_error_i_m_s, -speed_max, speed_max);
-    } else {
-        _forward_pos_error_i_m_s = 0.0f;
-    }
-    // 目标位置沿前向以 pilot_vel_target_m_s 移动，位置误差导数为目标速度减实际速度。
-    const float pos_d_term_m_s = MAX(0.0f, _ctrl_params.xpos.position.pos_d.get()) * (pilot_vel_target_m_s - forward_vel_m_s);
-    // POS_SPD 只定义摇杆满量程速度，位置环修正后的最终目标速度不再使用它限幅。
-    const float vel_target_m_s = pilot_vel_target_m_s
-                                 + _ctrl_params.xpos.position.pos_p.get() * pos_error_m
-                                 + _forward_pos_error_i_m_s
-                                 + pos_d_term_m_s;
-    const float vel_error_m_s = vel_target_m_s - forward_vel_m_s;
-    const float pitch_limit_rad = radians(MAX(0.0f, pitch_limit_deg));
-    AC_PID &velocity_pid = _ctrl_params.xpos.velocity_pid;
-    if (hold_integrator) {
-        velocity_pid.reset_I();
-    }
-    const bool velocity_pid_limit = hold_integrator
-                                    || _xpos_vel_pid_saturated_last
-                                    || !is_positive(pitch_limit_rad);
-    const float velocity_feedback_rad = velocity_pid.update_all(vel_target_m_s,
-                                                                forward_vel_m_s,
-                                                                safe_dt,
-                                                                velocity_pid_limit);
-    const float velocity_feedforward_rad = velocity_pid.get_ff();
-    // AC_PID 的 update_all 不包含 FF；反馈和前馈相加后统一取反，保持前进对应负 pitch。
-    const float pitch_cmd = -(velocity_feedback_rad + velocity_feedforward_rad);
-    _xpos_vel_i_term_rad = -velocity_pid.get_i();
-    _xpos_vel_pid_saturated_last = !is_positive(pitch_limit_rad)
-                                   || fabsf(pitch_cmd) >= pitch_limit_rad;
-    _xpos_loop_active          = true;
-    _xpos_pilot_vel_target_m_s = pilot_vel_target_m_s;
-    _xpos_target_pos_m         = _forward_pos_target_ne_m.x * forward_ne.x + _forward_pos_target_ne_m.y * forward_ne.y;
-    _xpos_pos_m                = pos_ne_m.x * forward_ne.x + pos_ne_m.y * forward_ne.y;
-    _xpos_pos_error_m          = pos_error_m;
-    _xpos_vel_target_m_s       = vel_target_m_s;
-    _xpos_forward_vel_m_s      = forward_vel_m_s;
-    _xpos_vel_error_m_s        = vel_error_m_s;
-    _xpos_forward_accel_mss    = forward_accel_mss;
-    _xpos_pitch_cmd_rad        = pitch_cmd;
-    target_rad = constrain_float(pitch_cmd, -pitch_limit_rad, pitch_limit_rad);
-    return true;
-}
-
-float AP_Fly_Wheel_Leg::get_radio_roll_target() const
-{
-    const int8_t roll_channel = _channel_params.roll_target_channel.get();
-    if (roll_channel <= 0) {
-        return 0.0f;
-    }
-
-    uint16_t roll_pwm = hal.rcin->read(roll_channel - 1);
-
-    if (roll_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE && roll_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
-        roll_pwm = FWL_PWM_MIDDLE;
-    }
-
-    const float roll_input = constrain_float(((float)roll_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
-                                             -1.0f,
-                                             1.0f);
-    return roll_input * radians(_ctrl_params.roll.limit_deg.get());
-}
-
-float AP_Fly_Wheel_Leg::get_radio_speed_target() const
-{
-    const int8_t speed_channel = _channel_params.speed_target_channel.get();
-    if (speed_channel <= 0) {
-        return 0.0f;
-    }
-
-    uint16_t speed_pwm = hal.rcin->read(speed_channel - 1);
-
-    if (speed_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE && speed_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
-        speed_pwm = FWL_PWM_MIDDLE;
-    }
-
-    const float speed_input = constrain_float(((float)speed_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
-                                              -1.0f,
-                                              1.0f);
-    const int8_t speed_dir = (_channel_params.speed_target_dir.get() < 0) ? -1 : 1;
-    return (float)speed_dir * speed_input * _ctrl_params.balance.speed_limit.get();
-}
-
-float AP_Fly_Wheel_Leg::get_ground_jump_height_target(float radio_height_pwm) const
-{
-    switch (_ground_jump_state) {
-    case GroundJumpState::Preload:
-        return constrain_float(_ctrl_params.jump.preload_pwm.get(), (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
-    case GroundJumpState::Extend:
-        return constrain_float(_ctrl_params.jump.extend_pwm.get(), (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
-    case GroundJumpState::Hold:
-        return constrain_float(_ctrl_params.jump.hold_pwm.get(), (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
-    case GroundJumpState::Return:
-        return constrain_float(_ground_jump_return_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
-    case GroundJumpState::Idle:
-        return constrain_float(radio_height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
-    }
-
-    return constrain_float(radio_height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
-}
-
-bool AP_Fly_Wheel_Leg::get_radio_balance_mix_enabled() const
-{
-    if (_wheel_control_mode != WheelControlMode_Ground) {
-        return false;
-    }
-
-    const int8_t mix_channel = _channel_params.balance_mix_channel.get();
-    if (mix_channel <= 0) {
-        return false;
-    }
-
-    const uint16_t mix_pwm = hal.rcin->read(mix_channel - 1);
-    return mix_pwm > 1700;
-}
-
-float AP_Fly_Wheel_Leg::map_ground_rotor_throttle(float throttle_in)
-{
-    if (!ground_rotor_assist_active()) {
-        _ground_rotor_assist_pitch_only_active = false;
-        return throttle_in;
-    }
-
-    const float throttle = constrain_float(throttle_in, 0.0f, 1.0f);
-    float max_throttle = _ctrl_params.assist.max_stand_throttle.get();
-    const bool jump_throttle_active = _ground_jump_control_active
-                                      && _ground_jump_state == GroundJumpState::Extend;
-    if (jump_throttle_active && _ground_jump_throttle_start_ms != 0U && _ctrl_params.jump.extend_throttle_enable.get() > 0) {
-        const uint32_t throttle_ms = (uint32_t)MAX(0, (int)_ctrl_params.jump.extend_throttle_ms.get());
-        if (throttle_ms == 0U || AP_HAL::millis() - _ground_jump_throttle_start_ms < throttle_ms) {
-            max_throttle = _ctrl_params.jump.extend_throttle.get();
-        }
-    }
-    max_throttle = constrain_float(max_throttle, 0.0f, 1.0f);
-    return throttle * max_throttle;
-}
-
-float AP_Fly_Wheel_Leg::ground_rotor_pitch_target_cd() const
-{
-    if (_wheel_control_mode != WheelControlMode_Ground) {
-        return 0.0f;
-    }
-
-    return degrees(pitch_target) * 100.0f;
-}
-
-void AP_Fly_Wheel_Leg::apply_rotor_ground_assist()
-{
-    if (_motors == nullptr) {
-        return;
-    }
-
-    if (_motors->get_throttle() > 0.0f) {
-        _motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
-    }
-}
-
-void AP_Fly_Wheel_Leg::limit_rotor_ground_thrust(float* thrust, uint8_t num_motors)
-{
-    _rotor_thrust_sum_raw     = 0.0f;
-    _rotor_thrust_sum_limited = 0.0f;
-    _rotor_thrust_scale       = 1.0f;
-    for (uint8_t i = 0; i < ARRAY_SIZE(_rotor_thrust_raw); i++) {
-        _rotor_thrust_raw[i]     = 0.0f;
-        _rotor_thrust_limited[i] = 0.0f;
-    }
-
-    if (_wheel_control_mode != WheelControlMode_Ground
-        || thrust == nullptr
-        || num_motors == 0) {
-        return;
-    }
-
-    const uint8_t rotor_count = MIN(num_motors, FWL_ROTOR_MOTOR_COUNT);
-    float         thrust_sum  = 0.0f;
-    for (uint8_t i = 0; i < rotor_count; i++) {
-        const float raw_thrust = MAX(0.0f, thrust[i]);
-        thrust_sum += raw_thrust;
-        if (i < ARRAY_SIZE(_rotor_thrust_raw)) {
-            _rotor_thrust_raw[i] = raw_thrust;
-        }
-    }
-    _rotor_thrust_sum_raw = thrust_sum;
-    for (uint8_t i = 0; i < rotor_count; i++) {
-        if (i < ARRAY_SIZE(_rotor_thrust_limited)) {
-            _rotor_thrust_limited[i] = _rotor_thrust_raw[i];
-        }
-    }
-    _rotor_thrust_sum_limited = thrust_sum;
-}
-
-void AP_Fly_Wheel_Leg::inhibit_rotor_outputs()
-{
-    if (_motors == nullptr) {
-        return;
-    }
-
-    _motors->set_throttle(0.0f);
-    _motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
-}
-
-void AP_Fly_Wheel_Leg::force_disarm_on_touchdown()
-{
-    AP_Arming* arming = AP_Arming::get_singleton();
-    if (arming == nullptr) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "[FWL] disarm: arming singleton null");
-        return;
-    }
-    if (!arming->is_armed()) {
-        return;
-    }
-
-    const bool ok = arming->disarm(AP_Arming::Method::TERMINATION, false);
-    GCS_SEND_TEXT(ok ? MAV_SEVERITY_NOTICE : MAV_SEVERITY_ERROR,
-                  "[FWL] disarm touchdown ret=%d",
-                  (int)ok);
-}
-
-void AP_Fly_Wheel_Leg::write_log_if_needed(uint64_t now_us)
-{
-    if (now_us - _last_log_us >= FWL_LOG_PERIOD_US) {
-        _last_log_us = now_us;
-        write_ground_jump_log(now_us);
-        write_log(now_us);
-    }
-}
-
-void AP_Fly_Wheel_Leg::write_ground_jump_log(uint64_t now_us) const
-{
-#if HAL_LOGGING_ENABLED
-    if (!_ground_jump_log_valid) {
-        return;
-    }
-
-    AP::logger().Write("FWLJ",
-                       "TimeUS,Q,XPt,XP,XVt,XV,XAt,XA,ZPt,ZP,ZVt,ZV,ZAt,ZA,Thr,Rf",
-                       "Qfffffffffffffff",
-                       now_us,
-                       _ground_jump_log_data.q,
-                       _ground_jump_log_data.target_pos_x_m,
-                       _ground_jump_log_data.actual_pos_x_m,
-                       _ground_jump_log_data.target_vel_x_m_s,
-                       _ground_jump_log_data.actual_vel_x_m_s,
-                       _ground_jump_log_data.target_accel_x_mss,
-                       _ground_jump_log_data.actual_accel_x_mss,
-                       _ground_jump_log_data.target_pos_z_m,
-                       _ground_jump_log_data.actual_pos_z_m,
-                       _ground_jump_log_data.target_vel_z_m_s,
-                       _ground_jump_log_data.actual_vel_z_m_s,
-                       _ground_jump_log_data.target_accel_z_mss,
-                       _ground_jump_log_data.actual_accel_z_mss,
-                       _ground_jump_log_data.throttle,
-                       _ground_jump_log_data.range_m);
-#else
-    (void)now_us;
-#endif
 }

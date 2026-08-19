@@ -82,6 +82,7 @@ public:
     AP_Float pitch_p;
     AP_Float pitch_limit_deg;
     AP_Float speed_limit;
+    AP_Float speed_slew_rate;
 
     AC_PID pitch_rate_pid {
         AC_PID::Defaults {
@@ -242,6 +243,9 @@ public:
 
     // Ground 档旋翼油门输入映射：油门满杆对应的最大基础油门
     AP_Float max_stand_throttle;
+    AP_Float pitch_error_gain;
+    AP_Float pitch_rate_d;
+    AP_Float pitch_limit_deg;
 };
 
 class AP_Fly_Wheel_Leg_FLIGHT_Params {
