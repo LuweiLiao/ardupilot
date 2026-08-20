@@ -5,7 +5,8 @@
 #include <AP_HAL/AP_HAL.h>
 #include <AP_Math/AP_Math.h>
 
-namespace {
+namespace
+{
 
 constexpr uint8_t FWL_ROTOR_MOTOR_COUNT = 4;
 
@@ -43,8 +44,8 @@ float AP_Fly_Wheel_Leg::ground_rotor_pitch_target_cd() const
     const float assist_limit = radians(MAX(0.0f, _ctrl_params.assist.pitch_limit_deg.get()));
     const float pitch_error = pitch_target - pitch;
     const float assist_pitch = constrain_float(error_gain * pitch_error - rate_d * pitch_rate,
-                                               -assist_limit,
-                                               assist_limit);
+                               -assist_limit,
+                               assist_limit);
     const float rotor_pitch_target = pitch + assist_pitch;
     return degrees(rotor_pitch_target) * 100.0f;
 }

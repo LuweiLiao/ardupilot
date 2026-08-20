@@ -3,32 +3,18 @@
 
 #include "AP_Fly_Wheel_Leg.h"
 #include <AP_Arming/AP_Arming.h>
-#include <AP_BattMonitor/AP_BattMonitor.h>
 #include <AP_HAL/AP_HAL.h>
-#include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Motors/AP_MotorsMulticopter.h>
 #include <AP_RangeFinder/AP_RangeFinder_Backend.h>
 #include <GCS_MAVLink/GCS.h>
 #include <RC_Channel/RC_Channel.h>
 
-namespace {
+namespace
+{
 
-constexpr uint32_t FWL_LOG_PERIOD_US        = 20000U; // FWLD 日志 50Hz，便于 MP 绘图
-constexpr uint32_t FWL_SPEED_LOOP_PERIOD_US = 10000U; // 速度慢环 100Hz，角速度快环跟随主循环
-constexpr uint32_t FWL_ANGLE_LOOP_PERIOD_US = 2500U;  // 角度慢环 400Hz，角速度快环跟随主循环
-
-constexpr uint16_t FWL_PWM_MIN               = 1000;
-constexpr uint16_t FWL_PWM_MIDDLE            = 1500; // 遥控杆量中位
-constexpr uint16_t FWL_PWM_MAX               = 2000;
-constexpr uint16_t FWL_RC_DEADZONE           = 20;
-constexpr uint8_t  FWL_ROTOR_MOTOR_COUNT     = 4; // 当前轮腿机为四旋翼，AP_Motors 回调数组长度可能大于实际电机数
-constexpr float    FWL_AIRBORNE_Z_G_MAX      = 0.30f;
-constexpr float    FWL_TOUCHDOWN_Z_G_TRIGGER = 1.10f;
 constexpr float    FWL_SPEED_REVERSAL_EPS    = 0.05f; // 目标轮速换向清积分阈值 (rad/s)
 constexpr float    FWL_ROTOR_PITCH_GAIN_MIN  = 0.20f; // 机身直立时保留的最小旋翼俯仰增益
-constexpr float    FWL_JUMP_ROTOR_PITCH_GAIN = 0.60f; // Ground 跳跃 Extend 后的旋翼俯仰目标增益
-constexpr uint32_t FWL_JUMP_ROTOR_GAIN_RAMP_MS = 150U; // 跳跃旋翼俯仰增益斜坡时间 (ms)
 
 int8_t speed_command_direction(float speed_rad_s)
 {
@@ -474,11 +460,11 @@ void AP_Fly_Wheel_Leg::update_rangefinder_feedback(float dt_s)
             }
 
             hal.console->printf("[FWL][RF] type=%u status=%s raw_cm=%u filt_cm=%.1f healthy=%u\r\n",
-                                 (unsigned)rf_backend->allocated_type(),
-                                 status_str,
-                                 (unsigned)_down_rf_cm,
-                                 (double)_down_rf_cm_filt,
-                                 _down_rf_healthy ? 1U : 0U);
+                                (unsigned)rf_backend->allocated_type(),
+                                status_str,
+                                (unsigned)_down_rf_cm,
+                                (double)_down_rf_cm_filt,
+                                _down_rf_healthy ? 1U : 0U);
         }
     }
 }

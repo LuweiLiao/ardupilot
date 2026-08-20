@@ -6,7 +6,8 @@
 #include <AP_Math/AP_Math.h>
 #include <RC_Channel/RC_Channel.h>
 
-namespace {
+namespace
+{
 
 constexpr uint32_t FWL_SPEED_LOOP_PERIOD_US = 10000U;
 constexpr uint32_t FWL_ANGLE_LOOP_PERIOD_US = 2500U;
@@ -92,8 +93,8 @@ float AP_Fly_Wheel_Leg::get_radio_yaw_rate_target() const
 
     const uint16_t turn_pwm = hal.rcin->read(turn_channel - 1);
     const float turn_input = constrain_float(((float)turn_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
-                                             -1.0f,
-                                             1.0f);
+                             -1.0f,
+                             1.0f);
     if (fabsf(turn_input) <= 0.05f) {
         return 0.0f;
     }
@@ -102,9 +103,9 @@ float AP_Fly_Wheel_Leg::get_radio_yaw_rate_target() const
 }
 
 void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_rate_rad_s,
-                                                 float wheel_speed_rad_s,
-                                                 float dt_s,
-                                                 bool hold_integrator)
+        float wheel_speed_rad_s,
+        float dt_s,
+        bool hold_integrator)
 {
     const float safe_dt = MAX(dt_s, 1.0e-3f);
     const bool ground_mode = _wheel_control_mode == WheelControlMode_Ground;
@@ -127,9 +128,9 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         const float speed_dt = constrain_float(speed_dt_us * 1.0e-6f, 0.001f, 0.1f);
         _state.last_speed_loop_us = now_us;
         _speed_output = _ctrl_params.balance.speed_pid.update_all(wheel_speed_target,
-                                                                  wheel_speed_rad_s,
-                                                                  speed_dt,
-                                                                  hold_integrator);
+                        wheel_speed_rad_s,
+                        speed_dt,
+                        hold_integrator);
     } else if (!speed_loop_enabled) {
         _ctrl_params.balance.speed_pid.reset_I();
         _ctrl_params.balance.speed_pid.reset_filter();
@@ -200,9 +201,9 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
 
     const bool wheel_pitch_integrator_hold = hold_integrator || jump_pitch_control_active;
     _pitch_rate_p_term = active_pitch_rate_pid.update_all(pitch_rate_target,
-                                                          pitch_rate_deg_s,
-                                                          safe_dt,
-                                                          wheel_pitch_integrator_hold);
+                         pitch_rate_deg_s,
+                         safe_dt,
+                         wheel_pitch_integrator_hold);
     _angle_output = _pitch_rate_p_term;
 
     if (jump_pitch_control_active) {
@@ -275,8 +276,8 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
                                             -wheel_speed_limit_rad_s,
                                             wheel_speed_limit_rad_s);
     _right_wheel_speed_cmd = constrain_float(wheel_drive_output + right_balance_yaw_output,
-                                             -wheel_speed_limit_rad_s,
-                                             wheel_speed_limit_rad_s);
+                             -wheel_speed_limit_rad_s,
+                             wheel_speed_limit_rad_s);
 }
 
 void AP_Fly_Wheel_Leg::reset_ground_speed_command_integrators()
@@ -322,8 +323,8 @@ float AP_Fly_Wheel_Leg::get_radio_pitch_target(float pitch_limit_deg) const
 
     const uint16_t pitch_pwm = hal.rcin->read(pitch_channel - 1);
     const float pitch_input = constrain_float(((float)pitch_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
-                                              -1.0f,
-                                              1.0f);
+                              -1.0f,
+                              1.0f);
     return pitch_input * radians(MAX(0.0f, pitch_limit_deg));
 }
 
@@ -431,9 +432,9 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
                                     || _xpos_vel_pid_saturated_last
                                     || !is_positive(pitch_limit_rad);
     const float velocity_feedback_rad = velocity_pid.update_all(vel_target_m_s,
-                                                                forward_vel_m_s,
-                                                                safe_dt,
-                                                                velocity_pid_limit);
+                                        forward_vel_m_s,
+                                        safe_dt,
+                                        velocity_pid_limit);
     const float velocity_feedforward_rad = velocity_pid.get_ff();
     const float pitch_cmd = -(velocity_feedback_rad + velocity_feedforward_rad);
     _xpos_vel_i_term_rad = -velocity_pid.get_i();
@@ -464,8 +465,8 @@ float AP_Fly_Wheel_Leg::get_radio_roll_target() const
         roll_pwm = FWL_PWM_MIDDLE;
     }
     const float roll_input = constrain_float(((float)roll_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
-                                             -1.0f,
-                                             1.0f);
+                             -1.0f,
+                             1.0f);
     return roll_input * radians(_ctrl_params.roll.limit_deg.get());
 }
 
@@ -481,8 +482,8 @@ float AP_Fly_Wheel_Leg::get_radio_speed_target() const
         speed_pwm = FWL_PWM_MIDDLE;
     }
     const float speed_input = constrain_float(((float)speed_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
-                                              -1.0f,
-                                              1.0f);
+                              -1.0f,
+                              1.0f);
     const int8_t speed_dir = (_channel_params.speed_target_dir.get() < 0) ? -1 : 1;
     return (float)speed_dir * speed_input * _ctrl_params.balance.speed_limit.get();
 }

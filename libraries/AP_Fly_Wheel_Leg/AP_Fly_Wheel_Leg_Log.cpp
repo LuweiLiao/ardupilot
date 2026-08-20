@@ -6,7 +6,8 @@
 #include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
 
-namespace {
+namespace
+{
 
 constexpr uint32_t FWL_LOG_PERIOD_US = 20000U;
 

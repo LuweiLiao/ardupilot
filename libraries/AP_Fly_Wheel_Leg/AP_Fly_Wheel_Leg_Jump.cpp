@@ -7,7 +7,8 @@
 #include <GCS_MAVLink/GCS.h>
 #include <RC_Channel/RC_Channel.h>
 
-namespace {
+namespace
+{
 
 constexpr uint16_t FWL_PWM_MIN = 1000;
 constexpr uint16_t FWL_PWM_MAX = 2000;
