@@ -132,8 +132,20 @@ float AP_Fly_Wheel_Leg_DamiaoCAN::get_velocity(uint8_t motor_index) const
     return _state[motor_index].velocity_rad_s;
 }
 
+// 读取指定电机最近一次反馈的输出扭矩，单位 N·m。
+float AP_Fly_Wheel_Leg_DamiaoCAN::get_torque(uint8_t motor_index) const
+{
+    if (motor_index >= motor_count) {
+        return 0.0f;
+    }
+    WITH_SEMAPHORE(_state_sem);
+    return _state[motor_index].torque_nm;
+}
+
 // 处理收到的达妙反馈帧。
-// 目前代码只保留轮速反馈，因此这里只提取速度量并刷新最近更新时间。
+// 反馈帧格式：D[0]=ID|ERR<<4, D[1..2]=POS[15:0], D[3]=VEL[11:4],
+// D[4]=VEL[3:0]|T[11:8], D[5]=T[7:0], D[6]=T_MOS, D[7]=T_Rotor。
+// 这里提取速度和扭矩并刷新最近更新时间。
 void AP_Fly_Wheel_Leg_DamiaoCAN::handle_frame(AP_HAL::CANFrame& frame)
 {
     if (frame.dlc < 6 || frame.isExtended() || frame.isErrorFrame() || frame.isRemoteTransmissionRequest()) {
@@ -153,11 +165,15 @@ void AP_Fly_Wheel_Leg_DamiaoCAN::handle_frame(AP_HAL::CANFrame& frame)
         return;
     }
 
-    const float    vel_max = MAX(0.01f, _params.vel_max.get());
-    const uint32_t vel_u   = ((uint32_t)frame.data[3] << 4) | (frame.data[4] >> 4);
+    const float    vel_max    = MAX(0.01f, _params.vel_max.get());
+    const uint32_t vel_u      = ((uint32_t)frame.data[3] << 4) | (frame.data[4] >> 4);
+    // 扭矩 12 位量化：高 4 位在 D[4] 低半字节，低 8 位在 D[5]，量程 ±FWL_DM_T_MX。
+    const float    torque_max = MAX(0.01f, _params.torque_max.get());
+    const uint32_t torque_u   = (((uint32_t)frame.data[4] & 0x0FU) << 8) | frame.data[5];
 
     WITH_SEMAPHORE(_state_sem);
     _state[motor_index].velocity_rad_s = uint_to_float(vel_u, -vel_max, vel_max, 12);
+    _state[motor_index].torque_nm      = uint_to_float(torque_u, -torque_max, torque_max, 12);
     _state[motor_index].last_update_ms = AP_HAL::millis();
     _state[motor_index].seen           = true;
 }

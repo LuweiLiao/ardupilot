@@ -152,6 +152,9 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_YAW_Params::var_info[] = {
     // @Units: s
     AP_GROUPINFO("D", 3, AP_Fly_Wheel_Leg_YAW_Params, yaw_d, 0.0f),
     // 索引 4 原为 LIM；当前使用 SPD_LIM 同时限制目标航向移动速度和差速输出。
+    // @Description: 站立(仅俯仰辅助)时启用旋翼航向角闭环保持，0=仅跳跃时保持
+    // @Values: 0:JumpOnly,1:StandAndJump
+    AP_GROUPINFO("ROT_EN", 5, AP_Fly_Wheel_Leg_YAW_Params, rotor_hold_enable, 0),
     AP_GROUPEND
 };
 
@@ -188,7 +191,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_FLIGHT_Params::var_info[] = {
     // @Description: 飞行档判定已离地的下视测距高度
     // @Units: cm
     AP_GROUPINFO("AIR_CM", 5, AP_Fly_Wheel_Leg_FLIGHT_Params, airborne_latch_rf_cm, 60.0f),
-    // @Description: 飞行档及跳平台触地判定的向上加速度阈值
+    // @Description: 飞行档及统一跳跃触地判定的向上加速度阈值
     // @Units: m/s/s
     AP_GROUPINFO("TD_AZ", 6, AP_Fly_Wheel_Leg_FLIGHT_Params, touchdown_az_up_ms2, 15.0f),
     // @Description: 触地后冻结轮部积分项的时间
@@ -248,7 +251,7 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: m
     // @Range: -10 10
     AP_GROUPINFO("DIST", 20, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_distance_m, 1.0f),
-    // @Description: 普通跳跃相对起跳点的抛物线最高高度；跳平台时为检测到台面前单调上升的最大相对高度
+    // @Description: 跳跃相对起跳点的抛物线最高高度
     // @Units: m
     // @Range: 0 5
     AP_GROUPINFO("HGT", 21, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_height_m, 1.0f),
@@ -260,16 +263,123 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: cm/s/s
     // @Range: 50 750
     AP_GROUPINFO("ACC_Z", 23, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_accel_z_cmss, 500.0f),
-    // @Description: 普通跳跃中开始减小旋翼油门的下降速度阈值；跳平台中为检测到台面后的最大下降速度
+    // @Description: 跳跃开始减小旋翼油门的下降速度阈值
     // @Units: cm/s
     // @Range: 0 100
     AP_GROUPINFO("DN_VZ", 24, AP_Fly_Wheel_Leg_JUMP_Params, throttle_ramp_trigger_descent_speed_cms, 10.0f),
-    // @Description: Ground 档跳平台独立触发通道；高位边沿触发，不改变 CH 对应的普通跳跃逻辑
-    AP_GROUPINFO("STP_CH", 25, AP_Fly_Wheel_Leg_JUMP_Params, step_trigger_channel, -1),
-    // @Description: 跳平台过程中判定下方表面高度发生突变的最小高度
+    // @Description: 统一跳跃轨迹模式；0=垂直跳跃（忽略 DIST，原地起跳原地落），1=越障，2=跳高台，3=跳坑
+    // @Values: 0:Vertical,1:Obstacle,2:Platform,3:Pit
+    AP_GROUPINFO("MODE", 25, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_mode, 1),
+    // @Description: 统一跳跃过程中判定下方表面高度发生变化的最小高度
     // @Units: cm
     // @Range: 2 200
-    AP_GROUPINFO("STP_DH", 26, AP_Fly_Wheel_Leg_JUMP_Params, step_height_trigger_cm, 10.0f),
+    AP_GROUPINFO("SURF_DH", 26, AP_Fly_Wheel_Leg_JUMP_Params, surface_height_trigger_cm, 10.0f),
+    // @Description: 测距确认越过障碍/到达新表面后，允许下降和刹车前继续前飞的安全余量距离；
+    // 用于补偿测距仪只代表机身下方一点、机身尾部尚未完全越过的情况
+    // @Units: cm
+    // @Range: 0 200
+    AP_GROUPINFO("CLR_CM", 27, AP_Fly_Wheel_Leg_JUMP_Params, clearance_forward_cm, 25.0f),
+    // @Description: 跳跃参数组选择开关通道；-1=固定用第一组(HGT/DIST)。
+    // 高位(>1700us)选用第二组(HGT2/DST2)，其余位置用第一组；预压瞬间锁存，空中拨动不影响本跳
+    AP_GROUPINFO("SEL_CH", 28, AP_Fly_Wheel_Leg_JUMP_Params, set_select_channel, -1),
+    // @Description: 第二组跳跃抛物线最高高度；SEL_CH 高位时替代 HGT
+    // @Units: m
+    // @Range: 0 5
+    AP_GROUPINFO("HGT2", 29, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_height2_m, 1.0f),
+    // @Description: 第二组受控水平轨迹距离尺度；SEL_CH 高位时替代 DIST
+    // @Units: m
+    // @Range: -10 10
+    AP_GROUPINFO("DST2", 30, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_distance2_m, 1.0f),
+    // @Description: 触地轮扭矩判据阈值；下降阶段任一轮反馈扭矩持续超过该值(约60ms)即判定
+    // 轮子已承重触地，立即交还地面平衡控制。软着陆无冲击加速度、机身未静止时该判据
+    // 最先触发(383 号日志：轮子已接地但两条旧判据均未满足，0.4s 无控倒地)。0=禁用
+    // @Units: N.m
+    // @Range: 0 5
+    AP_GROUPINFO("TD_TQ", 31, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_torque_nm, 0.8f),
+    AP_GROUPEND
+};
+
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_QP_Params::var_info[] = {
+    // @Description: QP 板载基准开关；只求解和记录，不向轮子、旋翼或腿部执行器输出命令
+    // @Values: 0:Disabled,1:Enabled
+    AP_GROUPINFO("BEN", 1, AP_Fly_Wheel_Leg_QP_Params, benchmark_enable, 0),
+    // @Description: 每个 400Hz 周期重复执行的 QP 次数，用于评估批量计算余量
+    // @Range: 1 20
+    AP_GROUPINFO("RUN", 2, AP_Fly_Wheel_Leg_QP_Params, benchmark_runs, 1),
+    // @Description: QP 力控接入模式。0=关闭；1=影子模式，只求解和记日志不驱动执行器；2=力控接管，轮子按扭矩、旋翼按推力+俯仰力矩输出(当前仅 SITL 支持轮扭矩下发)
+    // @Values: 0:Disabled,1:Shadow,2:Active
+    AP_GROUPINFO("MODE", 3, AP_Fly_Wheel_Leg_QP_Params, control_mode, 0),
+    // @Description: 整机质量，用于由竖直加速度推导法向力
+    // @Units: kg
+    AP_GROUPINFO("MASS", 4, AP_Fly_Wheel_Leg_QP_Params, mass_kg, 5.2f),
+    // @Description: 轮地接触点到质心的俯仰力臂，接触点在质心下方时为负
+    // @Units: m
+    AP_GROUPINFO("ARM", 5, AP_Fly_Wheel_Leg_QP_Params, contact_arm_m, -0.22f),
+    // @Description: 轮胎与地面的摩擦系数
+    AP_GROUPINFO("MU", 6, AP_Fly_Wheel_Leg_QP_Params, friction_mu, 0.8f),
+    // @Description: 牵引利用率上限 rho_max，摩擦锥收缩系数
+    // @Range: 0.1 1.0
+    AP_GROUPINFO("RHO", 7, AP_Fly_Wheel_Leg_QP_Params, traction_margin, 0.7f),
+    // @Description: 地面模式接触保持的最小法向力
+    // @Units: N
+    AP_GROUPINFO("NMIN", 8, AP_Fly_Wheel_Leg_QP_Params, normal_min_n, 15.0f),
+    // @Description: 跳跃接触段结束(离地)时刻法向力约束的松弛终值
+    // @Units: N
+    AP_GROUPINFO("EPSN", 9, AP_Fly_Wheel_Leg_QP_Params, normal_eps_n, 2.5f),
+    // @Description: 接触阶段允许的总推力上限
+    // @Units: N
+    AP_GROUPINFO("TCMX", 10, AP_Fly_Wheel_Leg_QP_Params, thrust_contact_max_n, 150.9f),
+    // @Description: 旋翼差动可提供的俯仰力矩上限
+    // @Units: N.m
+    AP_GROUPINFO("MRMX", 11, AP_Fly_Wheel_Leg_QP_Params, pitch_moment_max_nm, 2.8f),
+    // @Description: 轮牵引力上限，= 2*单轮扭矩上限/轮半径
+    // @Units: N
+    AP_GROUPINFO("FTMX", 12, AP_Fly_Wheel_Leg_QP_Params, traction_max_n, 200.0f),
+    // @Description: 满油门整机总推力，用于 QP 推力与归一化油门互换
+    // @Units: N
+    AP_GROUPINFO("TFUL", 13, AP_Fly_Wheel_Leg_QP_Params, thrust_full_n, 150.9f),
+    // @Description: 旋翼俯仰力臂，机臂长在机体 X 轴上的投影
+    // @Units: m
+    AP_GROUPINFO("DXR", 14, AP_Fly_Wheel_Leg_QP_Params, rotor_arm_x_m, 0.141f),
+    // @Description: SITL 轮扭矩满量程，PWM 2000us 对应的单轮扭矩，须与 Gazebo tire_force_max 一致
+    // @Units: N.m
+    AP_GROUPINFO("WTQMX", 15, AP_Fly_Wheel_Leg_QP_Params, wheel_torque_full_nm, 12.5f),
+    // @Description: QP 力控下的偏航差动扭矩增益，0=关闭差动
+    // @Units: N.m
+    AP_GROUPINFO("YTQ", 16, AP_Fly_Wheel_Leg_QP_Params, yaw_torque_gain, 0.1f),
+    // @Description: 期望前向力的位置误差增益 K_PX
+    AP_GROUPINFO("K_PX", 17, AP_Fly_Wheel_Leg_QP_Params, wrench_px, 6.0f),
+    // @Description: 期望前向力的速度误差增益 K_DX
+    AP_GROUPINFO("K_DX", 18, AP_Fly_Wheel_Leg_QP_Params, wrench_dx, 14.0f),
+    // @Description: 期望俯仰力矩的角度误差增益 K_PT
+    AP_GROUPINFO("K_PT", 19, AP_Fly_Wheel_Leg_QP_Params, wrench_pt, 30.0f),
+    // @Description: 期望俯仰力矩的角速度阻尼增益 K_DT
+    AP_GROUPINFO("K_DT", 20, AP_Fly_Wheel_Leg_QP_Params, wrench_dt, 3.0f),
+    AP_GROUPEND
+};
+
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_ATC_Params::var_info[] = {
+    // @Description: 旋翼辅助/跳跃专用滚转角度环比例增益
+    AP_GROUPINFO("RLL_P", 1, AP_Fly_Wheel_Leg_ATC_Params, angle_roll_p, 4.5f),
+    // @Description: 旋翼辅助/跳跃专用俯仰角度环比例增益
+    AP_GROUPINFO("PIT_P", 2, AP_Fly_Wheel_Leg_ATC_Params, angle_pitch_p, 3.2f),
+    // @Description: 旋翼辅助/跳跃专用偏航角度环比例增益
+    AP_GROUPINFO("YAW_P", 3, AP_Fly_Wheel_Leg_ATC_Params, angle_yaw_p, 4.8f),
+    // @Description: 旋翼辅助/跳跃专用滚转最大角加速度
+    AP_GROUPINFO("RACC", 4, AP_Fly_Wheel_Leg_ATC_Params, accel_roll_max, 125900.0f),
+    // @Description: 旋翼辅助/跳跃专用俯仰最大角加速度
+    AP_GROUPINFO("PACC", 5, AP_Fly_Wheel_Leg_ATC_Params, accel_pitch_max, 125900.0f),
+    // @Description: 旋翼辅助/跳跃专用偏航最大角加速度
+    AP_GROUPINFO("YACC", 6, AP_Fly_Wheel_Leg_ATC_Params, accel_yaw_max, 27900.0f),
+    // @Description: 旋翼辅助/跳跃专用姿态输入时间常数
+    AP_GROUPINFO("TC", 7, AP_Fly_Wheel_Leg_ATC_Params, input_tc, 0.15f),
+    AP_SUBGROUPINFO(rate_roll_pid, "RP_", 8, AP_Fly_Wheel_Leg_ATC_Params, AC_PID),
+    AP_SUBGROUPINFO(rate_pitch_pid, "PP_", 9, AP_Fly_Wheel_Leg_ATC_Params, AC_PID),
+    AP_SUBGROUPINFO(rate_yaw_pid, "YP_", 10, AP_Fly_Wheel_Leg_ATC_Params, AC_PID),
+    // @Description: 旋翼辅助/跳跃专用陀螺仪滤波频率
+    AP_GROUPINFO("GF_HZ", 11, AP_Fly_Wheel_Leg_ATC_Params, gyro_filter_hz, 50),
+    // @Description: 旋翼辅助/跳跃专用加速度计滤波频率
+    AP_GROUPINFO("AF_HZ", 12, AP_Fly_Wheel_Leg_ATC_Params, accel_filter_hz, 30),
     AP_GROUPEND
 };
 
@@ -311,6 +421,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_Damiao_Params::var_info[] = {
     // @Description: 达妙反馈超时时间
     // @Units: ms
     AP_GROUPINFO("FB_TO", 5, AP_Fly_Wheel_Leg_Damiao_Params, feedback_timeout_ms, 100),
+    // @Description: 达妙反馈扭矩量程；反馈帧 12 位扭矩按 ±T_MX 反量化，需与电机上位机配置的 TMAX 一致
+    // @Units: N.m
+    // @Range: 1 60
+    AP_GROUPINFO("T_MX", 6, AP_Fly_Wheel_Leg_Damiao_Params, torque_max, 10.0f),
     AP_GROUPEND
 };
 
@@ -375,6 +489,16 @@ AP_Fly_Wheel_Leg_FLIGHT_Params::AP_Fly_Wheel_Leg_FLIGHT_Params(void)
 }
 
 AP_Fly_Wheel_Leg_JUMP_Params::AP_Fly_Wheel_Leg_JUMP_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_QP_Params::AP_Fly_Wheel_Leg_QP_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+AP_Fly_Wheel_Leg_ATC_Params::AP_Fly_Wheel_Leg_ATC_Params(void)
 {
     AP_Param::setup_object_defaults(this, var_info);
 }

@@ -1,0 +1,131 @@
+# 飞轮腿 Gazebo 仿真 QP 力控参数
+# 用法: 由 fwl_qp_sim/run_qp_sitl_scenario.py 加载后重启 SITL 生效
+# 机身: uavros_ws fly_wheel_leg 模型, 总质量约 2.5kg, 桨臂 X 投影 0.198m,
+#       单桨最大推力 16N(总 64N), 轮半径 0.0625m, Gazebo tire_force_max=12.5
+
+# ---- 机架与电机 ----
+FRAME_CLASS      1
+FRAME_TYPE       1
+MOT_THST_EXPO    1.0
+MOT_SPIN_ARM     0.02
+MOT_SPIN_MIN     0.05
+ARMING_CHECK     0
+
+# ---- 输出通道映射(与 Gazebo 插件通道布局一致: 0-3桨 4-7主动杆 8-9轮) ----
+SERVO1_FUNCTION  33
+SERVO2_FUNCTION  34
+SERVO3_FUNCTION  35
+SERVO4_FUNCTION  36
+SERVO5_FUNCTION  171
+SERVO6_FUNCTION  169
+SERVO7_FUNCTION  170
+SERVO8_FUNCTION  172
+SERVO9_FUNCTION  173
+SERVO10_FUNCTION 174
+SERVO5_MIN       1000
+SERVO5_MAX       2000
+SERVO6_MIN       1000
+SERVO6_MAX       2000
+SERVO7_MIN       1000
+SERVO7_MAX       2000
+SERVO8_MIN       1000
+SERVO8_MAX       2000
+SERVO9_MIN       1000
+SERVO9_MAX       2000
+SERVO10_MIN      1000
+SERVO10_MAX      2000
+
+# ---- 遥控通道分配 ----
+FWL_CH_LOCK_CH   5
+FWL_CH_SPD_CH    6
+FWL_CH_SPD_DIR   1
+FWL_CH_HEG_CH    8
+FWL_JMP_CH       7
+
+# ---- 轮腿平衡基线(取自实物 383 号日志调参) ----
+FWL_BAL_PIT_P    10.0
+FWL_BAL_PIT_LIM  30.0
+FWL_BAL_RAT_P    0.10
+FWL_BAL_RAT_I    0.01
+FWL_BAL_RAT_D    0.00095
+FWL_BAL_RAT_FLTE 4.5
+FWL_BAL_SPD_P    0.03
+FWL_BAL_SPD_I    0.05
+FWL_BAL_SPD_D    0.0001
+FWL_BAL_SPD_FLTD 10
+FWL_BAL_SPD_FLTE 20
+FWL_BAL_SPD_LIM  18.0
+FWL_BAL_SPD_SLEW 10.0
+# ASP(Ground 解锁后实际生效的轮平衡环)已按 Gazebo 轮子重调:
+# Gazebo 轮通道是纯扭矩执行器((pwm-1500)/500*12.5N), 真机 Damiao 是速度伺服,
+# 真机小 RAT_P 的"伺服自带阻尼"在仿真中不存在, 须由 RAT_P 显式提供
+# (等效刚度 ~6 N·m/rad, 阻尼 ~2 N·m/(rad/s), 与 QP 力控 K_PT/K_DT 一致)
+FWL_ASP_PIT_P    3.0   # 真机 61.0
+FWL_ASP_PIT_LIM  12.0  # 真机 60.0; 收紧防止位置环拉出大俯仰目标
+FWL_ASP_RAT_P    0.67  # 真机 0.025
+FWL_ASP_RAT_D    0.00008
+FWL_ASP_RAT_FLTE 20    # 真机 5; 扭矩直驱需要更快的误差响应
+FWL_ASP_RAT_FLTT 10
+FWL_AST_THR_MAX  0.30
+FWL_AST_PIT_ERR  0.28
+FWL_AST_PIT_DMP  0.0
+FWL_AST_PIT_LIM  15.0
+FWL_XP_EN        1
+FWL_XP_POS_D     0.1
+FWL_XP_POS_SPD   0.6
+FWL_XP_VEL_P     0.1   # 真机 0.32; 扭矩轮下原值+前馈会激起 ±20° 振荡
+FWL_XP_VEL_FF    0.0   # 真机 0.21
+FWL_XP_VEL_FLTD  15
+FWL_YAW_P        0.0  # 仿真关闭轮偏航环(Gazebo 轮轴偏航响应方向与真机不一致, QP 验证为矢状面场景)
+FWL_YAW_D        0.0
+FWL_YAW_SPD_LIM  120
+FWL_DM_VEL_MX    30.0
+FWL_SYS_WHL_DIA  125.0
+FWL_SYS_T_L_DIR  -1  # 纯 PID 平衡实测: -1 时轮扭矩方向正确(+1 时 0.3s 内被轮子推倒)
+FWL_SYS_T_R_DIR  -1
+
+# ---- 旋翼辅助姿态参数(实物值) ----
+FWL_ATC_PIT_P    3.2
+FWL_ATC_RLL_P    4.5
+FWL_ATC_YAW_P    4.8
+FWL_ATC_PP_P     0.16
+FWL_ATC_PP_I     0.15
+FWL_ATC_RP_P     0.15
+FWL_ATC_RP_I     0.15
+FWL_ATC_RP_D     0.001
+FWL_ATC_YP_P     0.32
+FWL_ATC_YP_I     0.018
+
+# ---- 跳跃(垂直模式, 无需测距仪) ----
+FWL_JMP_EN       1
+FWL_JMP_MODE     0
+FWL_JMP_HGT      0.5
+FWL_JMP_DIST     0.0
+FWL_JMP_PRE_MS   150
+FWL_JMP_PRE_PWM  1400
+FWL_JMP_EXT_MS   350
+FWL_JMP_EXT_PWM  2000
+FWL_JMP_HLD_PWM  1400
+FWL_JMP_ACC_Z    350
+FWL_JMP_DN_MS    1000
+FWL_JMP_DN_VZ    40
+
+# ---- QP 力控(按仿真机身标定) ----
+FWL_QP_MODE      0
+FWL_QP_MASS      2.5
+FWL_QP_ARM       -0.20 # 恢复真机符号(轮方向已由 FWL_SYS_T_*_DIR=-1 物理修正); 干净复位后接管与稳态均正常
+FWL_QP_MU        1.0
+FWL_QP_RHO       0.7
+FWL_QP_NMIN      7.0
+FWL_QP_EPSN      1.5
+FWL_QP_TCMX      60.0
+FWL_QP_MRMX      2.5
+FWL_QP_FTMX      20.0  # 匹配 Gazebo 两轮物理上限(2*12.5N), 原 100N 会命令超物理能力的牵引力
+FWL_QP_TFUL      64.0
+FWL_QP_DXR       0.198
+FWL_QP_WTQMX     0.78  # Gazebo 轮插件满量程是 12.5N 力, 换算轮轴扭矩 12.5*0.0625m=0.78N·m
+FWL_QP_YTQ       0.05
+FWL_QP_K_PX      2.0
+FWL_QP_K_DX      4.0
+FWL_QP_K_PT      6.0   # Gazebo 实测: 数值仿真那组(12/1.2)在真实轮量程下环振, 降增益加阻尼后收敛
+FWL_QP_K_DT      2.0

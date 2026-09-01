@@ -46,6 +46,10 @@ float slew_limit(float current, float target, float rate_limit, float dt_s)
 const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
     // 索引 1/2/3 原为 ENABLE/TEST/TEST_SPD；极简模式下不再复用。
 
+    // @Group: ATC_
+    // @Description: 旋翼辅助平衡和跳跃专用姿态参数，默认值为当前轮腿调参值
+    AP_SUBGROUPINFO(_ctrl_params.atc, "ATC_", 9, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_ATC_Params),
+
     // @Group: BAL_
     // @Description: 轮腿俯仰平衡和速度环参数
     AP_SUBGROUPINFO(_ctrl_params.balance, "BAL_", 10, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_BAL_Params),
@@ -81,6 +85,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
     // @Group: JMP_
     // @Description: Ground 档原地起跳参数
     AP_SUBGROUPINFO(_ctrl_params.jump, "JMP_", 18, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_JUMP_Params),
+
+    // @Group: QP_
+    // @Description: 论文接触阶段 QP 的独立板载基准参数
+    AP_SUBGROUPINFO(_ctrl_params.qp, "QP_", 19, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_QP_Params),
 
     // 通道参数组 (20-30)
     // @Group: CH_
@@ -179,8 +187,6 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _ground_jump_state_start_ms(0)
     , _ground_jump_throttle_start_ms(0)
     , _ground_jump_trigger_high(false)
-    , _ground_jump_step_trigger_high(false)
-    , _ground_jump_step_mode(false)
     , _ground_jump_control_active(false)
     , _ground_jump_rotor_boost_active(false)
     , _ground_jump_rotor_integrator_reset_pending(false)
@@ -197,6 +203,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _jump_energy_capture_active(false)
     , _flight_energy_j(0.0f)
     , _flight_energy_peak_power_w(0.0f)
+    , _qp_self_test_passed(false)
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     , _wheel_uart(nullptr)
     , _wheel_uart_parse_state(0)
@@ -242,6 +249,8 @@ bool AP_Fly_Wheel_Leg::init(AP_AHRS_View& ahrs, AP_Motors& motors, RangeFinder& 
     _last_touchdown_ms        = AP_HAL::millis();
 
     reset_controllers();
+    _qp_self_test_passed = AP_Fly_Wheel_Leg_QP::self_test();
+    hal.console->printf("[FWL][QP] self-test %s\n", _qp_self_test_passed ? "passed" : "failed");
 
     hal.console->printf("[FlyWheelLeg] Minimal balance controller init OK\n");
     return true;
@@ -319,6 +328,10 @@ void AP_Fly_Wheel_Leg::update()
         reset_controllers();
     }
 
+    // QP 力控：影子模式只算只记；接管模式生成轮扭矩命令并置零姿态环俯仰通道，
+    // 必须在 send_wheel_outputs 之前更新。
+    update_qp_force_control(now_us, dt_s);
+
     const bool wheel_output_enabled = wheel_base_enabled && !wheel_airborne_inhibit && !flight_range_blocked;
     send_wheel_outputs(wheel_output_enabled);
     // Ground 档在完整跳跃轨迹期间允许旋翼 yaw 输出，轨迹结束后再交还轮部控制航向。
@@ -329,6 +342,7 @@ void AP_Fly_Wheel_Leg::update()
     } else if (ground_mode) {
         apply_rotor_ground_assist();
     }
+    update_qp_benchmark(now_us);
     write_log_if_needed(now_us);
 }
 

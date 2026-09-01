@@ -15,14 +15,23 @@ constexpr uint16_t FWL_PWM_MAX = 2000;
 
 }
 
+// 参数组选择开关：高位(>1700us)使用第二组 HGT2/DST2，其余位置或通道无效时用第一组。
+bool AP_Fly_Wheel_Leg::ground_jump_param_set2_selected() const
+{
+    const int8_t sel_channel = _ctrl_params.jump.set_select_channel.get();
+    if (sel_channel <= 0) {
+        return false;
+    }
+    return hal.rcin->read(sel_channel - 1) > 1700;
+}
+
 void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
 {
     const bool ground_mode = _wheel_control_mode == WheelControlMode_Ground;
     const bool rotors_armed = _motors != nullptr && _motors->armed();
     const int8_t jump_channel = _ctrl_params.jump.trigger_channel.get();
-    const int8_t step_channel = _ctrl_params.jump.step_trigger_channel.get();
     const bool jump_enabled = _ctrl_params.jump.enable.get() > 0 && !rc().in_rc_failsafe();
-    const bool jump_input_available = jump_enabled && (jump_channel > 0 || step_channel > 0);
+    const bool jump_input_available = jump_enabled && jump_channel > 0;
     if (!ground_mode || !rotors_armed || !jump_input_available) {
         if (_ground_jump_control_active || _ground_jump_state != GroundJumpState::Idle) {
             reset_ground_jump_wheel_pitch_integrators();
@@ -31,27 +40,21 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         _ground_jump_state = GroundJumpState::Idle;
         _ground_jump_throttle_start_ms = 0;
         _ground_jump_trigger_high = jump_enabled && jump_channel > 0 && hal.rcin->read(jump_channel - 1) > 1700;
-        _ground_jump_step_trigger_high = jump_enabled && step_channel > 0 && hal.rcin->read(step_channel - 1) > 1700;
-        _ground_jump_step_mode = false;
         _ground_jump_control_active = false;
         _ground_jump_rotor_boost_active = false;
         _ground_jump_takeoff_pitch_rad = 0.0f;
         _jump_energy_capture_active = false;
         yaw_target_valid = false;
+        _ground_jump_param_set2_latched = false;
         return;
     }
 
     const bool jump_trigger_high = jump_channel > 0 && hal.rcin->read(jump_channel - 1) > 1700;
-    const bool step_trigger_high = step_channel > 0 && hal.rcin->read(step_channel - 1) > 1700;
     const bool jump_trigger_rising = jump_trigger_high && !_ground_jump_trigger_high;
-    const bool step_trigger_rising = step_trigger_high && !_ground_jump_step_trigger_high;
     _ground_jump_trigger_high = jump_trigger_high;
-    _ground_jump_step_trigger_high = step_trigger_high;
-    const bool active_trigger_high = _ground_jump_step_mode ? step_trigger_high : jump_trigger_high;
 
-    if (!active_trigger_high && _ground_jump_state == GroundJumpState::Preload) {
+    if (!jump_trigger_high && _ground_jump_state == GroundJumpState::Preload) {
         _ground_jump_state = GroundJumpState::Idle;
-        _ground_jump_step_mode = false;
         _ground_jump_control_active = false;
         _ground_jump_takeoff_pitch_rad = 0.0f;
         _forward_pos_target_valid = false;
@@ -62,9 +65,8 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
 
     switch (_ground_jump_state) {
     case GroundJumpState::Idle:
-        if (jump_trigger_rising || step_trigger_rising) {
+        if (jump_trigger_rising) {
             reset_ground_jump_wheel_pitch_integrators();
-            _ground_jump_step_mode = step_trigger_rising;
             _ground_jump_control_active = false;
             _ground_jump_rotor_boost_active = false;
             _ground_jump_takeoff_pitch_rad = 0.0f;
@@ -77,8 +79,13 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
             _jump_energy_j = 0.0f;
             _jump_energy_peak_power_w = 0.0f;
             _jump_energy_capture_active = true;
+            // 预压瞬间锁存参数组选择，空中拨开关不影响本跳；播报本跳实际使用的高度/距离。
+            _ground_jump_param_set2_latched = ground_jump_param_set2_selected();
             GCS_SEND_TEXT(MAV_SEVERITY_INFO,
-                          _ground_jump_step_mode ? "[FWL] step preload" : "[FWL] jump preload");
+                          "[FWL] jump preload P%d H=%.2f D=%.2f",
+                          _ground_jump_param_set2_latched ? 2 : 1,
+                          (double)ground_jump_trajectory_height_m(),
+                          (double)ground_jump_trajectory_distance_m());
         }
         break;
 
@@ -90,7 +97,6 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
             if (!get_position_velocity_ne_m(pos_ne_m, vel_ne_m_s)
                 || !_ahrs->get_relative_position_D_origin(pos_d_m)) {
                 _ground_jump_state = GroundJumpState::Idle;
-                _ground_jump_step_mode = false;
                 _forward_pos_target_valid = false;
                 _jump_energy_capture_active = false;
                 GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "[FWL] jump trajectory EKF invalid");
@@ -106,8 +112,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
             _forward_pos_target_valid = false;
             yaw_target = _ahrs->yaw;
             yaw_target_valid = true;
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO,
-                          _ground_jump_step_mode ? "[FWL] step extend" : "[FWL] jump extend");
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump extend");
         }
         break;
     }
@@ -122,7 +127,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         break;
 
     case GroundJumpState::Hold:
-        if (!active_trigger_high && !_ground_jump_rotor_boost_active) {
+        if (!jump_trigger_high && !_ground_jump_rotor_boost_active) {
             _ground_jump_state = GroundJumpState::Return;
             _ground_jump_state_start_ms = now_ms;
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump return");
@@ -133,7 +138,6 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         if (now_ms - _ground_jump_state_start_ms >= (uint32_t)MAX(0, (int)_ctrl_params.jump.return_ms.get())) {
             _ground_jump_state = GroundJumpState::Idle;
             _ground_jump_throttle_start_ms = 0;
-            _ground_jump_step_mode = false;
             _ground_jump_takeoff_pitch_rad = 0.0f;
             yaw_target_valid = false;
             _jump_energy_capture_active = false;

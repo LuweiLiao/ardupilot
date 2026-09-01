@@ -230,8 +230,12 @@ public:
     // get the gyro filter rate in Hz
     uint16_t get_gyro_filter_hz(void) const { return _gyro_filter_cutoff; }
 
+    void set_gyro_filter_hz(uint16_t hz) { _gyro_filter_cutoff.set(hz); }
+
     // get the accel filter rate in Hz
     uint16_t get_accel_filter_hz(void) const { return _accel_filter_cutoff; }
+
+    void set_accel_filter_hz(uint16_t hz) { _accel_filter_cutoff.set(hz); }
 
 #if AP_INERTIALSENSOR_HARMONICNOTCH_ENABLED
     // setup the notch for throttle based tracking

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AP_Fly_Wheel_Leg_Param.h"
+#include "AP_Fly_Wheel_Leg_QP.h"
 #include <AP_AHRS/AP_AHRS_View.h>
 #include <AP_HAL/AP_HAL.h>
 #include <AP_HAL/AP_HAL_Boards.h>
@@ -23,7 +24,8 @@ class AP_Fly_Wheel_Leg_DamiaoCAN;
  * - 输出腿部舵机 PWM 和达妙 CAN 轮速命令
  * - 状态监控和调试
  */
-class AP_Fly_Wheel_Leg {
+class AP_Fly_Wheel_Leg
+{
 public:
     enum WheelControlMode : int8_t {
         WheelControlMode_Stop = 0,
@@ -65,6 +67,18 @@ public:
         float range_m;
     };
 
+    struct QPBenchmarkStats {
+        uint64_t last_report_us;
+        uint32_t runs;
+        uint32_t feasible_runs;
+        uint32_t total_us;
+        uint32_t max_us;
+        uint32_t late_runs;
+        uint32_t sequence;
+        uint32_t histogram[64];
+        AP_Fly_Wheel_Leg_QP::Output last_output;
+    };
+
     // 构造函数
     AP_Fly_Wheel_Leg();
 
@@ -78,93 +92,146 @@ public:
     void update();
 
     // Ground 档默认启用旋翼辅助，会让电机在地面进入推力输出状态，供 Copter 着陆检测识别该特殊工况。
-    bool ground_rotor_assist_active() const {
+    bool ground_rotor_assist_active() const
+    {
         return _wheel_control_mode == WheelControlMode_Ground;
     }
 
     // 当前是否处于飞轮腿 Ground 档。
-    bool ground_mode_active() const {
+    bool ground_mode_active() const
+    {
         return _wheel_control_mode == WheelControlMode_Ground;
     }
 
+    // 访问旋翼辅助/跳跃专用姿态参数组。
+    AP_Fly_Wheel_Leg_ATC_Params &ground_attitude_params()
+    {
+        return _ctrl_params.atc;
+    }
+
     // Ground 档轮腿控制中：不按“在地面/未起飞”(land_complete) 惯例清零旋翼角速度环积分
-    bool ground_preserve_rotor_integrator() const {
+    bool ground_preserve_rotor_integrator() const
+    {
         return _wheel_control_mode == WheelControlMode_Ground && _wheel_control_enabled;
     }
 
     // 消费跳跃落地或安全退出时产生的旋翼角速度积分清零请求。
-    bool consume_ground_jump_rotor_integrator_reset() {
+    bool consume_ground_jump_rotor_integrator_reset()
+    {
         const bool reset_pending = _ground_jump_rotor_integrator_reset_pending;
         _ground_jump_rotor_integrator_reset_pending = false;
         return reset_pending;
     }
 
     // 消费 Ground 换向、归中或重新起步时产生的旋翼 pitch 积分清零请求。
-    bool consume_ground_speed_rotor_pitch_integrator_reset() {
+    bool consume_ground_speed_rotor_pitch_integrator_reset()
+    {
         const bool reset_pending = _ground_speed_rotor_pitch_integrator_reset_pending;
         _ground_speed_rotor_pitch_integrator_reset_pending = false;
         return reset_pending;
     }
 
     // Ground 档旋翼 yaw 速率输入保持为零；跳跃时使用锁存航向角闭环。
-    float ground_rotor_yaw_rate_cd() const {
+    float ground_rotor_yaw_rate_cd() const
+    {
         return 0.0f;
     }
 
     // 仅伸腿起跳阶段启用旋翼航向角闭环。
-    bool ground_rotor_yaw_hold_active() const {
+    bool ground_rotor_yaw_hold_active() const
+    {
         return _wheel_control_mode == WheelControlMode_Ground
-            && _ground_jump_control_active
-            && _ground_jump_state == GroundJumpState::Extend
-            && yaw_target_valid;
+               && _ground_jump_control_active
+               && _ground_jump_state == GroundJumpState::Extend
+               && yaw_target_valid;
     }
 
     // Ground 档伸腿起跳时使用进入 Extend 瞬间锁存的航向角目标。
-    float ground_rotor_yaw_target_cd() const {
+    float ground_rotor_yaw_target_cd() const
+    {
         return degrees(yaw_target) * 100.0f;
     }
 
     // 正式起跳后由 Copter 原生位置控制器接管旋翼姿态和总油门。
-    bool ground_jump_trajectory_active() const {
+    bool ground_jump_trajectory_active() const
+    {
         return _wheel_control_mode == WheelControlMode_Ground
-            && _ground_jump_control_active
-            && (_ground_jump_state == GroundJumpState::Extend
-                || _ground_jump_state == GroundJumpState::Hold);
+               && _ground_jump_control_active
+               && (_ground_jump_state == GroundJumpState::Extend
+                   || _ground_jump_state == GroundJumpState::Hold);
     }
 
-    bool ground_step_jump_trajectory_active() const {
-        return ground_jump_trajectory_active() && _ground_jump_step_mode;
+    // 预压瞬间锁存了第二组参数时返回 HGT2/DST2，否则返回第一组。
+    float ground_jump_trajectory_distance_m() const
+    {
+        return _ground_jump_param_set2_latched ? _ctrl_params.jump.trajectory_distance2_m.get()
+                                               : _ctrl_params.jump.trajectory_distance_m.get();
     }
 
-    float ground_jump_trajectory_distance_m() const {
-        return _ctrl_params.jump.trajectory_distance_m.get();
+    float ground_jump_trajectory_height_m() const
+    {
+        return MAX(0.0f, _ground_jump_param_set2_latched
+                             ? _ctrl_params.jump.trajectory_height2_m.get()
+                             : _ctrl_params.jump.trajectory_height_m.get());
     }
 
-    float ground_jump_trajectory_height_m() const {
-        return MAX(0.0f, _ctrl_params.jump.trajectory_height_m.get());
+    // 伸腿弹射阶段时长（秒）；轨迹速度同步必须避开这段瞬态。
+    float ground_jump_extend_s() const
+    {
+        return MAX(0, _ctrl_params.jump.extend_ms.get()) * 0.001f;
     }
 
-    float ground_jump_throttle_ramp_down_s() const {
+    float ground_jump_throttle_ramp_down_s() const
+    {
         return MAX(0.05f, _ctrl_params.jump.throttle_ramp_down_ms.get() * 0.001f);
     }
 
-    float ground_jump_trajectory_accel_z_cmss() const {
+    float ground_jump_trajectory_accel_z_cmss() const
+    {
         return constrain_float(_ctrl_params.jump.trajectory_accel_z_cmss.get(), 50.0f, 750.0f);
     }
 
-    float ground_jump_throttle_ramp_trigger_descent_speed_cms() const {
+    float ground_jump_throttle_ramp_trigger_descent_speed_cms() const
+    {
         return constrain_float(_ctrl_params.jump.throttle_ramp_trigger_descent_speed_cms.get(), 0.0f, 100.0f);
     }
 
-    float ground_step_jump_height_trigger_cm() const {
-        return constrain_float(_ctrl_params.jump.step_height_trigger_cm.get(), 2.0f, 200.0f);
+    int8_t ground_jump_trajectory_mode() const
+    {
+        return (int8_t)constrain_int16(_ctrl_params.jump.trajectory_mode.get(), 0, 3);
     }
 
-    float ground_jump_touchdown_az_up_mss() const {
+    float ground_jump_surface_height_trigger_cm() const
+    {
+        return constrain_float(_ctrl_params.jump.surface_height_trigger_cm.get(), 2.0f, 200.0f);
+    }
+
+    // 表面事件确认后允许下降/刹车前需继续前飞的安全余量距离。
+    float ground_jump_clearance_forward_cm() const
+    {
+        return constrain_float(_ctrl_params.jump.clearance_forward_cm.get(), 0.0f, 200.0f);
+    }
+
+    float ground_jump_touchdown_az_up_mss() const
+    {
         return MAX(0.0f, _ctrl_params.flight.touchdown_az_up_ms2.get());
     }
 
-    bool get_downward_range_cm(float &range_cm) const {
+    // 触地轮扭矩判据阈值；0=禁用该判据。
+    float ground_jump_touchdown_torque_nm() const
+    {
+        return MAX(0.0f, _ctrl_params.jump.touchdown_torque_nm.get());
+    }
+
+    // 轮电机反馈扭矩（机体前进方向为正，N·m）；反馈不可用时保持 0。
+    float left_wheel_torque_nm() const { return _left_wheel_torque_nm; }
+    float right_wheel_torque_nm() const { return _right_wheel_torque_nm; }
+
+    // QP 力控是否正在接管轮扭矩和旋翼推力/俯仰力矩输出。
+    bool qp_force_control_engaged() const { return _qp_force_control_engaged; }
+
+    bool get_downward_range_cm(float &range_cm) const
+    {
         if (!_down_rf_healthy || !is_positive(_down_rf_cm_filt)) {
             return false;
         }
@@ -172,12 +239,14 @@ public:
         return true;
     }
 
-    void set_ground_jump_log_data(const GroundJumpLogData &data) {
+    void set_ground_jump_log_data(const GroundJumpLogData &data)
+    {
         _ground_jump_log_data = data;
         _ground_jump_log_valid = true;
     }
 
-    void clear_ground_jump_log_data() {
+    void clear_ground_jump_log_data()
+    {
         _ground_jump_log_valid = false;
     }
 
@@ -195,9 +264,18 @@ public:
     static const struct AP_Param::GroupInfo var_info[];
 
     // 硬件接口访问（供 Backend 使用）
-    AP_AHRS_View& get_ahrs() { return *_ahrs; }
-    AP_Motors&    get_motors() { return *_motors; }
-    RangeFinder&  get_rangefinder() { return *_rangefinder; }
+    AP_AHRS_View& get_ahrs()
+    {
+        return *_ahrs;
+    }
+    AP_Motors&    get_motors()
+    {
+        return *_motors;
+    }
+    RangeFinder&  get_rangefinder()
+    {
+        return *_rangefinder;
+    }
 
 private:
     // 硬件接口
@@ -233,6 +311,8 @@ private:
     float    _right_wheel_speed_body; // 右轮反馈，机体前进方向为正 (rad/s)
     float    _left_wheel_speed_cmd;   // 左轮命令，机体前进方向为正 (rad/s)
     float    _right_wheel_speed_cmd;  // 右轮命令，机体前进方向为正 (rad/s)
+    float    _left_wheel_torque_nm{0.0f};  // 左轮反馈扭矩，机体前进方向为正 (N·m)
+    float    _right_wheel_torque_nm{0.0f}; // 右轮反馈扭矩，机体前进方向为正 (N·m)
     float    _speed_error_integral;   // 速度环积分项状态
     float    _speed_output;           // 速度环输出，单位为目标俯仰角 (rad)
     float    _angle_output;           // 俯仰环输出，单位为等效目标轮速 (rad/s)
@@ -282,8 +362,6 @@ private:
     uint32_t _ground_jump_state_start_ms;
     uint32_t _ground_jump_throttle_start_ms;
     bool     _ground_jump_trigger_high;
-    bool     _ground_jump_step_trigger_high;
-    bool     _ground_jump_step_mode;
     bool     _ground_jump_control_active;
     bool     _ground_jump_rotor_boost_active;
     bool     _ground_jump_rotor_integrator_reset_pending;
@@ -294,6 +372,7 @@ private:
     float    _leg_height_target_pwm; // 当前腿高目标，单位 PWM；暂时没有腿长传感器时作为腿长曲线代理量
     GroundJumpLogData _ground_jump_log_data{};
     bool     _ground_jump_log_valid{false};
+    bool     _ground_jump_param_set2_latched{false}; // 预压瞬间锁存：本跳是否使用第二组 HGT2/DST2
 
     // 能量消耗统计：跳跃窗口和飞行(起飞)窗口分别独立累计，便于对比峰值功率短时冲击与长时间持续耗能。
     float    _batt_voltage_v;          // 电池瞬时电压 (V)
@@ -305,6 +384,25 @@ private:
     float    _flight_energy_j;         // 本次 Flight 档(起飞飞行)累计消耗能量 (J)，进入 Flight 档时清零
     float    _flight_energy_peak_power_w; // 本次 Flight 档窗口内的峰值功率 (W)
     void     update_energy_accounting(float dt_s);
+    bool     _qp_self_test_passed;
+    QPBenchmarkStats _qp_benchmark {};
+
+    // QP 力控状态（影子/接管两模式共用）
+    bool     _qp_force_control_engaged{false};   // 是否正在接管执行器
+    bool     _qp_output_valid{false};            // 已有至少一拍可行解
+    uint64_t _qp_last_solve_us{0};               // 上次 QP 求解时间
+    uint32_t _qp_infeasible_start_ms{0};         // 连续不可行起始时间
+    uint32_t _qp_last_status_ms{0};              // 1Hz 状态摘要节流
+    AP_Fly_Wheel_Leg_QP::Output _qp_last_output {}; // 最近一拍可行解 [Ft, Tr, Mr]
+    float    _qp_desired_force_x_n{0.0f};        // 期望前向力 F_x,d
+    float    _qp_desired_pitch_moment_nm{0.0f};  // 期望俯仰力矩 M_theta,d
+    float    _qp_normal_min_n{0.0f};             // 当前拍的 N_min（跳跃接触段按进度调度）
+    float    _qp_accel_down_mss{0.0f};           // 滤波后的竖直向下加速度
+    float    _qp_thrust_reference_n{0.0f};       // 推力参考（驾驶员油门映射）
+    float    _qp_pilot_thrust_n{0.0f};           // 驾驶员油门对应的物理推力
+    float    _qp_left_wheel_torque_cmd_nm{0.0f}; // 左轮扭矩命令（机体前进为正）
+    float    _qp_right_wheel_torque_cmd_nm{0.0f};// 右轮扭矩命令（机体前进为正）
+    LowPassFilterFloat _qp_accel_down_lpf;
 
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     AP_HAL::UARTDriver *_wheel_uart;
@@ -344,6 +442,7 @@ private:
     void     reset_wheel_air_state();
     void     update_wheel_air_state(bool wheel_control_enabled, bool flight_mode_active);
     void     update_ground_jump(uint32_t now_ms);
+    bool     ground_jump_param_set2_selected() const;
     void     reset_ground_jump_wheel_pitch_integrators();
     void     reset_ground_speed_command_integrators();
     float    get_ground_jump_height_target(float radio_height_pwm) const;
@@ -355,7 +454,14 @@ private:
     void     write_log_if_needed(uint64_t now_us);
     void     write_ground_jump_log(uint64_t now_us) const;
     void     write_energy_log(uint64_t now_us) const;
+    void     write_wheel_torque_log(uint64_t now_us) const;
     void     write_paper_log(uint64_t now_us) const;
+    void     update_qp_benchmark(uint64_t now_us);
+    void     write_qp_benchmark_log(uint64_t now_us);
+    void     reset_qp_benchmark(uint64_t now_us);
+    void     update_qp_force_control(uint64_t now_us, float dt_s);
+    void     reset_qp_force_control();
+    void     write_qp_control_log(uint64_t now_us) const;
     void     write_leg_pwm_outputs();
     float    get_body_wheel_speed();
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL

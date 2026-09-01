@@ -4,7 +4,8 @@
 #include <AP_HAL/AP_HAL_Boards.h>
 #include <AP_Param/AP_Param.h>
 
-class AP_Fly_Wheel_Leg_CHANNEL_Params {
+class AP_Fly_Wheel_Leg_CHANNEL_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
 
@@ -21,7 +22,8 @@ public:
     AP_Int8  right_leg_lift_channel;
 };
 
-class AP_Fly_Wheel_Leg_Damiao_Params {
+class AP_Fly_Wheel_Leg_Damiao_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
 
@@ -31,9 +33,11 @@ public:
     AP_Int8  right_id;
     AP_Float vel_max;
     AP_Int16 feedback_timeout_ms;
+    AP_Float torque_max;
 };
 
-class AP_Fly_Wheel_Leg_SYS_Params {
+class AP_Fly_Wheel_Leg_SYS_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
 
@@ -74,7 +78,8 @@ public:
 
 };
 
-class AP_Fly_Wheel_Leg_BAL_Params {
+class AP_Fly_Wheel_Leg_BAL_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_BAL_Params(void);
@@ -115,7 +120,8 @@ public:
     };
 };
 
-class AP_Fly_Wheel_Leg_ASSIST_PITCH_Params {
+class AP_Fly_Wheel_Leg_ASSIST_PITCH_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_ASSIST_PITCH_Params(void);
@@ -139,7 +145,8 @@ public:
     };
 };
 
-class AP_Fly_Wheel_Leg_XPOS_POS_Params {
+class AP_Fly_Wheel_Leg_XPOS_POS_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_XPOS_POS_Params(void);
@@ -150,7 +157,8 @@ public:
     AP_Float speed_max;
 };
 
-class AP_Fly_Wheel_Leg_XPOS_Params {
+class AP_Fly_Wheel_Leg_XPOS_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_XPOS_Params(void);
@@ -175,7 +183,8 @@ public:
     };
 };
 
-class AP_Fly_Wheel_Leg_LEG_Params {
+class AP_Fly_Wheel_Leg_LEG_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_LEG_Params(void);
@@ -201,7 +210,8 @@ public:
     };
 };
 
-class AP_Fly_Wheel_Leg_ROLL_Params {
+class AP_Fly_Wheel_Leg_ROLL_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_ROLL_Params(void);
@@ -226,7 +236,8 @@ public:
     };
 };
 
-class AP_Fly_Wheel_Leg_YAW_Params {
+class AP_Fly_Wheel_Leg_YAW_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_YAW_Params(void);
@@ -234,9 +245,11 @@ public:
     AP_Float turn_speed_limit;
     AP_Float yaw_p;
     AP_Float yaw_d;
+    AP_Int8  rotor_hold_enable;   // 站立时是否用旋翼闭环保持航向
 };
 
-class AP_Fly_Wheel_Leg_ASSIST_Params {
+class AP_Fly_Wheel_Leg_ASSIST_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_ASSIST_Params(void);
@@ -248,7 +261,8 @@ public:
     AP_Float pitch_limit_deg;
 };
 
-class AP_Fly_Wheel_Leg_FLIGHT_Params {
+class AP_Fly_Wheel_Leg_FLIGHT_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_FLIGHT_Params(void);
@@ -264,7 +278,8 @@ public:
     AP_Float rf_lpf_hz;
 };
 
-class AP_Fly_Wheel_Leg_JUMP_Params {
+class AP_Fly_Wheel_Leg_JUMP_Params
+{
 public:
     static const struct AP_Param::GroupInfo var_info[];
     AP_Fly_Wheel_Leg_JUMP_Params(void);
@@ -285,12 +300,89 @@ public:
     AP_Int16 throttle_ramp_down_ms;
     AP_Float trajectory_accel_z_cmss;
     AP_Float throttle_ramp_trigger_descent_speed_cms;
-    AP_Int8  step_trigger_channel;
-    AP_Float step_height_trigger_cm;
+    AP_Int8  trajectory_mode;
+    AP_Float surface_height_trigger_cm;
+    AP_Float clearance_forward_cm;
+
+    // 第二组跳跃轨迹参数（HGT2/DST2）：由 SEL_CH 开关高位选用，用于连续两跳(如地面→矮箱→高箱)
+    // 不开地面站切换参数；模式等其余参数两组共用。
+    AP_Int8  set_select_channel;
+    AP_Float trajectory_height2_m;
+    AP_Float trajectory_distance2_m;
+
+    // 触地轮扭矩判据阈值：下降阶段任一轮反馈扭矩持续超过该值即认定轮子已承重触地。
+    AP_Float touchdown_torque_nm;
 };
 
-class AP_Fly_Wheel_Leg_CTRL_Params {
+class AP_Fly_Wheel_Leg_QP_Params
+{
 public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_QP_Params(void);
+
+    AP_Int8 benchmark_enable;
+    AP_Int8 benchmark_runs;
+
+    // QP 力控接入：0=关闭 1=影子(只算只记) 2=力控接管(轮扭矩+旋翼推力/俯仰力矩)
+    AP_Int8  control_mode;
+    AP_Float mass_kg;              // 整机质量
+    AP_Float contact_arm_m;        // 接触点到质心的俯仰力臂(通常为负)
+    AP_Float friction_mu;          // 轮胎-地面摩擦系数
+    AP_Float traction_margin;      // 牵引利用率上限 rho_max
+    AP_Float normal_min_n;         // 地面模式最小法向力
+    AP_Float normal_eps_n;         // 跳跃离地时刻的法向力松弛终值
+    AP_Float thrust_contact_max_n; // 接触阶段总推力上限
+    AP_Float pitch_moment_max_nm;  // 旋翼差动俯仰力矩上限
+    AP_Float traction_max_n;       // 轮牵引力上限(= 2*轮扭矩上限/轮半径)
+    AP_Float thrust_full_n;        // 满油门整机总推力，用于推力归一化
+    AP_Float rotor_arm_x_m;        // 旋翼俯仰力臂(机臂长在 X 轴投影)
+    AP_Float wheel_torque_full_nm; // SITL 轮 PWM 满量程对应扭矩(须与 Gazebo tire_force_max 一致)
+    AP_Float yaw_torque_gain;      // 偏航差动扭矩增益 (N·m 每 rad/s 航向环输出)
+    AP_Float wrench_px;            // 期望力旋量: 前向位置误差增益 K_PX
+    AP_Float wrench_dx;            // 期望力旋量: 前向速度误差增益 K_DX
+    AP_Float wrench_pt;            // 期望力旋量: 俯仰角误差增益 K_Pθ
+    AP_Float wrench_dt;            // 期望力旋量: 俯仰角速度阻尼增益 K_Dθ
+};
+
+// 旋翼辅助平衡和跳跃专用姿态参数。
+// 标准 ATC_* 参数保留给普通飞行；本组参数默认值为当前轮腿调参值。
+class AP_Fly_Wheel_Leg_ATC_Params
+{
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_ATC_Params(void);
+
+    AP_Float angle_roll_p;
+    AP_Float angle_pitch_p;
+    AP_Float angle_yaw_p;
+    AP_Float accel_roll_max;
+    AP_Float accel_pitch_max;
+    AP_Float accel_yaw_max;
+    AP_Float input_tc;
+    AP_Int16 gyro_filter_hz;
+    AP_Int16 accel_filter_hz;
+
+    AC_PID rate_roll_pid {
+        AC_PID::Defaults{ .p = 0.15f, .i = 0.15f, .d = 0.001f, .ff = 0.0f,
+                          .imax = 0.5f, .filt_T_hz = 23.0f, .filt_E_hz = 0.0f,
+                          .filt_D_hz = 23.0f, .srmax = 0.0f, .srtau = 1.0f, .dff = 0.0f }
+    };
+    AC_PID rate_pitch_pid {
+        AC_PID::Defaults{ .p = 0.16f, .i = 0.15f, .d = 0.0f, .ff = 0.0f,
+                          .imax = 0.5f, .filt_T_hz = 23.0f, .filt_E_hz = 0.0f,
+                          .filt_D_hz = 23.0f, .srmax = 0.0f, .srtau = 1.0f, .dff = 0.0f }
+    };
+    AC_PID rate_yaw_pid {
+        AC_PID::Defaults{ .p = 0.32f, .i = 0.018f, .d = 0.0f, .ff = 0.0f,
+                          .imax = 0.5f, .filt_T_hz = 23.0f, .filt_E_hz = 2.0f,
+                          .filt_D_hz = 0.0f, .srmax = 0.0f, .srtau = 1.0f, .dff = 0.0f }
+    };
+};
+
+class AP_Fly_Wheel_Leg_CTRL_Params
+{
+public:
+    AP_Fly_Wheel_Leg_ATC_Params   atc;
     AP_Fly_Wheel_Leg_BAL_Params    balance;
     AP_Fly_Wheel_Leg_ASSIST_PITCH_Params assist_pitch;
     AP_Fly_Wheel_Leg_XPOS_Params   xpos;
@@ -300,4 +392,5 @@ public:
     AP_Fly_Wheel_Leg_ASSIST_Params assist;
     AP_Fly_Wheel_Leg_FLIGHT_Params flight;
     AP_Fly_Wheel_Leg_JUMP_Params   jump;
+    AP_Fly_Wheel_Leg_QP_Params     qp;
 };

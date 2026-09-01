@@ -1,5 +1,70 @@
 #include "Copter.h"
 
+namespace {
+bool fwl_ground_profile_active;
+uint16_t fwl_standard_gyro_filter_hz;
+uint16_t fwl_standard_accel_filter_hz;
+
+void apply_fwl_pid(AC_PID &pid, AC_PID &source)
+{
+    pid.set_kP(source.kP().get());
+    pid.set_kI(source.kI().get());
+    pid.set_kD(source.kD().get());
+    pid.set_ff(source.ff().get());
+    pid.set_imax(source.imax());
+    pid.set_pdmax(source.pdmax());
+    pid.set_filt_T_hz(source.filt_T_hz().get());
+    pid.set_filt_E_hz(source.filt_E_hz().get());
+    pid.set_filt_D_hz(source.filt_D_hz().get());
+    pid.set_slew_limit(source.slew_limit().get());
+    pid.set_kDff(source.kDff().get());
+}
+
+void apply_fwl_ground_attitude(AC_AttitudeControl &attitude_control,
+                               AP_Fly_Wheel_Leg &flywheel_leg,
+                               AP_InertialSensor &ins)
+{
+    AP_Fly_Wheel_Leg_ATC_Params &params = flywheel_leg.ground_attitude_params();
+    attitude_control.get_angle_roll_p().set_kP(params.angle_roll_p.get());
+    attitude_control.get_angle_pitch_p().set_kP(params.angle_pitch_p.get());
+    attitude_control.get_angle_yaw_p().set_kP(params.angle_yaw_p.get());
+    attitude_control.set_accel_roll_max_cdss(params.accel_roll_max.get());
+    attitude_control.set_accel_pitch_max_cdss(params.accel_pitch_max.get());
+    attitude_control.set_accel_yaw_max_cdss(params.accel_yaw_max.get());
+    attitude_control.set_input_tc(params.input_tc.get());
+    ins.set_gyro_filter_hz(params.gyro_filter_hz.get());
+    ins.set_accel_filter_hz(params.accel_filter_hz.get());
+    apply_fwl_pid(attitude_control.get_rate_roll_pid(), params.rate_roll_pid);
+    apply_fwl_pid(attitude_control.get_rate_pitch_pid(), params.rate_pitch_pid);
+    apply_fwl_pid(attitude_control.get_rate_yaw_pid(), params.rate_yaw_pid);
+}
+
+void update_fwl_attitude_profile(AC_AttitudeControl &attitude_control,
+                                 AP_Fly_Wheel_Leg &flywheel_leg,
+                                 AP_InertialSensor &ins)
+{
+    const bool ground_profile_required = flywheel_leg.ground_mode_active();
+    if (ground_profile_required == fwl_ground_profile_active) {
+        return;
+    }
+    if (ground_profile_required) {
+        fwl_standard_gyro_filter_hz = ins.get_gyro_filter_hz();
+        fwl_standard_accel_filter_hz = ins.get_accel_filter_hz();
+        apply_fwl_ground_attitude(attitude_control, flywheel_leg, ins);
+    } else {
+        AP_Param::load_object_from_eeprom(&attitude_control, copter.get_attitude_control_var_info());
+        ins.set_gyro_filter_hz(fwl_standard_gyro_filter_hz);
+        ins.set_accel_filter_hz(fwl_standard_accel_filter_hz);
+    }
+    attitude_control.reset_rate_controller_I_terms();
+    attitude_control.get_rate_roll_pid().reset_filter();
+    attitude_control.get_rate_pitch_pid().reset_filter();
+    attitude_control.get_rate_yaw_pid().reset_filter();
+    fwl_ground_profile_active = ground_profile_required;
+}
+
+}
+
 /*
  * High level calls to set and update flight modes logic for individual
  * flight modes is in control_acro.cpp, control_stabilize.cpp, etc
@@ -408,6 +473,7 @@ void Copter::update_flight_mode()
 #if AP_RANGEFINDER_ENABLED
     surface_tracking.invalidate_for_logging();  // invalidate surface tracking alt, flight mode will set to true if used
 #endif
+    update_fwl_attitude_profile(*attitude_control, flywheel_leg, ins);
     const bool apply_landed_gain = copter.ap.land_complete && !copter.flywheel_leg.ground_preserve_rotor_integrator();
     attitude_control->landed_gain_reduction(apply_landed_gain); // Adjust gains when landed to attenuate ground oscillation
 

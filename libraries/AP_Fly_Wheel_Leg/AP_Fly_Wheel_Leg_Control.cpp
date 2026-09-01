@@ -127,10 +127,14 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
     if (speed_loop_enabled && speed_dt_us >= FWL_SPEED_LOOP_PERIOD_US) {
         const float speed_dt = constrain_float(speed_dt_us * 1.0e-6f, 0.001f, 0.1f);
         _state.last_speed_loop_us = now_us;
+        // Flight 模式（地面待起飞/刚落地）冻结速度环积分。344 号日志：旋翼一升油门，
+        // 轮速出现持续小偏差，I 项无界积分把俯仰目标一路拉到 -87°，平衡环忠实追踪
+        // 目标把机身压到前倾倒地。地面待起飞阶段轮速存在稳态偏差是正常的，不应积分。
+        const bool flight_speed_i_hold = _wheel_control_mode == WheelControlMode_Flight;
         _speed_output = _ctrl_params.balance.speed_pid.update_all(wheel_speed_target,
                         wheel_speed_rad_s,
                         speed_dt,
-                        hold_integrator);
+                        hold_integrator || flight_speed_i_hold);
     } else if (!speed_loop_enabled) {
         _ctrl_params.balance.speed_pid.reset_I();
         _ctrl_params.balance.speed_pid.reset_filter();
@@ -176,7 +180,15 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         _ctrl_params.xpos.velocity_pid.reset_I();
         _ctrl_params.xpos.velocity_pid.reset_filter();
         _xpos_loop_active = false;
-        pitch_target = -_speed_output;
+        // 速度环输出必须限幅后才能作为俯仰目标（原先无限幅，见上方 344 号日志注释）。
+        // Flight 模式在地面只需要小倾角保持平衡，进一步收紧到 ±5°，防止旋翼扰动下
+        // 速度环把机身压倒；Ground 模式沿用平衡俯仰限幅参数。
+        const float speed_pitch_limit_deg = (_wheel_control_mode == WheelControlMode_Flight)
+                                            ? MIN(5.0f, active_pitch_limit_deg)
+                                            : active_pitch_limit_deg;
+        pitch_target = constrain_float(-_speed_output,
+                                       -radians(speed_pitch_limit_deg),
+                                       radians(speed_pitch_limit_deg));
     }
 
     const float pitch_error = degrees(pitch_target - pitch_rad);
@@ -205,6 +217,23 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
                          safe_dt,
                          wheel_pitch_integrator_hold);
     _angle_output = _pitch_rate_p_term;
+
+    if (jump_pitch_control_active && _ground_jump_state == GroundJumpState::Hold) {
+        // 空中（收腿等待落地）阶段轮速预匹配机体前向地速，类似飞机起落架预旋。
+        // 335 号日志：空中仍由俯仰平衡环驱动轮子，触地前机体 +0.2m/s 前飞而轮子被
+        // 指令到 -11.7rad/s 倒转，轮胎接地瞬间摩擦猛拽轮轴，机身绕轮轴前甩到 -22.6°，
+        // 平衡环饱和输出才拉回来，之后打杆姿态自然控不住。轮速与地速匹配后触地无
+        // 相对滑动，落地即平滑滚动，平衡控制接管时几乎无初始扰动。
+        Vector3f vel_ned_m_s;
+        const float wheel_radius_m = MAX(0.01f, 0.5e-3f * _sys_params.WHEEL_DIAMETER.get());
+        if (_ahrs->get_velocity_NED(vel_ned_m_s)) {
+            const float forward_speed_m_s = vel_ned_m_s.x * cosf(_ahrs->yaw)
+                                            + vel_ned_m_s.y * sinf(_ahrs->yaw);
+            _angle_output = forward_speed_m_s / wheel_radius_m;
+        } else {
+            _angle_output = 0.0f;
+        }
+    }
 
     if (jump_pitch_control_active) {
         _wheel_pitch_gain = 1.0f;
@@ -383,6 +412,15 @@ bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, 
         _ctrl_params.xpos.velocity_pid.reset_filter();
         _xpos_loop_active = false;
         return false;
+    }
+
+    // 倒地/扶正阶段(大俯仰)不锁存位置目标: 躺倒时轮子滑行会积累数米陈旧误差,
+    // 站直瞬间位置环会全速回追导致倾覆。站直后从当前位置重新闭环。
+    if (fabsf(pitch) > radians(15.0f)) {
+        _forward_pos_target_valid = false;
+        _xpos_loop_active = false;
+        target_rad = 0.0f;
+        return true;
     }
 
     const float wheel_speed_limit_rad_s = MAX(0.0f, _ctrl_params.balance.speed_limit.get());

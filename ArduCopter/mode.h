@@ -1664,12 +1664,13 @@ private:
 
     void run_fwl_ground_stabilize(float target_roll, float target_yaw_rate);
     bool run_fwl_ground_jump_trajectory(float ground_rotor_throttle);
-    bool run_fwl_ground_step_jump_trajectory(float ground_rotor_throttle);
     void reset_fwl_ground_jump_trajectory();
     float get_fwl_ground_linear_throttle() const;
 
     bool     _fwl_jump_trajectory_running{false};
     uint32_t _fwl_jump_trajectory_start_ms{0};
+    // 腿部弹射速度同步累计的轨迹时钟前移量：使目标速度曲线从与实际垂直速度匹配的进度点开始跟踪。
+    float    _fwl_jump_time_shift_s{0.0f};
     Vector3f _fwl_jump_trajectory_origin_cm{};
     float    _fwl_jump_trajectory_heading_rad{0.0f};
     float    _fwl_jump_trajectory_duration_s{0.0f};
@@ -1678,20 +1679,41 @@ private:
     bool     _fwl_jump_horizontal_inertial_active{false};
     bool     _fwl_jump_throttle_ramp_active{false};
     uint32_t _fwl_jump_throttle_ramp_start_ms{0};
-    float    _fwl_jump_throttle_ramp_start{0.0f};
+    // 下降触发瞬间锁存的实际垂直速度（仅取下落分量）：下降目标速度从该值开始混合，
+    // 避免从轨迹前馈零速度混合导致先把自然下落刹停、在空中悬停后再缓慢下沉。
+    float    _fwl_jump_descent_start_vel_cms{0.0f};
+    // 自管理的刹车速度/位置目标（NE 平面）：绕开 PSC_JERK_XY 整形，以恒定减速度
+    // 把水平速度线性压到零；速度归零后位置目标冻结，自动转为位置保持防止继续前飘。
+    Vector2f _fwl_jump_brake_vel_ne_cms{};
+    Vector2p _fwl_jump_brake_pos_ne_cm{};
+    // 接近落地表面后才开始的油门平滑淡出阶段，替代原先固定计时到点直接断油门的阶跃行为。
+    bool     _fwl_jump_throttle_fade_active{false};
+    uint32_t _fwl_jump_throttle_fade_start_ms{0};
+    // 下降阶段前向速度闭环刹车，把过峰后的惯性前飘速度平滑刹到零。
+    bool     _fwl_jump_forward_brake_active{false};
+    // 刹车完成标志：水平速度已刹到阈值以下，之后释放 XY 闭环、只保持水平姿态下降。
+    bool     _fwl_jump_forward_brake_complete{false};
+    // 刹车完成时刻：下降前额外等待固定的姿态回平时间，保证触地时 pitch 已归零。
+    uint32_t _fwl_jump_brake_complete_ms{0};
     float    _fwl_jump_ground_throttle{0.0f};
     bool     _fwl_ground_rotor_height_reference_valid{false};
     float    _fwl_ground_rotor_height_reference_cm{0.0f};
-    bool     _fwl_step_jump_range_reference_valid{false};
-    float    _fwl_step_jump_range_reference_cm{0.0f};
-    uint32_t _fwl_step_jump_surface_stable_start_ms{0};
-    bool     _fwl_step_jump_braking_active{false};
-    float    _fwl_step_jump_surface_height_cm{0.0f};
-    float    _fwl_step_jump_predicted_range_cm{0.0f};
-    uint32_t _fwl_step_jump_range_predict_ms{0};
-    uint32_t _fwl_step_jump_stopped_start_ms{0};
-    bool     _fwl_step_jump_safe_position_valid{false};
-    Vector2f _fwl_step_jump_safe_position_ne_cm{};
+    // 跳跃统一触地检测的起跳参考和当前候选落地表面距离。
+    bool     _fwl_jump_range_reference_valid{false};
+    float    _fwl_jump_range_reference_cm{0.0f};
+    float    _fwl_jump_landing_range_cm{0.0f};
+    uint32_t _fwl_jump_surface_stable_start_ms{0};
+    bool     _fwl_jump_surface_event_seen{false};
+    bool     _fwl_jump_descent_ready{false};
+    // 表面事件确认后的前向安全余量：记录确认瞬间的前向位置，再前飞 FWL_JMP_CLR_CM 才允许下降。
+    bool     _fwl_jump_clearance_pending{false};
+    float    _fwl_jump_clearance_start_cm{0.0f};
+    // 触地运动证据：下降阶段锁存的接触冲击，以及持续命令下降却保持静止的计时起点。
+    bool     _fwl_jump_impact_seen{false};
+    uint32_t _fwl_jump_touchdown_still_start_ms{0};
+    // 触地扭矩证据：轮扭矩持续超阈值的计时起点，以及锁存的承重触地判定。
+    uint32_t _fwl_jump_wheel_torque_start_ms{0};
+    bool     _fwl_jump_wheel_contact_seen{false};
 
 };
 

@@ -178,6 +178,11 @@
 
 class Copter : public AP_Vehicle {
 public:
+    // 返回姿态控制参数表，供 FWL 在模式切换时重新加载标准 ATC 参数。
+    const struct AP_Param::GroupInfo *get_attitude_control_var_info() const
+    {
+        return attitude_control_var_info;
+    }
     friend class GCS_MAVLINK_Copter;
     friend class GCS_Copter;
     friend class AP_Rally_Copter;

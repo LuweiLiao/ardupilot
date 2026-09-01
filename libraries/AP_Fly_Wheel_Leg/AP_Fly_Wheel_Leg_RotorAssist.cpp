@@ -30,13 +30,26 @@ float AP_Fly_Wheel_Leg::map_ground_rotor_throttle(float throttle_in)
         }
     }
     max_throttle = constrain_float(max_throttle, 0.0f, 1.0f);
-    return throttle * max_throttle;
+    const float mapped_throttle = throttle * max_throttle;
+    // 捕获驾驶员油门对应的物理推力，作为 QP 的推力参考（旋翼卸载量由油门杆决定）
+    _qp_pilot_thrust_n = mapped_throttle * MAX(0.0f, _ctrl_params.qp.thrust_full_n.get());
+    if (_qp_force_control_engaged) {
+        // QP 接管：总油门直接由 QP 推力解归一化生成
+        const float thrust_full_n = MAX(1.0f, _ctrl_params.qp.thrust_full_n.get());
+        return constrain_float(_qp_last_output.thrust_n / thrust_full_n, 0.0f, 1.0f);
+    }
+    return mapped_throttle;
 }
 
 float AP_Fly_Wheel_Leg::ground_rotor_pitch_target_cd() const
 {
     if (_wheel_control_mode != WheelControlMode_Ground) {
         return 0.0f;
+    }
+
+    if (_qp_force_control_engaged) {
+        // QP 接管：俯仰力矩由 Mr 直接注入混控，姿态环目标锁当前俯仰角使其误差归零
+        return degrees(pitch) * 100.0f;
     }
 
     const float error_gain = constrain_float(_ctrl_params.assist.pitch_error_gain.get(), 0.0f, 1.0f);
@@ -56,7 +69,9 @@ void AP_Fly_Wheel_Leg::apply_rotor_ground_assist()
         return;
     }
 
-    if (_motors->get_throttle() > 0.0f) {
+    const bool qp_thrust_pending = _qp_force_control_engaged
+                                   && (_qp_thrust_reference_n > 0.1f || _qp_last_output.thrust_n > 0.1f);
+    if (_motors->get_throttle() > 0.0f || qp_thrust_pending) {
         _motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
     }
 }
@@ -87,12 +102,37 @@ void AP_Fly_Wheel_Leg::limit_rotor_ground_thrust(float *thrust, uint8_t num_moto
         }
     }
     _rotor_thrust_sum_raw = thrust_sum;
-    for (uint8_t i = 0; i < rotor_count; i++) {
-        if (i < ARRAY_SIZE(_rotor_thrust_limited)) {
-            _rotor_thrust_limited[i] = _rotor_thrust_raw[i];
+
+    // QP 力控接管：俯仰力矩 Mr 按混控俯仰因子直接注入每桨推力。
+    // 归一化推力 1.0 对应单桨物理推力 T_full/4，注入量 p 满足
+    // Mr = p * (T_full/4) * d_x * SUM|pitch_factor|。
+    if (_qp_force_control_engaged && _motors != nullptr) {
+        const float thrust_full_n = MAX(1.0f, _ctrl_params.qp.thrust_full_n.get());
+        const float rotor_arm_x_m = MAX(0.01f, _ctrl_params.qp.rotor_arm_x_m.get());
+        float pitch_factor_abs_sum = 0.0f;
+        for (uint8_t i = 0; i < rotor_count; i++) {
+            pitch_factor_abs_sum += fabsf(_motors->get_pitch_factor(i));
+        }
+        if (pitch_factor_abs_sum > 0.01f) {
+            const float moment_per_unit = (thrust_full_n / (float)rotor_count)
+                                          * rotor_arm_x_m * pitch_factor_abs_sum;
+            const float pitch_cmd = _qp_last_output.pitch_moment_nm / moment_per_unit;
+            for (uint8_t i = 0; i < rotor_count; i++) {
+                thrust[i] = constrain_float(thrust[i] + _motors->get_pitch_factor(i) * pitch_cmd,
+                                            0.0f, 1.0f);
+            }
         }
     }
-    _rotor_thrust_sum_limited = thrust_sum;
+
+    float thrust_sum_limited = 0.0f;
+    for (uint8_t i = 0; i < rotor_count; i++) {
+        const float limited_thrust = MAX(0.0f, thrust[i]);
+        thrust_sum_limited += limited_thrust;
+        if (i < ARRAY_SIZE(_rotor_thrust_limited)) {
+            _rotor_thrust_limited[i] = limited_thrust;
+        }
+    }
+    _rotor_thrust_sum_limited = thrust_sum_limited;
 }
 
 void AP_Fly_Wheel_Leg::inhibit_rotor_outputs()

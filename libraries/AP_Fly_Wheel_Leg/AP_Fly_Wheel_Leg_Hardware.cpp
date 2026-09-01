@@ -80,17 +80,21 @@ float AP_Fly_Wheel_Leg::get_body_wheel_speed()
     if (_damiao_can != nullptr) {
         if (_damiao_can->healthy(0)) {
             _left_wheel_speed_body = (float)tire_l_dir * _damiao_can->get_velocity(0);
+            _left_wheel_torque_nm  = (float)tire_l_dir * _damiao_can->get_torque(0);
             wheel_speed_sum += _left_wheel_speed_body;
             wheel_count++;
         } else {
             _left_wheel_speed_body = 0.0f;
+            _left_wheel_torque_nm  = 0.0f;
         }
         if (_damiao_can->healthy(1)) {
             _right_wheel_speed_body = (float)tire_r_dir * _damiao_can->get_velocity(1);
+            _right_wheel_torque_nm  = (float)tire_r_dir * _damiao_can->get_torque(1);
             wheel_speed_sum += _right_wheel_speed_body;
             wheel_count++;
         } else {
             _right_wheel_speed_body = 0.0f;
+            _right_wheel_torque_nm  = 0.0f;
         }
     }
 #endif

@@ -10,6 +10,7 @@ class AP_Fly_Wheel_Leg_DamiaoCAN : public CANSensor {
 public:
     struct MotorState {
         float    velocity_rad_s = 0.0f;
+        float    torque_nm      = 0.0f;
         uint32_t last_update_ms = 0;
         bool     seen           = false;
     };
@@ -24,6 +25,7 @@ public:
 
     bool  healthy(uint8_t motor_index) const;
     float get_velocity(uint8_t motor_index) const;
+    float get_torque(uint8_t motor_index) const;
 
 private:
     static constexpr uint8_t motor_count = 2;

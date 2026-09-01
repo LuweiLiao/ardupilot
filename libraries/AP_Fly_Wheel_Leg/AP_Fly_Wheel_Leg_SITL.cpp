@@ -60,6 +60,15 @@ float AP_Fly_Wheel_Leg::update_yaw_turn_output(float dt_s)
         return 0.0f;
     }
 
+    // 倒地/扶正阶段不做航向保持: 大俯仰下轮差速只会消耗平衡权威,
+    // 且锁存的旧航向会在起立瞬间产生大误差满幅差速。站直后再闭环。
+    if (fabsf(pitch) > radians(15.0f)) {
+        yaw_target       = yaw;
+        yaw_target_valid = true;
+        _yaw_turn_output = 0.0f;
+        return 0.0f;
+    }
+
     const float safe_dt = constrain_float(dt_s, 0.001f, 0.1f);
     const float yaw_rate_target = get_radio_yaw_rate_target();
 
@@ -239,11 +248,28 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
 
 void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)
 {
-    const int8_t tire_l_dir            = _sys_params.TIRE_L_DIR.get();
-    const int8_t tire_r_dir            = _sys_params.TIRE_R_DIR.get();
-    const float  left_motor_speed_cmd  = _left_wheel_speed_cmd * (float)tire_l_dir;
-    const float  right_motor_speed_cmd = _right_wheel_speed_cmd * (float)tire_r_dir;
-    const float  speed_limit           = _damiao_params.vel_max.get();
+    const int8_t tire_l_dir = _sys_params.TIRE_L_DIR.get();
+    const int8_t tire_r_dir = _sys_params.TIRE_R_DIR.get();
+
+    // QP 力控接管：轮通道直接发扭矩。Gazebo 侧 tire 通道本就按
+    // (pwm-1500)/500 * tire_force_max 解释为关节扭矩，量程由 FWL_QP_WTQMX 对齐。
+    if (_qp_force_control_engaged && wheel_output_enabled) {
+        const float torque_full_nm = MAX(0.1f, _ctrl_params.qp.wheel_torque_full_nm.get());
+        const auto torque_to_pwm = [torque_full_nm](float torque_nm) {
+            const float norm = constrain_float(torque_nm / torque_full_nm, -1.0f, 1.0f);
+            const int16_t pwm = (int16_t)lrintf((float)FWL_PWM_MIDDLE + norm * (float)(FWL_PWM_MAX - FWL_PWM_MIDDLE));
+            return (uint16_t)constrain_int16(pwm, FWL_PWM_MIN, FWL_PWM_MAX);
+        };
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l,
+                                     torque_to_pwm(_qp_left_wheel_torque_cmd_nm * (float)tire_l_dir));
+        SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_r,
+                                     torque_to_pwm(_qp_right_wheel_torque_cmd_nm * (float)tire_r_dir));
+        return;
+    }
+
+    const float left_motor_speed_cmd  = _left_wheel_speed_cmd * (float)tire_l_dir;
+    const float right_motor_speed_cmd = _right_wheel_speed_cmd * (float)tire_r_dir;
+    const float speed_limit           = _damiao_params.vel_max.get();
 
     SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_tire_l,
                                  wheel_output_enabled ? wheel_speed_cmd_to_pwm(left_motor_speed_cmd, speed_limit) : FWL_PWM_MIDDLE);

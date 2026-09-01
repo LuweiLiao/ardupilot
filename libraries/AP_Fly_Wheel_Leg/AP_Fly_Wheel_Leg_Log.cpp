@@ -20,6 +20,8 @@ void AP_Fly_Wheel_Leg::write_log_if_needed(uint64_t now_us)
         write_ground_jump_log(now_us);
         write_energy_log(now_us);
         write_paper_log(now_us);
+        write_wheel_torque_log(now_us);
+        write_qp_benchmark_log(now_us);
         write_log(now_us);
     }
 }
@@ -87,6 +89,24 @@ void AP_Fly_Wheel_Leg::write_paper_log(uint64_t now_us) const
                        _rotor_thrust_sum_limited,
                        _leg_height_target_pwm,
                        jump_valid ? 1.0f : 0.0f);
+#else
+    (void)now_us;
+#endif
+}
+
+// 轮电机扭矩/转速反馈日志：TqL/TqR 为达妙反馈扭矩(N·m)，VL/VR 为轮速反馈(rad/s)，
+// 均已按 TIRE_*_DIR 转成机体前进方向为正，可直接相乘得到单轮机械功率。
+void AP_Fly_Wheel_Leg::write_wheel_torque_log(uint64_t now_us) const
+{
+#if HAL_LOGGING_ENABLED
+    AP::logger().Write("FWLT",
+                       "TimeUS,TqL,TqR,VL,VR",
+                       "Qffff",
+                       now_us,
+                       _left_wheel_torque_nm,
+                       _right_wheel_torque_nm,
+                       _left_wheel_speed_body,
+                       _right_wheel_speed_body);
 #else
     (void)now_us;
 #endif
