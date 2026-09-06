@@ -122,6 +122,15 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
             _ground_jump_state = GroundJumpState::Hold;
             _ground_jump_state_start_ms = now_ms;
             yaw_target_valid = false;
+            if (ground_jump_trajectory_mode() == 0) {
+                // 最简跳跃：蹬腿窗口结束即退出跳跃控制，空中与落地全部交回常规平衡控制。
+                _ground_jump_control_active = false;
+                _ground_jump_rotor_boost_active = false;
+                _ground_jump_takeoff_pitch_rad = 0.0f;
+                _forward_pos_target_valid = false;
+                reset_ground_jump_wheel_pitch_integrators();
+                _ground_jump_rotor_integrator_reset_pending = true;
+            }
             GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] jump hold");
         }
         break;

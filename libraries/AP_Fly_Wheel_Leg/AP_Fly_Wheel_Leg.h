@@ -153,12 +153,23 @@ public:
     }
 
     // 正式起跳后由 Copter 原生位置控制器接管旋翼姿态和总油门。
+    // 模式 0（最简跳跃）不做轨迹跟踪，永远不激活轨迹控制器。
     bool ground_jump_trajectory_active() const
     {
         return _wheel_control_mode == WheelControlMode_Ground
                && _ground_jump_control_active
+               && ground_jump_trajectory_mode() != 0
                && (_ground_jump_state == GroundJumpState::Extend
                    || _ground_jump_state == GroundJumpState::Hold);
+    }
+
+    // 最简跳跃（模式 0）：蹬腿窗口内直接增大旋翼油门，无轨迹跟踪。
+    bool ground_jump_simple_boost_active() const
+    {
+        return _wheel_control_mode == WheelControlMode_Ground
+               && _ground_jump_control_active
+               && _ground_jump_state == GroundJumpState::Extend
+               && ground_jump_trajectory_mode() == 0;
     }
 
     // 预压瞬间锁存了第二组参数时返回 HGT2/DST2，否则返回第一组。

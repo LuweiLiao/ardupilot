@@ -230,13 +230,13 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: ms
     // @Range: 0 3000
     AP_GROUPINFO("RET_MS", 7, AP_Fly_Wheel_Leg_JUMP_Params, return_ms, 250),
-    // @Description: 原地起跳伸腿阶段旋翼辅助油门覆盖开关
+    // @Description: 原地起跳伸腿阶段旋翼辅助油门覆盖开关；MODE=0 最简跳跃时无需此开关，蹬腿窗口固定输出 EXT_THR
     // @Values: 0:Disabled,1:Enabled
     AP_GROUPINFO("THR_EN", 8, AP_Fly_Wheel_Leg_JUMP_Params, extend_throttle_enable, 0),
-    // @Description: 原地起跳伸腿阶段的旋翼辅助最大油门；需要 THR_EN=1 才生效
+    // @Description: 原地起跳伸腿阶段的旋翼油门；MODE=0 时为蹬腿窗口直接输出的固定油门，其余模式为辅助油门上限（需 THR_EN=1）
     // @Range: 0 1
     AP_GROUPINFO("EXT_THR", 9, AP_Fly_Wheel_Leg_JUMP_Params, extend_throttle, 0.0f),
-    // @Description: 从进入伸腿阶段开始的旋翼辅助油门覆盖持续时间；0=整个 Extend 阶段
+    // @Description: 从进入伸腿阶段开始的旋翼油门覆盖持续时间；0=整个 Extend 阶段
     // @Units: ms
     // @Range: 0 3000
     AP_GROUPINFO("THR_MS", 10, AP_Fly_Wheel_Leg_JUMP_Params, extend_throttle_ms, 0),
@@ -267,8 +267,8 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: cm/s
     // @Range: 0 100
     AP_GROUPINFO("DN_VZ", 24, AP_Fly_Wheel_Leg_JUMP_Params, throttle_ramp_trigger_descent_speed_cms, 10.0f),
-    // @Description: 统一跳跃轨迹模式；0=垂直跳跃（忽略 DIST，原地起跳原地落），1=越障，2=跳高台，3=跳坑
-    // @Values: 0:Vertical,1:Obstacle,2:Platform,3:Pit
+    // @Description: 统一跳跃轨迹模式；0=最简跳跃（无轨迹跟踪，蹬腿窗口直接输出 EXT_THR 固定油门），1=越障，2=跳高台，3=跳坑
+    // @Values: 0:SimpleBoost,1:Obstacle,2:Platform,3:Pit
     AP_GROUPINFO("MODE", 25, AP_Fly_Wheel_Leg_JUMP_Params, trajectory_mode, 1),
     // @Description: 统一跳跃过程中判定下方表面高度发生变化的最小高度
     // @Units: cm

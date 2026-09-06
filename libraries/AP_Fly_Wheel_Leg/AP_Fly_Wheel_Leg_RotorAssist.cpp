@@ -23,9 +23,17 @@ float AP_Fly_Wheel_Leg::map_ground_rotor_throttle(float throttle_in)
     float max_throttle = _ctrl_params.assist.max_stand_throttle.get();
     const bool jump_throttle_active = _ground_jump_control_active
                                       && _ground_jump_state == GroundJumpState::Extend;
-    if (jump_throttle_active && _ground_jump_throttle_start_ms != 0U && _ctrl_params.jump.extend_throttle_enable.get() > 0) {
+    if (jump_throttle_active && _ground_jump_throttle_start_ms != 0U) {
         const uint32_t throttle_ms = (uint32_t)MAX(0, (int)_ctrl_params.jump.extend_throttle_ms.get());
-        if (throttle_ms == 0U || AP_HAL::millis() - _ground_jump_throttle_start_ms < throttle_ms) {
+        const bool in_boost_window = throttle_ms == 0U
+                                     || AP_HAL::millis() - _ground_jump_throttle_start_ms < throttle_ms;
+        if (in_boost_window && ground_jump_trajectory_mode() == 0) {
+            // 最简跳跃（模式 0）：蹬腿窗口内直接输出固定油门 EXT_THR，不依赖油门杆。
+            const float boost_throttle = constrain_float(_ctrl_params.jump.extend_throttle.get(), 0.0f, 1.0f);
+            _qp_pilot_thrust_n = boost_throttle * MAX(0.0f, _ctrl_params.qp.thrust_full_n.get());
+            return boost_throttle;
+        }
+        if (in_boost_window && _ctrl_params.jump.extend_throttle_enable.get() > 0) {
             max_throttle = _ctrl_params.jump.extend_throttle.get();
         }
     }

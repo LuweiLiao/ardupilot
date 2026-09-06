@@ -651,7 +651,7 @@ void ModeStabilize::run_fwl_ground_stabilize(float target_roll, float target_yaw
     if (!motors->armed()) {
         _fwl_ground_rotor_height_reference_valid = false;
         motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
-    } else if (jump_trajectory_active) {
+    } else if (jump_trajectory_active || copter.flywheel_leg.ground_jump_simple_boost_active()) {
         motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
     } else if (copter.ap.throttle_zero
                || (copter.air_mode == AirMode::AIRMODE_ENABLED && motors->get_spool_state() == AP_Motors::SpoolState::SHUT_DOWN)) {
