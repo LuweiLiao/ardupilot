@@ -59,6 +59,17 @@ float AP_Fly_Wheel_Leg::update_yaw_turn_output(float dt_s)
 
     // 实物使用转向杆开环差速，不用航向角误差闭环。
     if (ground_rotor_yaw_hold_active()) {
+        if (ground_jump_trajectory_mode() == 0) {
+            // 最简跳跃：轮部转向始终不被屏蔽——空中轮子失能打杆无效果，
+            // 落地后轮部自然恢复转向权。驾驶员打杆时旋翼航向锁目标跟随
+            // 当前航向，不与轮部对抗；松杆后旋翼继续保持新航向。
+            const float yaw_open_loop = get_radio_yaw_rate_target();
+            if (!is_zero(yaw_open_loop)) {
+                yaw_target = yaw;
+            }
+            _yaw_turn_output = yaw_open_loop;
+            return _yaw_turn_output;
+        }
         _yaw_turn_output = 0.0f;
         return _yaw_turn_output;
     }

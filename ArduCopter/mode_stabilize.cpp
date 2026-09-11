@@ -22,7 +22,10 @@ float ModeStabilize::get_fwl_ground_linear_throttle() const
 
 void ModeStabilize::reset_fwl_ground_jump_trajectory()
 {
-    copter.flywheel_leg.clear_ground_jump_log_data();
+    if (copter.flywheel_leg.ground_jump_trajectory_mode() != 0) {
+        // 最简跳跃（模式 0）的日志数据由库内状态机维护，轨迹复位不得清除。
+        copter.flywheel_leg.clear_ground_jump_log_data();
+    }
     _fwl_jump_trajectory_running = false;
     _fwl_jump_trajectory_start_ms = 0;
     _fwl_jump_time_shift_s = 0.0f;
@@ -641,6 +644,27 @@ void ModeStabilize::run_fwl_ground_stabilize(float target_roll, float target_yaw
     if (copter.flywheel_leg.consume_ground_speed_rotor_pitch_integrator_reset()) {
         // Ground 换向、归中或重新起步时只清除 pitch 积分，不扰动 roll 平衡积分。
         attitude_control->get_rate_pitch_pid().reset_I();
+    }
+
+    // 急停保险：急停期间锁存；松开急停后旋翼不会自动恢复转动，必须先把油门杆
+    // 归零一次才解锁，防止急停复位瞬间旋翼带着原有的地面辅助油门直接转起来。
+    if (SRV_Channels::get_emergency_stop()) {
+        if (!_fwl_rotor_estop_latched) {
+            _fwl_rotor_estop_latched = true;
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "[FWL] rotor estop latched");
+        }
+    } else if (_fwl_rotor_estop_latched && (!motors->armed() || copter.ap.throttle_zero)) {
+        _fwl_rotor_estop_latched = false;
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "[FWL] rotor estop cleared");
+    }
+    if (_fwl_rotor_estop_latched) {
+        // 锁存期间旋翼保持关闭并清空姿态积分，轮腿平衡控制不受影响。
+        motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
+        attitude_control->reset_yaw_target_and_rate();
+        attitude_control->reset_rate_controller_I_terms();
+        attitude_control->set_throttle_out(0.0f, false, g.throttle_filt);
+        reset_fwl_ground_jump_trajectory();
+        return;
     }
 
     const bool jump_trajectory_active = copter.flywheel_leg.ground_jump_trajectory_active();

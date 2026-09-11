@@ -312,6 +312,10 @@ public:
 
     // 触地轮扭矩判据阈值：下降阶段任一轮反馈扭矩持续超过该值即认定轮子已承重触地。
     AP_Float touchdown_torque_nm;
+
+    // 最简跳跃（MODE=0）满杆俯仰对应的起跳前倾角上限：蹬腿瞬间按俯仰杆量比例锁存前倾角，
+    // 蹬腿窗口内保持该倾角弹射，实现向前/向后跳；0=固定垂直起跳。
+    AP_Float takeoff_pitch_deg;
 };
 
 class AP_Fly_Wheel_Leg_QP_Params

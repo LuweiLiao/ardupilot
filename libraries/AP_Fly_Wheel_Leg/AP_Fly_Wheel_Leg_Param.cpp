@@ -296,6 +296,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_JUMP_Params::var_info[] = {
     // @Units: N.m
     // @Range: 0 5
     AP_GROUPINFO("TD_TQ", 31, AP_Fly_Wheel_Leg_JUMP_Params, touchdown_torque_nm, 0.8f),
+    // @Description: 最简跳跃（MODE=0）满杆俯仰对应的起跳前倾角上限；蹬腿瞬间按俯仰杆量比例锁存前倾角并在蹬腿窗口保持，实现轻微向前/向后跳跃；0=固定垂直起跳
+    // @Units: deg
+    // @Range: 0 30
+    AP_GROUPINFO("PIT_DEG", 32, AP_Fly_Wheel_Leg_JUMP_Params, takeoff_pitch_deg, 8.0f),
     AP_GROUPEND
 };
 

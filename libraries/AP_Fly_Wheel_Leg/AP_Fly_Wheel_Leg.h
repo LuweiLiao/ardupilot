@@ -137,13 +137,19 @@ public:
         return 0.0f;
     }
 
-    // 仅伸腿起跳阶段启用旋翼航向角闭环。
+    // 轨迹模式：仅伸腿起跳阶段启用旋翼航向角闭环（空中由轨迹控制器锁航向）。
+    // 最简跳跃（模式 0）：蹬腿和空中（Hold）全程启用航向角闭环，拨下开关进入待命才交还。
     bool ground_rotor_yaw_hold_active() const
     {
-        return _wheel_control_mode == WheelControlMode_Ground
-               && _ground_jump_control_active
-               && _ground_jump_state == GroundJumpState::Extend
-               && yaw_target_valid;
+        if (_wheel_control_mode != WheelControlMode_Ground || !yaw_target_valid) {
+            return false;
+        }
+        if (ground_jump_trajectory_mode() == 0) {
+            return _ground_jump_state == GroundJumpState::Extend
+                   || _ground_jump_state == GroundJumpState::Hold;
+        }
+        return _ground_jump_control_active
+               && _ground_jump_state == GroundJumpState::Extend;
     }
 
     // Ground 档伸腿起跳时使用进入 Extend 瞬间锁存的航向角目标。
@@ -375,6 +381,13 @@ private:
     bool     _ground_jump_trigger_high;
     bool     _ground_jump_control_active;
     bool     _ground_jump_rotor_boost_active;
+    // 最简跳跃压缩待命时锁存的腿高通道 PWM：驾驶员拨动该通道即退出待命恢复正常高度。
+    float    _ground_jump_standby_height_pwm{1500.0f};
+    // 最简跳跃日志的起跳点锁存（蹬腿瞬间的位置/高度/前向方向），日志输出相对运动学。
+    bool     _ground_jump_log_origin_valid{false};
+    Vector2f _ground_jump_log_origin_ne_m;
+    float    _ground_jump_log_origin_d_m{0.0f};
+    Vector2f _ground_jump_log_forward_ne{1.0f, 0.0f};
     bool     _ground_jump_rotor_integrator_reset_pending;
     bool     _ground_speed_rotor_pitch_integrator_reset_pending;
     float    _ground_jump_rotor_gain_start;
@@ -455,6 +468,9 @@ private:
     void     update_ground_jump(uint32_t now_ms);
     bool     ground_jump_param_set2_selected() const;
     void     reset_ground_jump_wheel_pitch_integrators();
+    void     begin_ground_jump_preload(uint32_t now_ms);
+    void     begin_ground_jump_extend(uint32_t now_ms);
+    void     update_simple_jump_log_data();
     void     reset_ground_speed_command_integrators();
     float    get_ground_jump_height_target(float radio_height_pwm) const;
     void     force_disarm_on_touchdown();

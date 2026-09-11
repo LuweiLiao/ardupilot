@@ -1696,6 +1696,8 @@ private:
     // 刹车完成时刻：下降前额外等待固定的姿态回平时间，保证触地时 pitch 已归零。
     uint32_t _fwl_jump_brake_complete_ms{0};
     float    _fwl_jump_ground_throttle{0.0f};
+    // 急停保险锁存：急停触发后置位，松开急停旋翼不自动恢复，油门杆归零一次才解锁。
+    bool     _fwl_rotor_estop_latched{false};
     bool     _fwl_ground_rotor_height_reference_valid{false};
     float    _fwl_ground_rotor_height_reference_cm{0.0f};
     // 跳跃统一触地检测的起跳参考和当前候选落地表面距离。

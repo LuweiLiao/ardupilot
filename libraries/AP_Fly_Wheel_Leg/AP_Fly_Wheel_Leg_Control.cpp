@@ -109,8 +109,11 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
 {
     const float safe_dt = MAX(dt_s, 1.0e-3f);
     const bool ground_mode = _wheel_control_mode == WheelControlMode_Ground;
+    // 最简跳跃（模式 0）预压期间不锁杆量：驾驶员保持前倾/后倾姿态触发蹬腿，
+    // 起跳方向由蹬腿瞬间的机体俯仰角决定。
     const bool jump_ground_preload_active = ground_mode
-                                            && _ground_jump_state == GroundJumpState::Preload;
+                                            && _ground_jump_state == GroundJumpState::Preload
+                                            && ground_jump_trajectory_mode() != 0;
     const bool jump_pitch_control_active = ground_mode && _ground_jump_control_active;
 
     if (hold_integrator) {
@@ -386,7 +389,9 @@ bool AP_Fly_Wheel_Leg::get_position_velocity_ne_m(Vector2f &pos_ne_m, Vector2f &
 
 bool AP_Fly_Wheel_Leg::get_forward_position_pitch_target(float pitch_limit_deg, float dt_s, bool hold_integrator, float &target_rad)
 {
-    const bool jump_ground_preload_active = _ground_jump_state == GroundJumpState::Preload;
+    // 最简跳跃（模式 0）预压期间保持驾驶员正常操控，不做原地位置锁定。
+    const bool jump_ground_preload_active = _ground_jump_state == GroundJumpState::Preload
+                                            && ground_jump_trajectory_mode() != 0;
     if (_wheel_control_mode != WheelControlMode_Ground
         || !_ground_rotor_assist_pitch_only_active
         || _ctrl_params.xpos.enable.get() <= 0
