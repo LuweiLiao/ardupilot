@@ -35,3 +35,13 @@ MOT_SVO_LP_REV 0
 
 # 力和力矩分配（AP_MotorsTri_M22::output_armed_wrench_alloc），0 为旧混控
 MOT_ALC_EN 1
+
+# Gazebo 模型前桨 motorConstant 3.9e-5（悬停约 PWM 1500），后桨 1.199e-5：后桨/前桨最大推力比
+MOT_REAR_TR 0.31
+# 前桨最大推力是原来（1.199e-5）的 3.25 倍，滚转和偏航由前桨出力，速率 PID 按 1/3.25 缩小；
+# 俯仰由后桨出力，后桨没变，沿用 copter.parm
+ATC_RAT_RLL_P 0.042
+ATC_RAT_RLL_I 0.042
+ATC_RAT_RLL_D 0.0011
+ATC_RAT_YAW_P 0.092
+ATC_RAT_YAW_I 0.006

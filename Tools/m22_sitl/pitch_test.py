@@ -33,6 +33,7 @@ ap.add_argument('--target', type=float, default=90.0, help='变姿目标角度 d
 ap.add_argument('--rate', type=float, default=10.0, help='变姿速度 deg/s')
 ap.add_argument('--alt', type=float, default=6.0, help='悬停高度 m')
 ap.add_argument('--hold', type=float, default=15.0, help='目标角度下静止悬停时长 s')
+ap.add_argument('--hover', type=float, default=10.0, help='变姿前 0° 悬停时长 s（加零偏后 EKF 收敛用）')
 ap.add_argument('--force', type=float, default=0.0, help='外力扰动大小 N，0 表示不加')
 ap.add_argument('--force-time', type=float, default=5.0, help='每次外力持续时间 s')
 ap.add_argument('--gyro-bias', type=float, default=0.0, help='起飞后给两路 IMU 三轴都加的陀螺零偏 deg/s')
@@ -408,7 +409,7 @@ def tilt_to(phase, target):
 
 def sequence():
     tgt = args.target
-    steps = [lambda: run_phase('hover0', 10.0)]
+    steps = [lambda: run_phase('hover0', args.hover)]
     if args.force:
         steps.append(lambda: disturb('0'))
     steps.append(lambda: tilt_to('up', tgt))
