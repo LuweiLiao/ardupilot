@@ -403,6 +403,14 @@ void Copter::allocate_motors(void)
                 break;
             }
 #endif // AP_MOTORS_QUAD_TILT_ENABLED
+#if AP_MOTORS_TRI_M22_ENABLED
+            if ((AP_Motors::motor_frame_type)g.frame_type.get() == AP_Motors::MOTOR_FRAME_TYPE_TRI_M22) {
+                motors = NEW_NOTHROW AP_MotorsTri_M22(copter.scheduler.get_loop_rate_hz());
+                motors_var_info = AP_MotorsTri_M22::var_info;
+                AP_Param::set_frame_type_flags(AP_PARAM_FRAME_TRICOPTER);
+                break;
+            }
+#endif // AP_MOTORS_TRI_M22_ENABLED
             motors = NEW_NOTHROW AP_MotorsTri(copter.scheduler.get_loop_rate_hz());
             motors_var_info = AP_MotorsTri::var_info;
             AP_Param::set_frame_type_flags(AP_PARAM_FRAME_TRICOPTER);
@@ -481,6 +489,7 @@ void Copter::allocate_motors(void)
         // TriTilt/QuadTilt uses forward input which is only produced by the 6DoF attitude controller
         || ((frame_class == AP_Motors::MOTOR_FRAME_TRI) && (frame_type == AP_Motors::MOTOR_FRAME_TYPE_TRI_TILT))
         || ((frame_class == AP_Motors::MOTOR_FRAME_TRI) && (frame_type == AP_Motors::MOTOR_FRAME_TYPE_QUAD_TILT))
+        || ((frame_class == AP_Motors::MOTOR_FRAME_TRI) && (frame_type == AP_Motors::MOTOR_FRAME_TYPE_TRI_M22))
 #endif
         ;
 
@@ -505,7 +514,7 @@ void Copter::allocate_motors(void)
 #if AP_SCRIPTING_ENABLED
     // Configure 6DoF attitude controller flags for TriTilt/QuadTilt
     if ((frame_class == AP_Motors::MOTOR_FRAME_TRI) &&
-        (frame_type == AP_Motors::MOTOR_FRAME_TYPE_TRI_TILT || frame_type == AP_Motors::MOTOR_FRAME_TYPE_QUAD_TILT)) {
+        (frame_type == AP_Motors::MOTOR_FRAME_TYPE_TRI_TILT || frame_type == AP_Motors::MOTOR_FRAME_TYPE_QUAD_TILT || frame_type == AP_Motors::MOTOR_FRAME_TYPE_TRI_M22)) {
         AC_AttitudeControl_Multi_6DoF *att6 = AC_AttitudeControl_Multi_6DoF::get_singleton();
         if (att6 != nullptr) {
             att6->set_forward_enable(true);

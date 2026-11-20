@@ -219,6 +219,10 @@ public:
         k_actuator4             = 187,
         k_actuator5             = 188,
         k_actuator6             = 189,
+        k_m22_rightPitch        = 190,   ///< M22 right arm pitch tilt servo
+        k_m22_rightRoll         = 191,   ///< M22 right arm roll tilt servo
+        k_m22_leftPitch         = 192,   ///< M22 left arm pitch tilt servo
+        k_m22_leftRoll          = 193,   ///< M22 left arm roll tilt servo
         k_nr_aux_servo_functions         ///< This must be the last enum value (only add new values _before_ this one)
     } Function;
 

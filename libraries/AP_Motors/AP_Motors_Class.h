@@ -98,6 +98,7 @@ public:
         MOTOR_FRAME_TYPE_CW_X_COR = 21, // X8 co-rotating, clockwise motor ordering
         MOTOR_FRAME_TYPE_TRI_TILT = 22, // Coaxial tricopter with tilt servos (AP_MotorsTri_Tilt)
         MOTOR_FRAME_TYPE_QUAD_TILT = 23, // Coaxial X-frame octocopter with tilt servos (AP_MotorsQuad_Tilt)
+        MOTOR_FRAME_TYPE_TRI_M22 = 24, // M22 tilt tricopter (AP_MotorsTri_M22)
     };
 
 
