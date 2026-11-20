@@ -253,7 +253,7 @@ bool ModeImpedance::init(bool ignore_checks)
     set_speed_NE_ms(MAX(_approach_speed_ms.get(), 0.5f));
 
     reset_contact_control();
-    _locked_yaw_rad = ahrs.get_yaw();
+    _locked_yaw_rad = copter.ahrs_view->get_yaw_rad();
     _force_ref_n = constrain_float(_force_ref_default_n, 1.0f, _force_ref_max_n);
     _guided_body_x_ms = 0.0f;
 
@@ -364,7 +364,7 @@ void ModeImpedance::set_state(ContactState state, FaultReason reason)
         // Lock yaw now so the whole approach stays on the current tool axis.
         // 此刻锁航向，整段接近都沿当前工具轴走，中途不再跟飞手偏航。
         _fault_reason = FaultReason::NONE;
-        _locked_yaw_rad = ahrs.get_yaw();
+        _locked_yaw_rad = copter.ahrs_view->get_yaw_rad();
         _force_integral = 0.0f;
         _force_ref_n = constrain_float(_force_ref_default_n, 1.0f, _force_ref_max_n);
         _contact_detector.reset();
@@ -845,7 +845,7 @@ void ModeImpedance::run()
         set_state(ContactState::READY);
         _guided_body_x_ms = 0.0f;
         _auto_start_pending = true;
-        _locked_yaw_rad = ahrs.get_yaw();
+        _locked_yaw_rad = copter.ahrs_view->get_yaw_rad();
         ModeGuided::run();
     } else {
         if (pilot_abort) {

@@ -123,6 +123,9 @@ private:
 
     float _est_body_x_thrust_ratio;
     bool  _servos_assigned;
+
+    // 当前俯仰偏置（度），兼容 IMU 旋转和 AHRS 视图两种实现
+    float frame_pitch_offset_deg() const;
 };
 
 #endif  // AP_MOTORS_TRI_M22_ENABLED

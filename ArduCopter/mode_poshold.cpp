@@ -215,8 +215,8 @@ void ModePosHold::run()
     }
 
     // convert earth-frame velocities to body-frame (m/s)
-    float vel_fw_ms    = vel_ned_ms.x * ahrs.cos_yaw() + vel_ned_ms.y * ahrs.sin_yaw();
-    float vel_right_ms = -vel_ned_ms.x * ahrs.sin_yaw() + vel_ned_ms.y * ahrs.cos_yaw();
+    float vel_fw_ms    = vel_ned_ms.x * copter.ahrs_view->cos_yaw() + vel_ned_ms.y * copter.ahrs_view->sin_yaw();
+    float vel_right_ms = -vel_ned_ms.x * copter.ahrs_view->sin_yaw() + vel_ned_ms.y * copter.ahrs_view->cos_yaw();
 
     // If not in LOITER, retrieve latest wind compensation lean angles (radians) related to current yaw
     if (roll_mode != RPMode::LOITER || pitch_mode != RPMode::LOITER) {
@@ -638,8 +638,8 @@ void ModePosHold::update_wind_comp_estimate()
 void ModePosHold::get_wind_comp_lean_angles_rad(float &roll_angle_rad, float &pitch_angle_rad)
 {
     // convert earth frame desired accelerations to body frame roll and pitch lean angles
-    roll_angle_rad = atanf((-wind_comp_ne_mss.x * ahrs.sin_yaw() + wind_comp_ne_mss.y * ahrs.cos_yaw()) / GRAVITY_MSS);
-    pitch_angle_rad = atanf(-(wind_comp_ne_mss.x * ahrs.cos_yaw() + wind_comp_ne_mss.y * ahrs.sin_yaw()) / GRAVITY_MSS);
+    roll_angle_rad = atanf((-wind_comp_ne_mss.x * copter.ahrs_view->sin_yaw() + wind_comp_ne_mss.y * copter.ahrs_view->cos_yaw()) / GRAVITY_MSS);
+    pitch_angle_rad = atanf(-(wind_comp_ne_mss.x * copter.ahrs_view->cos_yaw() + wind_comp_ne_mss.y * copter.ahrs_view->sin_yaw()) / GRAVITY_MSS);
 }
 
 // roll_controller_to_pilot_override - initialises transition from a controller submode (brake or loiter) to a pilot override on roll axis

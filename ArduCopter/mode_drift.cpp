@@ -67,8 +67,8 @@ void ModeDrift::run()
 
     // rotate roll, pitch input from north facing to vehicle's perspective
     // body-frame components in m/s
-    float vel_right_ms   =  vel_ned_ms.y * ahrs.cos_yaw() - vel_ned_ms.x * ahrs.sin_yaw(); // body roll axis
-    float vel_forward_ms =  vel_ned_ms.y * ahrs.sin_yaw() + vel_ned_ms.x * ahrs.cos_yaw(); // body pitch axis
+    float vel_right_ms   =  vel_ned_ms.y * copter.ahrs_view->cos_yaw() - vel_ned_ms.x * copter.ahrs_view->sin_yaw(); // body roll axis
+    float vel_forward_ms =  vel_ned_ms.y * copter.ahrs_view->sin_yaw() + vel_ned_ms.x * copter.ahrs_view->cos_yaw(); // body pitch axis
 
     // gain scheduling for yaw
     const float vel_forward_2_ms = MIN(fabsf(vel_forward_ms), DRIFT_VEL_FORWARD_MIN_MS);

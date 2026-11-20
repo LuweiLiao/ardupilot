@@ -1081,7 +1081,7 @@ void GCS_MAVLINK_Copter::handle_message_set_position_target_local_ned(const mavl
         // rotate to body-frame if necessary
         if (packet.coordinate_frame == MAV_FRAME_BODY_NED ||
             packet.coordinate_frame == MAV_FRAME_BODY_OFFSET_NED) {
-            pos_ned_m.xy() = copter.ahrs.body_to_earth2D_p(pos_ned_m.xy());
+            pos_ned_m.xy() = copter.ahrs_view->body_to_earth2D(pos_ned_m.xy().tofloat()).topostype();
         }
         // add body offset if necessary
         if (packet.coordinate_frame == MAV_FRAME_LOCAL_OFFSET_NED ||
@@ -1108,7 +1108,7 @@ void GCS_MAVLINK_Copter::handle_message_set_position_target_local_ned(const mavl
         }
         // rotate to body-frame if necessary
         if (packet.coordinate_frame == MAV_FRAME_BODY_NED || packet.coordinate_frame == MAV_FRAME_BODY_OFFSET_NED) {
-            vel_ned_ms.xy() = copter.ahrs.body_to_earth2D(vel_ned_ms.xy());
+            vel_ned_ms.xy() = copter.ahrs_view->body_to_earth2D(vel_ned_ms.xy());
         }
     }
 
@@ -1118,7 +1118,7 @@ void GCS_MAVLINK_Copter::handle_message_set_position_target_local_ned(const mavl
         accel_ned_mss = Vector3f{packet.afx, packet.afy, packet.afz};
         // rotate to body-frame if necessary
         if (packet.coordinate_frame == MAV_FRAME_BODY_NED || packet.coordinate_frame == MAV_FRAME_BODY_OFFSET_NED) {
-            accel_ned_mss.xy() = copter.ahrs.body_to_earth2D(accel_ned_mss.xy());
+            accel_ned_mss.xy() = copter.ahrs_view->body_to_earth2D(accel_ned_mss.xy());
         }
     }
 

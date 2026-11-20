@@ -63,7 +63,7 @@ void Copter::crash_check()
     }
 
     // check for lean angle over 15 degrees
-    const float lean_angle_deg = degrees(acosf(ahrs.cos_roll()*ahrs.cos_pitch()));
+    const float lean_angle_deg = degrees(acosf(ahrs_view->cos_roll()*ahrs_view->cos_pitch()));
     if (lean_angle_deg <= CRASH_CHECK_ANGLE_MIN_DEG) {
         crash_counter = 0;
         return;

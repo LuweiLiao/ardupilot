@@ -598,7 +598,7 @@ Vector2f Mode::get_pilot_desired_velocity(float vel_max) const
     if (vel_ne_ms.is_zero()) {
         return vel_ne_ms;
     }
-    vel_ne_ms = copter.ahrs.body_to_earth2D(vel_ne_ms);
+    vel_ne_ms = copter.ahrs_view->body_to_earth2D(vel_ne_ms);
 
     // Transform square input range to circular output
     // vel_scalar is the vector to the edge of the +- 1.0 square in the direction of the current input

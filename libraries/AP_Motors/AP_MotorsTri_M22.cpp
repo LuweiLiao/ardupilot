@@ -31,6 +31,8 @@
 # include <AP_Vehicle/AP_Vehicle_Type.h>
 # include <GCS_MAVLink/GCS.h>
 # include <AP_InertialSensor/AP_InertialSensor.h>
+# include <AP_AHRS/AP_AHRS.h>
+# include <AP_AHRS/AP_AHRS_View.h>
 
 # include "AP_MotorsTri_M22.h"
 
@@ -474,6 +476,18 @@ void AP_MotorsTri_M22::set_roll_pitch(float roll_deg, float pitch_deg)
     _pitch_offset = radians(pitch_deg);
 }
 
+// 俯仰偏置（度，机体抬头为正）：TTLT_EST=0 时是 IMU 旋转角，TTLT_EST=1 时是 AHRS 视图的俯仰配平，
+// 两者只有一个不为零
+float AP_MotorsTri_M22::frame_pitch_offset_deg() const
+{
+    float deg = AP::ins().get_imu_pitch_rot_deg();
+    const AP_AHRS_View *view = AP::ahrs().get_view();
+    if (view != nullptr) {
+        deg += view->get_pitch_trim();
+    }
+    return deg;
+}
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -583,7 +597,7 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
     }
 
     // 倾转角：pitch 反向补偿机体俯仰，前向力叠加在 pitch 上；侧向力靠 roll，左右同号（前右下系，roll 绕机体 +X 为正）
-    const float pitch_comp = (get_tilt_enable() != 0) ? -radians(AP::ins().get_imu_pitch_rot_deg()) : 0.0f;
+    const float pitch_comp = (get_tilt_enable() != 0) ? -radians(frame_pitch_offset_deg()) : 0.0f;
     const float forward = (get_tilt_enable() != 0) ? _forward_in * _forward_factor : 0.0f;
     const float lateral = (_lateral_enable == 1) ? _lateral_in * _lateral_factor : 0.0f;
     _tilt_angle_rad[R_PITCH] = pitch_comp - forward;
@@ -707,7 +721,7 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc()
     }
 
     // 俯仰偏置：A 方案下取 IMU 旋转角
-    const float theta = (get_tilt_enable() != 0) ? radians(AP::ins().get_imu_pitch_rot_deg()) : 0.0f;
+    const float theta = (get_tilt_enable() != 0) ? radians(frame_pitch_offset_deg()) : 0.0f;
     const float c = cosf(theta);
     const float s = sinf(theta);
 

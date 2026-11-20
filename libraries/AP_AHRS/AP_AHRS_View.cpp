@@ -40,6 +40,7 @@ AP_AHRS_View::AP_AHRS_View(AP_AHRS &_ahrs, enum Rotation _rotation, float pitch_
     }
 
     _pitch_trim_deg = pitch_trim_deg;
+    _pitch_trim_rate_rads = 0.0f;
     // Add pitch trim
     rot_view.from_euler(0, radians(wrap_360(y_angle + pitch_trim_deg)), 0);
     rot_view_T = rot_view;
@@ -67,6 +68,7 @@ void AP_AHRS_View::update()
         rot_body_to_ned = rot_body_to_ned * rot_view_T;
         gyro = rot_view * gyro;
     }
+    gyro.y -= _pitch_trim_rate_rads;
 
     rot_body_to_ned.to_euler(&roll, &pitch, &yaw);
 
@@ -84,7 +86,16 @@ void AP_AHRS_View::update()
 
 // return a smoothed and corrected gyro vector using the latest ins data (which may not have been consumed by the EKF yet)
 Vector3f AP_AHRS_View::get_gyro_latest(void) const {
-    return rot_view * ahrs.get_gyro_latest();
+    Vector3f g = ahrs.get_gyro_latest();
+    rotate_gyro(g);
+    return g;
+}
+
+// 机体系角速度 -> 视图系角速度，扣除俯仰配平变化的角速度
+void AP_AHRS_View::rotate_gyro(Vector3f &gyro_vec) const
+{
+    gyro_vec = rot_view * gyro_vec;
+    gyro_vec.y -= _pitch_trim_rate_rads;
 }
 
 // rotate a 2D vector from earth frame to body frame

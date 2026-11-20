@@ -87,7 +87,7 @@ void Mode::AutoYaw::set_mode(Mode yaw_mode)
 
     case Mode::LOOK_AHEAD:
         // Commanded Yaw to automatically look ahead.
-        _look_ahead_yaw_rad = copter.ahrs.get_yaw_rad();
+        _look_ahead_yaw_rad = copter.ahrs_view->get_yaw_rad();
         break;
 
     case Mode::RESET_TO_ARMED_YAW:
@@ -119,7 +119,7 @@ void Mode::AutoYaw::set_fixed_yaw_rad(float yaw_rad, float yaw_rate_rads, int8_t
     // calculate final angle as relative to vehicle heading or absolute
     if (relative_angle) {
         if (_mode == Mode::HOLD) {
-            _yaw_angle_rad = copter.ahrs.get_yaw_rad();
+            _yaw_angle_rad = copter.ahrs_view->get_yaw_rad();
         }
         _fixed_yaw_offset_rad = angle_rad * (direction >= 0 ? 1.0 : -1.0);
     } else {
@@ -226,7 +226,7 @@ bool Mode::AutoYaw::reached_fixed_yaw_target()
     }
 
     // Within 2 deg of target
-    return (fabsf(wrap_PI(_yaw_angle_rad - copter.ahrs.get_yaw_rad())) <= radians(2));
+    return (fabsf(wrap_PI(_yaw_angle_rad - copter.ahrs_view->get_yaw_rad())) <= radians(2));
 }
 
 // yaw_rad - returns target heading depending upon auto_yaw.mode()

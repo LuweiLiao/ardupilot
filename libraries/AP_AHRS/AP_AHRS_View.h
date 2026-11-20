@@ -59,6 +59,12 @@ public:
     // apply pitch trim
     void set_pitch_trim(float trim_deg);
 
+    // 俯仰配平随时间变化时的角速度（deg/s），从视图系陀螺里扣掉，使视图系角速度和视图姿态一致
+    void set_pitch_trim_rate(float rate_deg_s) { _pitch_trim_rate_rads = radians(rate_deg_s); }
+
+    // 把机体系角速度换到视图系（含配平角速度补偿）
+    void rotate_gyro(Vector3f &gyro_vec) const;
+
     // roll/pitch/yaw euler angles, all in radians
     float get_roll_rad() const { return roll; }
     float get_pitch_rad() const { return pitch; }
@@ -222,4 +228,5 @@ private:
 
     float y_angle;
     float _pitch_trim_deg;
+    float _pitch_trim_rate_rads;
 };

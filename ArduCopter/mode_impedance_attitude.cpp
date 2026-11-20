@@ -320,7 +320,7 @@ void ModeImpedanceAttitude::run()
 
     if (use_attitude_output) {
         const Vector3f& accel_target_ned = pos_control->get_accel_target_NED_mss();
-        const float accel_right_mss = -accel_target_ned.x * ahrs.sin_yaw() + accel_target_ned.y * ahrs.cos_yaw();
+        const float accel_right_mss = -accel_target_ned.x * copter.ahrs_view->sin_yaw() + accel_target_ned.y * copter.ahrs_view->cos_yaw();
         const float roll_lat_rad = accel_mss_to_angle_rad(accel_right_mss * cosf(_virtual_pitch_rad));
 
         attitude_control->input_euler_angle_roll_pitch_euler_rate_yaw_rad(

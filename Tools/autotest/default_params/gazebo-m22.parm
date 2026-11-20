@@ -32,3 +32,6 @@ SERVO9_TRIM 1500
 # Sign convention: FRD body frame, pitch positive about body +Y (right) on both arms, roll positive about body +X.
 # The Gazebo joint axes follow it (pitch 0 -1 0, roll 1 0 0), so no servo needs reversing.
 MOT_SVO_LP_REV 0
+
+# 力和力矩分配（AP_MotorsTri_M22::output_armed_wrench_alloc），0 为旧混控
+MOT_ALC_EN 1

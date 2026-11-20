@@ -84,7 +84,7 @@ void ModeTiltLoiter::run()
     const float v_right_ned_ms   =  v_roll_ms;
 
     // body → NED（偏航旋转）
-    const float yaw_rad = ahrs.get_yaw();
+    const float yaw_rad = copter.ahrs_view->get_yaw_rad();
     const float cos_yaw = cosf(yaw_rad);
     const float sin_yaw = sinf(yaw_rad);
 

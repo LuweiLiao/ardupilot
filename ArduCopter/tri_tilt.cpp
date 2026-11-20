@@ -205,24 +205,39 @@ void Copter::tritilt_update()
     }
 
     // -----------------------------------------------------------------------
-    // Write to INS and compass
+    // Apply the pitch offset
+    //   TTLT_EST=0: rotate INS and compass, the EKF estimates the virtual attitude
+    //   TTLT_EST=1 (M22 only): the EKF estimates the true attitude and the offset
+    //   is applied as a pitch trim on the AHRS view used by the controllers
     // -----------------------------------------------------------------------
-    AP::ins().set_imu_pitch_rot_rate_deg_per_sec(pitch_rate);
-    AP::ins().set_imu_pitch_rot_deg(pitch_off_deg);
-    AP::compass().set_imu_pitch_rot_deg(pitch_off_deg);
+    if (!motors->armed()) {
+        _tritilt.est_view = (_tritilt.est_mode.get() == 1) && (ft == AP_Motors::MOTOR_FRAME_TYPE_TRI_M22);
+    }
+    if (_tritilt.est_view) {
+        AP::ins().set_imu_pitch_rot_rate_deg_per_sec(0.0f);
+        AP::ins().set_imu_pitch_rot_deg(0.0f);
+        AP::compass().set_imu_pitch_rot_deg(0.0f);
+        ahrs_view->set_pitch_trim(pitch_off_deg);
+        ahrs_view->set_pitch_trim_rate(pitch_rate);
+    } else {
+        AP::ins().set_imu_pitch_rot_rate_deg_per_sec(pitch_rate);
+        AP::ins().set_imu_pitch_rot_deg(pitch_off_deg);
+        AP::compass().set_imu_pitch_rot_deg(pitch_off_deg);
+        ahrs_view->set_pitch_trim(0.0f);
+        ahrs_view->set_pitch_trim_rate(0.0f);
+    }
+
+    // 控制系（虚拟系）俯仰和真实俯仰，两种方式下含义相同
+    const float pit_rot  = _tritilt.est_view ? ahrs_view->get_pitch_trim() : AP::ins().get_imu_pitch_rot_deg();
+    const float pit_ctrl = _tritilt.est_view ? degrees(ahrs_view->get_pitch_rad()) : degrees(ahrs.get_pitch());
+    const float pit_true = _tritilt.est_view ? degrees(ahrs.get_pitch()) : pit_ctrl + pit_rot;
 
     // -----------------------------------------------------------------------
     // Logging (TTLT)
     // -----------------------------------------------------------------------
 #if HAL_LOGGING_ENABLED
-    {
-        const float pit_virt = AP::ins().get_imu_pitch_rot_deg();
-        const float pit_ahrs = degrees(ahrs.get_pitch());
-        Log_Write_TriTilt(pitch_off_deg, pit_virt, pit_ahrs,
-                          pit_ahrs + pit_virt,
-                          pitch_rate,
-                          degrees(ahrs.get_gyro().y));
-    }
+    Log_Write_TriTilt(pitch_off_deg, pit_rot, pit_ctrl, pit_true, pitch_rate,
+                      degrees(ahrs_view->get_gyro().y));
 #endif
 
     // -----------------------------------------------------------------------
@@ -230,7 +245,6 @@ void Copter::tritilt_update()
     // -----------------------------------------------------------------------
     if (now_ms - _tritilt.named_float_send_ms >= 200U) {
         _tritilt.named_float_send_ms = now_ms;
-        const float pit_true = degrees(ahrs.get_pitch()) + AP::ins().get_imu_pitch_rot_deg();
         gcs().send_named_float("PitOff",  pitch_off_deg);
         gcs().send_named_float("PitTrue", pit_true);
         gcs().send_named_float("RTZCh",   return_zero_is_low ? 0.0f : 1.0f);

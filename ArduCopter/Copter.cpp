@@ -853,18 +853,18 @@ void Copter::contact_sensor_update()
 void Copter::init_simple_bearing()
 {
     // capture current cos_yaw and sin_yaw values
-    simple_cos_yaw = ahrs.cos_yaw();
-    simple_sin_yaw = ahrs.sin_yaw();
+    simple_cos_yaw = ahrs_view->cos_yaw();
+    simple_sin_yaw = ahrs_view->sin_yaw();
 
     // initialise super simple heading (i.e. heading towards home) to be 180 deg from simple mode heading
-    super_simple_last_bearing_rad = wrap_2PI(ahrs.get_yaw_rad() + radians(180.0));
+    super_simple_last_bearing_rad = wrap_2PI(ahrs_view->get_yaw_rad() + radians(180.0));
     super_simple_cos_yaw = simple_cos_yaw;
     super_simple_sin_yaw = simple_sin_yaw;
 
 #if HAL_LOGGING_ENABLED
     // log the simple bearing
     if (should_log(MASK_LOG_ANY)) {
-        Log_Write_Data(LogDataID::INIT_SIMPLE_BEARING, ahrs.yaw_sensor);
+        Log_Write_Data(LogDataID::INIT_SIMPLE_BEARING, ahrs_view->yaw_sensor);
     }
 #endif
 }
@@ -898,8 +898,8 @@ void Copter::update_simple_mode(void)
     }
 
     // rotate roll, pitch input from north facing to vehicle's perspective
-    channel_roll->set_control_in(rollx*ahrs.cos_yaw() + pitchx*ahrs.sin_yaw());
-    channel_pitch->set_control_in(-rollx*ahrs.sin_yaw() + pitchx*ahrs.cos_yaw());
+    channel_roll->set_control_in(rollx*ahrs_view->cos_yaw() + pitchx*ahrs_view->sin_yaw());
+    channel_pitch->set_control_in(-rollx*ahrs_view->sin_yaw() + pitchx*ahrs_view->cos_yaw());
 }
 
 // update_super_simple_bearing - adjusts simple bearing based on location
