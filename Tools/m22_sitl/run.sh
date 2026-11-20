@@ -6,7 +6,7 @@
 #       Tools/m22_sitl/run.sh --tag bias --gyro-bias 0.5
 # 环境变量: GUI=1 打开 Gazebo 界面
 APM="$(cd "$(dirname "$0")/../.." && pwd)"
-RUN_DIR=/tmp/m22_sitl_run
+RUN_DIR=$HOME/m22_sitl_run
 mkdir -p "$RUN_DIR"
 
 source /opt/ros/noetic/setup.bash

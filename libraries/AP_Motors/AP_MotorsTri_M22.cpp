@@ -153,6 +153,66 @@ const AP_Param::GroupInfo AP_MotorsTri_M22::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("REAR_REV", 26, AP_MotorsTri_M22, _rear_reversible, 1),
 
+    // @Param: ALC_EN
+    // @DisplayName: 力和力矩分配使能
+    // @Description: 0 用旧混控；1 按两臂推力矢量、后桨推力和共轴反扭矩做加权伪逆分配，带后桨水平力等耦合补偿
+    // @Values: 0:Legacy mixer, 1:Wrench allocation
+    // @User: Advanced
+    AP_GROUPINFO("ALC_EN", 27, AP_MotorsTri_M22, _alloc_enable, 0),
+
+    // @Param: ALC_WT
+    // @DisplayName: 臂端切向力权重
+    // @Description: 分配时臂端推力切向分量的代价倍数。越大越少用两臂差动倾转产生偏航，偏航主要靠共轴差速
+    // @Range: 1 1000
+    // @User: Advanced
+    AP_GROUPINFO("ALC_WT", 28, AP_MotorsTri_M22, _alloc_tangential_w, 20.0f),
+
+    // @Param: ARM_X
+    // @DisplayName: 右臂推力作用点 X
+    // @Description: 右臂共轴桨推力作用点相对质心的位置，前右下机体系，左臂 Y 取反
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("ARM_X", 29, AP_MotorsTri_M22, _arm_x, 0.031f),
+
+    // @Param: ARM_Y
+    // @DisplayName: 右臂推力作用点 Y
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("ARM_Y", 30, AP_MotorsTri_M22, _arm_y, 0.36f),
+
+    // @Param: ARM_Z
+    // @DisplayName: 右臂推力作用点 Z
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("ARM_Z", 31, AP_MotorsTri_M22, _arm_z, 0.003f),
+
+    // @Param: REAR_X
+    // @DisplayName: 后桨推力作用点 X
+    // @Description: 后桨推力作用点相对质心的位置，前右下机体系
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("REAR_X", 32, AP_MotorsTri_M22, _rear_x, -0.559f),
+
+    // @Param: REAR_Z
+    // @DisplayName: 后桨推力作用点 Z
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("REAR_Z", 33, AP_MotorsTri_M22, _rear_z, -0.049f),
+
+    // @Param: ALC_KM
+    // @DisplayName: 反扭矩系数
+    // @Description: 单个桨的反扭矩和推力之比
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("ALC_KM", 34, AP_MotorsTri_M22, _alloc_km, 0.1f),
+
+    // @Param: REAR_TR
+    // @DisplayName: 后桨推力比
+    // @Description: 后桨最大推力除以单个前桨最大推力
+    // @Range: 0.1 2
+    // @User: Advanced
+    AP_GROUPINFO("REAR_TR", 35, AP_MotorsTri_M22, _rear_thrust_ratio, 1.0f),
+
     AP_GROUPEND
 };
 
@@ -425,6 +485,10 @@ void AP_MotorsTri_M22::set_roll_pitch(float roll_deg, float pitch_deg)
 // 第一版：未按前后臂长做力矩归一化，侧向力符号待 SITL 验证
 void AP_MotorsTri_M22::output_armed_stabilizing()
 {
+    if (_alloc_enable == 1 && output_armed_wrench_alloc()) {
+        return;
+    }
+
     // 电压和高度补偿
     const float compensation_gain = thr_lin.get_compensation_gain();
     const float roll_thrust  = (_roll_in + _roll_in_ff) * compensation_gain;
@@ -531,6 +595,289 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
 
     // 记录输出，用于谐波陷波滤波器
     _throttle_out = throttle_base / compensation_gain;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// SECTION 4b: 力和力矩分配（MOT_ALC_EN=1）
+////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// 在"推力朝上"的虚拟系里分配。虚拟系相对真实机体低头 θ（θ 为俯仰偏置，机体抬头为正），
+// A 方案下就是 IMU 旋转后的机体系，姿态环和位置环的输入都在这个系里。
+// 中间量 u（8 个）：u0..2 右臂推力矢量、u3..5 左臂推力矢量（虚拟系），u6 后桨推力（沿机体 -Z，
+// 以后桨最大推力为 1），u7 共轴反扭矩（沿总推力反方向，即虚拟系偏航轴）。
+// 推力以单个前桨最大推力为 1，力矩单位为 推力×m。
+// 期望力矩由归一化的 RPY 输入乘换算系数得到，系数取旧混控在 θ=0 时的等效值，原有 PID 参数可以沿用。
+// 求解用加权伪逆 u = W⁻¹Bᵀ(BW⁻¹Bᵀ)⁻¹v，再由各臂推力矢量反算推力大小、pitch 和 roll 舵机角。
+
+namespace {
+
+// 机体系 -> 虚拟系
+Vector3f m22_body_to_virtual(const Vector3f &b, float c, float s)
+{
+    return Vector3f(b.x * c + b.z * s, b.y, -b.x * s + b.z * c);
+}
+
+// 虚拟系 -> 机体系
+Vector3f m22_virtual_to_body(const Vector3f &v, float c, float s)
+{
+    return Vector3f(v.x * c - v.z * s, v.y, v.x * s + v.z * c);
+}
+
+constexpr uint8_t M22_NU = 8;   // 中间量个数
+constexpr uint8_t M22_NW = 6;   // 力 3 + 力矩 3
+
+// 在 [lo, hi] 里二分，找 feasible 的边界；feasible_at_lo 为真时返回最大可行值，否则返回最小可行值
+template <typename F>
+float m22_bisect(float lo, float hi, bool feasible_at_lo, const F &feasible)
+{
+    for (uint8_t it = 0; it < 10; it++) {
+        const float mid = 0.5f * (lo + hi);
+        if (feasible(mid) == feasible_at_lo) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return feasible_at_lo ? lo : hi;
+}
+
+// 加权最小范数解 u = W⁻¹Bᵀ(BW⁻¹Bᵀ)⁻¹v，只用 B 的前 nrows 行（nrows=5 时不约束偏航力矩）。
+// 对 nv 个右端项分别求解；矩阵奇异时返回 false
+bool m22_wls(const float B[M22_NW][M22_NU], const float winv[M22_NU], uint8_t nrows,
+             const float *const v[], float *const u[], uint8_t nv)
+{
+    float M[M22_NW * M22_NW];
+    float Minv[M22_NW * M22_NW];
+    for (uint8_t i = 0; i < nrows; i++) {
+        for (uint8_t k = 0; k < nrows; k++) {
+            float sum = 0.0f;
+            for (uint8_t j = 0; j < M22_NU; j++) {
+                sum += B[i][j] * winv[j] * B[k][j];
+            }
+            M[i * nrows + k] = sum;
+        }
+    }
+    if (!mat_inverse(M, Minv, nrows)) {
+        return false;
+    }
+    for (uint8_t n = 0; n < nv; n++) {
+        float y[M22_NW];
+        for (uint8_t i = 0; i < nrows; i++) {
+            y[i] = 0.0f;
+            for (uint8_t k = 0; k < nrows; k++) {
+                y[i] += Minv[i * nrows + k] * v[n][k];
+            }
+        }
+        for (uint8_t j = 0; j < M22_NU; j++) {
+            float sum = 0.0f;
+            for (uint8_t i = 0; i < nrows; i++) {
+                sum += B[i][j] * y[i];
+            }
+            u[n][j] = winv[j] * sum;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool AP_MotorsTri_M22::output_armed_wrench_alloc()
+{
+    const float compensation_gain = thr_lin.get_compensation_gain();
+    const float roll_thrust  = (_roll_in + _roll_in_ff) * compensation_gain;
+    const float pitch_thrust = (_pitch_in + _pitch_in_ff) * compensation_gain;
+    float yaw_thrust         = (_yaw_in + _yaw_in_ff) * compensation_gain;
+    float throttle_thrust    = get_throttle() * compensation_gain;
+
+    // 油门和偏航限幅，与旧混控相同
+    const float throttle_thrust_max = _throttle_thrust_max * compensation_gain;
+    float throttle_avg_max = _throttle_avg_max * compensation_gain;
+    if (throttle_thrust <= 0.0f) {
+        throttle_thrust = 0.0f;
+        limit.throttle_lower = true;
+    }
+    if (throttle_thrust >= throttle_thrust_max) {
+        throttle_thrust = throttle_thrust_max;
+        limit.throttle_upper = true;
+    }
+    throttle_avg_max = constrain_float(throttle_avg_max, throttle_thrust, throttle_thrust_max);
+    if (fabsf(yaw_thrust) > 1.0f) {
+        yaw_thrust = constrain_float(yaw_thrust, -1.0f, 1.0f);
+        limit.yaw = true;
+    }
+
+    // 俯仰偏置：A 方案下取 IMU 旋转角
+    const float theta = (get_tilt_enable() != 0) ? radians(AP::ins().get_imu_pitch_rot_deg()) : 0.0f;
+    const float c = cosf(theta);
+    const float s = sinf(theta);
+
+    // 期望总推力方向（虚拟系）：前向力和侧向力输入沿用旧混控的含义，即推力矢量的倾角
+    const float fwd = (get_tilt_enable() != 0) ? _forward_in * _forward_factor : 0.0f;
+    const float lat = (_lateral_enable == 1) ? _lateral_in * _lateral_factor : 0.0f;
+    const Vector3f d_v(cosf(lat) * sinf(fwd), sinf(lat), -cosf(lat) * cosf(fwd));
+
+    // 几何（虚拟系）
+    const float km = MAX(_alloc_km.get(), 0.01f);
+    const float rear_tr = MAX(_rear_thrust_ratio.get(), 0.1f);
+    const Vector3f r_right = m22_body_to_virtual(Vector3f(_arm_x, _arm_y, _arm_z), c, s);
+    const Vector3f r_left  = m22_body_to_virtual(Vector3f(_arm_x, -_arm_y, _arm_z), c, s);
+    const Vector3f r_rear  = m22_body_to_virtual(Vector3f(_rear_x, 0.0f, _rear_z), c, s);
+    const Vector3f e_rear  = m22_body_to_virtual(Vector3f(0.0f, 0.0f, -1.0f), c, s);
+
+    // 效率矩阵 B（行：Fx Fy Fz τx τy τz；列：中间量），按列填
+    float B[M22_NW][M22_NU] {};
+    for (uint8_t j = 0; j < 3; j++) {
+        Vector3f e;
+        e[j] = 1.0f;
+        const Vector3f tr = r_right % e;
+        const Vector3f tl = r_left % e;
+        for (uint8_t i = 0; i < 3; i++) {
+            B[i][j] = e[i];
+            B[i + 3][j] = tr[i];
+            B[i][j + 3] = e[i];
+            B[i + 3][j + 3] = tl[i];
+        }
+    }
+    // 后桨：推力沿机体 -Z；ccw 桨的反扭矩沿机体 +Z，即 -e_rear
+    const Vector3f t_rear = (r_rear % e_rear) - e_rear * km;
+    for (uint8_t i = 0; i < 3; i++) {
+        B[i][6] = e_rear[i] * rear_tr;
+        B[i + 3][6] = t_rear[i] * rear_tr;
+        B[i + 3][7] = -d_v[i];
+    }
+
+    // 权重的倒数：臂端切向（虚拟系 x、y）代价为 ALC_WT，其余为 1
+    float winv[M22_NU];
+    const float wt_inv = 1.0f / MAX(_alloc_tangential_w.get(), 1.0f);
+    for (uint8_t j = 0; j < M22_NU; j++) {
+        winv[j] = 1.0f;
+    }
+    winv[0] = winv[1] = winv[3] = winv[4] = wt_inv;
+
+    // 期望力（油门为 1 时）和期望力矩，换算系数见本节开头
+    const float k_roll  = 2.0f * fabsf(_arm_y);
+    const float k_pitch = fabsf(_rear_x) * rear_tr;
+    const float k_yaw   = 2.0f * km * _yaw_torque_factor;
+    const float v_force[M22_NW] {4.0f * d_v.x, 4.0f * d_v.y, 4.0f * d_v.z, 0.0f, 0.0f, 0.0f};
+    const float v_rp[M22_NW] {0.0f, 0.0f, 0.0f, k_roll * roll_thrust, k_pitch * pitch_thrust, 0.0f};
+    const float v_yaw[M22_NW] {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, k_yaw * yaw_thrust};
+
+    // 力、滚转俯仰力矩、偏航力矩三部分分开解，饱和时按优先级分别缩放。
+    // 力的分配本身会附带抵消耦合偏航力矩（如侧向力作用点在质心前方、后桨反扭矩），这部分
+    // u_force_yaw 和偏航指令一起按偏航优先级缩放。u_force_noyaw 是不约束偏航力矩、也不用共轴
+    // 反扭矩时的解；不去掉反扭矩这一列的话，侧向力使推力倾斜后反扭矩带滚转分量，会被拿去配平滚转
+    float u_force[M22_NU];
+    float u_rp[M22_NU];
+    float u_yaw[M22_NU];
+    float u_force_noyaw[M22_NU];
+    {
+        const float *const vs[3] {v_force, v_rp, v_yaw};
+        float *const us[3] {u_force, u_rp, u_yaw};
+        const float *const vs_ny[1] {v_force};
+        float *const us_ny[1] {u_force_noyaw};
+        float winv_ny[M22_NU];
+        memcpy(winv_ny, winv, sizeof(winv_ny));
+        winv_ny[7] = 0.0f;
+        if (!m22_wls(B, winv, M22_NW, vs, us, 3) || !m22_wls(B, winv_ny, M22_NW - 1, vs_ny, us_ny, 1)) {
+            return false;
+        }
+    }
+    float u_force_yaw[M22_NU];
+    for (uint8_t j = 0; j < M22_NU; j++) {
+        u_force_yaw[j] = u_force[j] - u_force_noyaw[j];
+    }
+
+    // 检查一组 (油门 k, 滚转俯仰比例 s_rp, 偏航比例 s_y) 能否实现。upper：有桨超过满推力；
+    // lower：有桨推力为负，或某臂推力和总推力方向相反（舵机要翻转很大角度才能实现，不允许）
+    const bool rear_rev = (_rear_reversible.get() != 0);
+    const float q_scale = 1.0f / (4.0f * km);
+    struct Eval {
+        bool upper;
+        bool lower;
+        bool ok() const { return !upper && !lower; }
+    };
+    auto evaluate = [&](float k, float s_rp, float s_y, float *u) -> Eval {
+        for (uint8_t j = 0; j < M22_NU; j++) {
+            u[j] = k * (u_force_noyaw[j] + s_y * u_force_yaw[j]) + s_rp * u_rp[j] + s_y * u_yaw[j];
+        }
+        const Vector3f f_r(u[0], u[1], u[2]);
+        const Vector3f f_l(u[3], u[4], u[5]);
+        const float half_r = 0.5f * f_r.length();
+        const float half_l = 0.5f * f_l.length();
+        const float q = fabsf(u[7] * q_scale);
+        Eval e;
+        e.upper = (MAX(half_r, half_l) + q > 1.0f) || (u[6] > 1.0f) || (rear_rev && u[6] < -1.0f);
+        e.lower = (MIN(half_r, half_l) - q < 0.0f) || (f_r * d_v < 0.0f) || (f_l * d_v < 0.0f) || (!rear_rev && u[6] < 0.0f);
+        return e;
+    };
+
+    // 优先级和 AP_MotorsMatrix 一致：滚转俯仰 > 油门 > 偏航（偏航至少保留 MOT_YAW_HEADROOM）
+    float u[M22_NU];
+    float k = throttle_thrust;
+    float s_rp = 1.0f;
+    float s_y = 1.0f;
+    const float q_yaw_full = fabsf((k * u_force_yaw[7] + u_yaw[7]) * q_scale);
+    const float s_y_min = (q_yaw_full > 1e-6f) ? MIN(1.0f, _yaw_headroom * 0.001f / q_yaw_full) : 1.0f;
+    Eval e = evaluate(k, s_rp, s_y, u);
+
+    if (e.upper) {
+        // 1. 先缩偏航，最少到 s_y_min
+        if (evaluate(k, s_rp, s_y_min, u).ok()) {
+            s_y = m22_bisect(s_y_min, 1.0f, true, [&](float x) { return evaluate(k, s_rp, x, u).ok(); });
+            limit.yaw = true;
+        } else {
+            // 2. 偏航到下限后再降油门
+            s_y = s_y_min;
+            if (s_y < 1.0f) {
+                limit.yaw = true;
+            }
+            k = m22_bisect(0.0f, k, true, [&](float x) { return !evaluate(x, s_rp, s_y, u).upper; });
+            limit.throttle_upper = true;
+        }
+        e = evaluate(k, s_rp, s_y, u);
+    }
+    // 3. 低油门时推力不够出力矩：油门最多抬到 throttle_avg_max，和旧混控一样
+    if (e.lower && !e.upper && throttle_avg_max > k && evaluate(throttle_avg_max, s_rp, s_y, u).ok()) {
+        k = m22_bisect(k, throttle_avg_max, false, [&](float x) { return evaluate(x, s_rp, s_y, u).ok(); });
+        e = evaluate(k, s_rp, s_y, u);
+    }
+    // 4. 仍不可行：滚转俯仰和偏航一起按比例缩小
+    if (!e.ok()) {
+        const float s_y0 = s_y;
+        const float scale = m22_bisect(0.0f, 1.0f, true, [&](float x) { return evaluate(k, x, x * s_y0, u).ok(); });
+        s_rp = scale;
+        s_y = scale * s_y0;
+        limit.roll = true;
+        limit.pitch = true;
+        limit.yaw = true;
+    }
+    evaluate(k, s_rp, s_y, u);
+
+    // 输出：两臂推力矢量 -> 推力大小、pitch 和 roll 舵机角
+    const float q = u[7] * q_scale;
+    const Vector3f f_r_b = m22_virtual_to_body(Vector3f(u[0], u[1], u[2]), c, s);
+    const Vector3f f_l_b = m22_virtual_to_body(Vector3f(u[3], u[4], u[5]), c, s);
+    const Vector3f d_b = m22_virtual_to_body(d_v, c, s);
+    // 推力方向 d = (-cosβ sinα, sinβ, -cosβ cosα)，推力很小时方向不可信，改用期望总推力方向
+    auto arm_angles = [&](const Vector3f &f, float &pitch_rad, float &roll_rad) {
+        const Vector3f &dir = (f.length() > 0.02f) ? f : d_b;
+        pitch_rad = atan2f(-dir.x, -dir.z);
+        roll_rad = atan2f(dir.y, norm(dir.x, dir.z));
+    };
+    arm_angles(f_r_b, _tilt_angle_rad[R_PITCH], _tilt_angle_rad[R_ROLL]);
+    arm_angles(f_l_b, _tilt_angle_rad[L_PITCH], _tilt_angle_rad[L_ROLL]);
+
+    const float half_r = 0.5f * f_r_b.length();
+    const float half_l = 0.5f * f_l_b.length();
+    _thrust[R_UP]   = constrain_float(half_r + q, 0.0f, 1.0f);
+    _thrust[R_DOWN] = constrain_float(half_r - q, 0.0f, 1.0f);
+    _thrust[L_UP]   = constrain_float(half_l - q, 0.0f, 1.0f);
+    _thrust[L_DOWN] = constrain_float(half_l + q, 0.0f, 1.0f);
+    _thrust[REAR]   = rear_rev ? constrain_float(u[6], -1.0f, 1.0f) : constrain_float(u[6], 0.0f, 1.0f);
+
+    _est_body_x_thrust_ratio = 0.0f;
+    _throttle_out = k / compensation_gain;
+    return true;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////

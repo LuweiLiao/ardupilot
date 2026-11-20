@@ -102,6 +102,20 @@ private:
     AP_Float _lateral_factor;         // 侧向力系数
     AP_Int8  _rear_reversible;        // 后桨是否按可正反转输出（1 是，PWM 1500 停转）
 
+    // 力和力矩分配（MOT_ALC_EN=1）的参数，位置都相对质心，前右下机体系，单位 m
+    AP_Int8  _alloc_enable;           // 0 用旧混控，1 用力和力矩分配
+    AP_Float _alloc_tangential_w;     // 臂端切向力的权重，越大越少用差动倾转出偏航
+    AP_Float _arm_x;                  // 右臂推力作用点（左臂 y 取反）
+    AP_Float _arm_y;
+    AP_Float _arm_z;
+    AP_Float _rear_x;                 // 后桨推力作用点
+    AP_Float _rear_z;
+    AP_Float _alloc_km;               // 反扭矩和推力之比，m
+    AP_Float _rear_thrust_ratio;      // 后桨最大推力 / 单个前桨最大推力
+
+    // 力和力矩分配；矩阵求逆失败时返回 false，由调用方退回旧混控
+    bool output_armed_wrench_alloc();
+
     // 计算结果
     float _thrust[MotorIndex_COUNT];          // 4 个共轴电机 0..1；后桨为 -1..1
     float _tilt_angle_rad[TiltIndex_COUNT];   // 4 路舵机角度，弧度

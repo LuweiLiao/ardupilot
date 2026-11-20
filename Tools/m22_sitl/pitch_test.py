@@ -8,9 +8,11 @@
 """
 import argparse
 import csv
+import glob
 import json
 import math
 import os
+import shutil
 import subprocess
 import time
 
@@ -313,6 +315,10 @@ def save(summary, abort):
             w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
             w.writeheader()
             w.writerows(rows)
+    # 本次飞行的 dataflash 日志（SITL 的工作目录就是当前目录）
+    logs = sorted(glob.glob('logs/*.BIN'), key=os.path.getmtime)
+    if logs:
+        shutil.copy(logs[-1], os.path.join(d, 'flight.BIN'))
     meta = {'args': vars(args), 'abort': abort, 'git_head': git('rev-parse', '--short', 'HEAD'),
             'git_branch': git('branch', '--show-current'), 'git_dirty': bool(git('status', '--porcelain', '-uno')),
             'texts': sorted(set(texts)), 'summary': summary}
