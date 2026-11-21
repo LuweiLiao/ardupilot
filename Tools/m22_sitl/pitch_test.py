@@ -41,6 +41,10 @@ ap.add_argument('--force-time', type=float, default=5.0, help='每次外力持�
 ap.add_argument('--gyro-bias', type=float, default=0.0, help='起飞后给两路 IMU 三轴都加的陀螺零偏 deg/s')
 ap.add_argument('--yaw-spin', type=float, default=360.0,
                 help='起飞后、变姿前用偏航杆转航向的总角度 deg（如 360），让 EKF 机体磁零偏可观测（固件 TTLT_MAGB_YAW 默认要求转过 90°），0 表示不转')
+ap.add_argument('--magcal', action='store_true',
+                help='解锁前先做地面电机舱磁干扰学习（TTLT_MAGC_RUN=1），学到的参数本次飞行生效')
+ap.add_argument('--magc-scale', type=float, default=1.0,
+                help='学习成功后把 TTLT_MCn_A/B 乘这个比例（如 0.75 表示真实干扰比学到的大 33%%），用于鲁棒性测试')
 ap.add_argument('--stick', type=int, default=0,
                 help='0° 悬停后切 AltHold 打杆测试：杆量 PWM 偏移（如 150），先推俯仰杆前飞、再打滚转杆右飞，0 表示不做')
 ap.add_argument('--param', action='append', default=[], help='额外参数 NAME=VALUE，解锁前设置，可重复')
@@ -346,6 +350,43 @@ for kv in args.param:
     print('%s -> %s' % (n, setp(n, float(v))))
 rc = {1: 1500, 2: 1500, 3: 1000, 4: 1500, 8: 1500, 9: 1000}
 pump(3)
+
+# 1b. 地面磁干扰学习（TTLT_MAGC_RUN），等结束
+if args.magcal:
+    texts.clear()
+    print('TTLT_MAGC_RUN -> %s' % setp('TTLT_MAGC_RUN', 1))
+    tw = time.time()
+    while time.time() - tw < 120:
+        pump(1)
+        if any(('MagCal: done' in x) or ('MagCal: failed' in x) for x in texts):
+            break
+    for x in texts:
+        if 'MagCal' in x:
+            print('  ', x)
+    if not any('MagCal: done' in x for x in texts):
+        raise SystemExit('地面磁干扰学习没有成功')
+    for n in ('TTLT_MC1_A_X', 'TTLT_MC1_A_Y', 'TTLT_MC1_A_Z', 'TTLT_MC1_B_X', 'TTLT_MC1_B_Y', 'TTLT_MC1_B_Z'):
+        m.mav.param_request_read_send(m.target_system, m.target_component, n.encode(), -1)
+        t0 = time.time()
+        while time.time() - t0 < 3:
+            r = m.recv_match(type='PARAM_VALUE', blocking=True, timeout=1)
+            if r is not None and r.param_id.rstrip('\x00') == n:
+                print('   %s = %.1f' % (n, r.param_value))
+                break
+    if abs(args.magc_scale - 1.0) > 1e-3:
+        # 模拟学到的干扰和真实不一致：把三个磁力计学到的系数（A~D）都乘一个比例
+        for i in (1, 2, 3):
+            for ab in 'ABCD':
+                for ax in 'XYZ':
+                    n = 'TTLT_MC%d_%s_%s' % (i, ab, ax)
+                    m.mav.param_request_read_send(m.target_system, m.target_component, n.encode(), -1)
+                    t0 = time.time()
+                    while time.time() - t0 < 3:
+                        r = m.recv_match(type='PARAM_VALUE', blocking=True, timeout=1)
+                        if r is not None and r.param_id.rstrip('\x00') == n:
+                            setp(n, r.param_value * args.magc_scale)
+                            break
+        print('学到的系数乘了 %.2f' % args.magc_scale)
 
 # 2. 解锁（EKF 和 GPS 就绪前会失败，反复尝试）
 TW = time.time()
