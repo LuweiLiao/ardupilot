@@ -125,6 +125,12 @@ private:
 
     float _est_body_x_thrust_ratio;
     bool  _servos_assigned;
+    uint32_t _servo_log_us;
+
+    // 旧混控；output_armed_stabilizing 在力和力矩分配不可用时调用
+    void output_armed_legacy();
+    // 记录 M22S 日志
+    void log_servo_cmd();
 
     // 当前俯仰偏置（度），兼容 IMU 旋转和 AHRS 视图两种实现
     float frame_pitch_offset_deg() const;

@@ -33,6 +33,7 @@
 # include <AP_InertialSensor/AP_InertialSensor.h>
 # include <AP_AHRS/AP_AHRS.h>
 # include <AP_AHRS/AP_AHRS_View.h>
+# include <AP_Logger/AP_Logger.h>
 
 # include "AP_MotorsTri_M22.h"
 
@@ -507,9 +508,33 @@ float AP_MotorsTri_M22::frame_pitch_offset_deg() const
 void AP_MotorsTri_M22::output_armed_stabilizing()
 {
     if (_alloc_enable == 1 && output_armed_wrench_alloc()) {
+        log_servo_cmd();
         return;
     }
+    output_armed_legacy();
+    log_servo_cmd();
+}
 
+// M22S：4 路倾转角指令（度）、三维力方式下的推力方向（控制系）和后桨推力，最多 100 Hz，用于分析舵机抖动
+void AP_MotorsTri_M22::log_servo_cmd()
+{
+#if HAL_LOGGING_ENABLED
+    const uint32_t now_us = AP_HAL::micros();
+    if (now_us - _servo_log_us < 10000U) {
+        return;
+    }
+    _servo_log_us = now_us;
+    const Vector3f d = _thrust_dir_valid ? _thrust_dir : Vector3f();
+    AP::logger().WriteStreaming("M22S", "TimeUS,RP,RR,LP,LR,Dx,Dy,Dz,Rr", "Qffffffff",
+                                AP_HAL::micros64(),
+                                degrees(_tilt_angle_rad[R_PITCH]), degrees(_tilt_angle_rad[R_ROLL]),
+                                degrees(_tilt_angle_rad[L_PITCH]), degrees(_tilt_angle_rad[L_ROLL]),
+                                d.x, d.y, d.z, _thrust[REAR]);
+#endif
+}
+
+void AP_MotorsTri_M22::output_armed_legacy()
+{
     // 电压和高度补偿
     const float compensation_gain = thr_lin.get_compensation_gain();
     const float roll_thrust  = (_roll_in + _roll_in_ff) * compensation_gain;
