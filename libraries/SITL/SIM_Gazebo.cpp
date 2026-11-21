@@ -32,6 +32,7 @@ Gazebo::Gazebo(const char *frame_str) :
     last_timestamp(0),
     socket_sitl{true}
 {
+    is_m22 = (strstr(frame_str, "m22") != nullptr);
     fprintf(stdout, "Starting SITL Gazebo\n");
 }
 
@@ -167,6 +168,12 @@ void Gazebo::update(const struct sitl_input &input)
     time_advance();
     // update magnetic field
     update_mag_field_bf();
+    if (is_m22 && sitl != nullptr) {
+        // 电流先算出来，SIM_MAG_MOT 的电流干扰按这一步的电流加
+        const float current = m22_mag.update(input, sitl->m22mag, mag_bf);
+        mag_bf += sitl->mag_mot.get() * (current - battery_current);
+        battery_current = current;
+    }
     drain_sockets();
 }
 

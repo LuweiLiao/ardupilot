@@ -24,6 +24,7 @@
 
 #include "SIM_Aircraft.h"
 #include <AP_HAL/utility/Socket_native.h>
+#include "SIM_M22Mag.h"
 
 namespace SITL {
 
@@ -46,6 +47,10 @@ public:
     void set_interface_ports(const char* address, const int port_in, const int port_out) override;
 
 private:
+    // gazebo-m22：电机舱磁干扰和电流估算
+    bool is_m22;
+    M22Mag m22_mag;
+
     /*
       packet sent to Gazebo
      */

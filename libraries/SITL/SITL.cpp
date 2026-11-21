@@ -971,6 +971,10 @@ const AP_Param::GroupInfo SIM::var_mag[] = {
     // @User: Advanced
     AP_GROUPINFO("MAG_SAVE_IDS", 37, SIM, mag_save_ids, 1),
 
+    // @Group: M22M_
+    // @Path: ./SIM_M22Mag.cpp
+    AP_SUBGROUPINFO(m22mag, "M22M_", 38, SIM, M22MagParams),
+
     AP_GROUPEND
 };
 

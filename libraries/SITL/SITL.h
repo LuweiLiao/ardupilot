@@ -34,6 +34,7 @@
 #include "SIM_ADSB_Sagetech_MXS.h"
 #include "SIM_Volz.h"
 #include "SIM_AIS.h"
+#include "SIM_M22Mag.h"
 
 namespace SITL {
 
@@ -204,6 +205,7 @@ public:
     AP_Int8 mag_orient[HAL_COMPASS_MAX_SENSORS];   // external compass orientation
     AP_Int8 mag_fail[HAL_COMPASS_MAX_SENSORS];   // fail magnetometer, 1 for no data, 2 for freeze
     AP_Int8 mag_save_ids;
+    M22MagParams m22mag;  // M22 倾转三旋翼电机舱磁干扰（SIM_M22M_）
 
     AP_Float sonar_glitch;// probability between 0-1 that any given sonar sample will read as max distance
     AP_Float sonar_noise; // in metres
