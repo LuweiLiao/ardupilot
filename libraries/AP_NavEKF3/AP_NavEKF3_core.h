@@ -214,6 +214,10 @@ public:
     // Return true if magnetometer offsets are valid
     bool getMagOffsets(uint8_t mag_idx, Vector3f &magOffsets) const;
 
+    // 机体磁零偏状态（mGauss）和它的方差（mGauss²），以及 EKF 正在用的磁力计编号。
+    // 只有在空中完成磁场初始化、正在学磁场状态、磁力计健康时返回 true
+    bool getMagBodyFieldState(Vector3f &field_mgauss, Vector3f &var_mgauss2, uint8_t &mag_idx) const;
+
     // Return the last calculated latitude, longitude and height in WGS-84
     // If a calculated location isn't available, return a raw GPS measurement
     // The status will return true if a calculation or raw measurement is available

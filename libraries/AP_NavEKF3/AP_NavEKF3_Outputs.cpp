@@ -437,6 +437,18 @@ void NavEKF3_core::getMagXYZ(Vector3f &magXYZ) const
 
 // return magnetometer offsets
 // return true if offsets are valid
+bool NavEKF3_core::getMagBodyFieldState(Vector3f &field_mgauss, Vector3f &var_mgauss2, uint8_t &mag_idx) const
+{
+    const auto &compass = dal.compass();
+    if (!compass.available() || !finalInflightMagInit || inhibitMagStates || !compass.healthy(magSelectIndex)) {
+        return false;
+    }
+    field_mgauss = stateStruct.body_magfield.tofloat() * 1000.0f;
+    var_mgauss2 = Vector3f(P[19][19], P[20][20], P[21][21]) * 1.0e6f;
+    mag_idx = magSelectIndex;
+    return true;
+}
+
 bool NavEKF3_core::getMagOffsets(uint8_t mag_idx, Vector3f &magOffsets) const
 {
     const auto &compass = dal.compass();

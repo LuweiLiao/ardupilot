@@ -1385,6 +1385,14 @@ uint8_t NavEKF3::getActiveAirspeed() const
 
 // Return estimated magnetometer offsets
 // Return true if magnetometer offsets are valid
+bool NavEKF3::getMagBodyFieldState(Vector3f &field_mgauss, Vector3f &var_mgauss2, uint8_t &mag_idx) const
+{
+    if (!core) {
+        return false;
+    }
+    return core[primary].getMagBodyFieldState(field_mgauss, var_mgauss2, mag_idx);
+}
+
 bool NavEKF3::getMagOffsets(uint8_t mag_idx, Vector3f &magOffsets) const
 {
     if (!core) {
