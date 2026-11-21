@@ -12,6 +12,82 @@ static void throttled_warn(uint32_t &last_ms, const char *msg)
     }
 }
 
+// M22 用磁力计定航向时的机体磁零偏可观测性检查，返回本周期允许的最大俯仰偏置（度）。
+// 只俯仰不转航向时，航向误差和机体 Y 轴磁零偏对磁力计读数的影响一样，EKF 学磁零偏时航向会漂。
+// 做法和 PX4 EKF2 的 updateMagBiasObservability 一样：EKF 开始学磁场状态以后，航向转离起点
+// 超过 TTLT_MAGB_YAW 才认为零偏可观测，之前把俯仰偏置限制在 TTLT_MAGB_PIT 以内。
+// TTLT_MAGB_SAVE=1 时，可观测以后在 0° 悬停时记下学到的零偏，上锁时写入 COMPASS_OFS。
+float Copter::tritilt_mag_bias_limit(float max_pitch_off, float pitch_off_deg)
+{
+    TriTiltState &t = _tritilt;
+    Compass &comp = AP::compass();
+    const bool armed = motors->armed();
+
+    // 刚上锁：保存学到的零偏
+    if (t.magb_was_armed && !armed && t.magb_save.get() == 1 && t.magb_save_valid) {
+        const Vector3f old_ofs = comp.get_offsets(t.magb_save_idx);
+        comp.set_and_save_offsets(t.magb_save_idx, t.magb_save_ofs);
+        const Vector3f d = t.magb_save_ofs - old_ofs;
+        gcs().send_text(MAV_SEVERITY_INFO, "Tilt: compass%u ofs saved, change %.0f %.0f %.0f",
+                        unsigned(t.magb_save_idx), d.x, d.y, d.z);
+    }
+    t.magb_was_armed = armed;
+    if (!armed) {
+        t.magb_tracking = false;
+        t.magb_observable = false;
+        t.magb_save_valid = false;
+        return max_pitch_off;
+    }
+
+    // 不用磁力计定航向或不检查：不限制
+    if (!is_positive(t.magb_yaw.get()) || !ahrs.use_compass()) {
+        t.magb_tracking = false;
+        return max_pitch_off;
+    }
+
+    // EKF 正在学机体磁场状态时才记录；EKF 航向重置、换磁力计、COMPASS_OFS 改变都重新开始
+    Vector3f field, var;
+    uint8_t idx = 0;
+    bool est_ok = false;
+#if HAL_NAVEKF3_AVAILABLE
+    est_ok = !ap.land_complete && (ahrs.configured_ekf_type() == AP_AHRS::EKFType::THREE) &&
+             ahrs.EKF3.getMagBodyFieldState(field, var, idx);
+#endif
+    float yaw_reset_rad;
+    const uint32_t reset_ms = ahrs.getLastYawResetAngle(yaw_reset_rad);
+    const float yaw_deg = ahrs.get_yaw_deg();
+    if (!est_ok) {
+        // 降落后（land_complete）也会走到这里：保留已经记下的零偏，上锁时保存
+        t.magb_tracking = false;
+        t.magb_observable = false;
+    } else if (!t.magb_tracking || reset_ms != t.magb_reset_ms || idx != t.magb_save_idx ||
+               comp.get_offsets(idx) != t.magb_ofs_last) {
+        t.magb_tracking = true;
+        t.magb_observable = false;
+        t.magb_save_valid = false;
+        t.magb_yaw_ref_deg = yaw_deg;
+        t.magb_reset_ms = reset_ms;
+        t.magb_save_idx = idx;
+        t.magb_ofs_last = comp.get_offsets(idx);
+    } else if (!t.magb_observable && fabsf(wrap_180(yaw_deg - t.magb_yaw_ref_deg)) >= t.magb_yaw.get()) {
+        t.magb_observable = true;
+        gcs().send_text(MAV_SEVERITY_NOTICE, "Tilt: compass bias observable, full tilt allowed");
+    }
+
+    // 可观测以后在 0° 悬停时记下学到的零偏（避开舵机转角带来的磁干扰），各轴标准差小于 6 mGauss
+    if (t.magb_observable && fabsf(pitch_off_deg) < 1.0f &&
+        var.x < 36.0f && var.y < 36.0f && var.z < 36.0f && field.length() < 300.0f) {
+        t.magb_save_ofs = comp.get_offsets(idx) - field;
+        t.magb_save_valid = true;
+    }
+
+    if (t.magb_observable) {
+        return max_pitch_off;
+    }
+    const float lim = MAX(constrain_float(t.magb_pit.get(), 0.0f, 90.0f), fabsf(pitch_off_deg));
+    return MIN(max_pitch_off, lim);
+}
+
 void Copter::tritilt_update()
 {
     using State = TriTiltState::State;
@@ -52,7 +128,20 @@ void Copter::tritilt_update()
     }
 
     // Angle limits
-    const float max_pitch_off = MIN(MAX(0.0f, motors->get_tilt_max_deg()), 90.0f);
+    float max_pitch_off = MIN(MAX(0.0f, motors->get_tilt_max_deg()), 90.0f);
+
+    // M22 用磁力计定航向时，机体磁零偏可观测之前限制俯仰偏置（见 tritilt_mag_bias_limit）
+    if (ft == AP_Motors::MOTOR_FRAME_TYPE_TRI_M22) {
+        const float lim = tritilt_mag_bias_limit(max_pitch_off, _tritilt.pitch_off_deg);
+        if (lim < max_pitch_off - 0.01f) {
+            const bool want_more = (_tritilt.state == State::MANUAL) ||
+                                   (_tritilt.state == State::GOTO_TARGET && fabsf(_tritilt.cmd_value) > lim + 0.01f);
+            if (want_more && fabsf(_tritilt.pitch_off_deg) >= lim - 0.01f) {
+                throttled_warn(_tritilt.warn_magb_ms, "Tilt limited: yaw first to learn compass bias");
+            }
+            max_pitch_off = lim;
+        }
+    }
     const float min_pitch_off = -max_pitch_off;
 
     float& pitch_off_deg = _tritilt.pitch_off_deg;
@@ -248,6 +337,9 @@ void Copter::tritilt_update()
         gcs().send_named_float("PitOff",  pitch_off_deg);
         gcs().send_named_float("PitTrue", pit_true);
         gcs().send_named_float("RTZCh",   return_zero_is_low ? 0.0f : 1.0f);
+        if (ft == AP_Motors::MOTOR_FRAME_TYPE_TRI_M22) {
+            gcs().send_named_float("MagObs", _tritilt.magb_observable ? 1.0f : (_tritilt.magb_tracking ? 0.5f : 0.0f));
+        }
     }
 
 #if AP_CONTACT_SENSOR_ENABLED

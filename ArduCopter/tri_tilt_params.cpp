@@ -27,6 +27,29 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("EST", 3, TriTiltState, est_mode, 0),
 
+    // @Param: MAGB_YAW
+    // @DisplayName: 大角度变姿前要求的航向变化
+    // @Description: EKF 用磁力计定航向时，只俯仰不转航向，航向误差和机体 Y 轴磁零偏分不开，EKF 学磁零偏时航向会漂。起飞后（EKF 空中航向对准之后）航向转离起点超过这个角度，才允许俯仰偏置超过 TTLT_MAGB_PIT。EKF 航向重置或 COMPASS_OFS 改变后重新计算。用 GPS 等非磁力计航向时不检查。0 不检查。只对 M22 生效
+    // @Units: deg
+    // @Range: 0 180
+    // @User: Advanced
+    AP_GROUPINFO("MAGB_YAW", 4, TriTiltState, magb_yaw, 90.0f),
+
+    // @Param: MAGB_PIT
+    // @DisplayName: 航向变化不够时的最大俯仰偏置
+    // @Description: 见 TTLT_MAGB_YAW。如果已经超过这个角度（例如飞行中 EKF 航向重置），保持当前角度，只是不让继续增大
+    // @Units: deg
+    // @Range: 0 90
+    // @User: Advanced
+    AP_GROUPINFO("MAGB_PIT", 5, TriTiltState, magb_pit, 20.0f),
+
+    // @Param: MAGB_SAVE
+    // @DisplayName: 上锁时保存学到的磁零偏
+    // @Description: 1 时，航向已经转够 TTLT_MAGB_YAW、俯仰偏置为 0、EKF 机体磁零偏方差足够小（各轴标准差小于 6 mGauss）时记下学到的零偏，上锁时写入 EKF 正在用的那个磁力计的 COMPASS_OFS，下次开机从更准的值开始。只对 M22 生效
+    // @Values: 0:Disabled, 1:Enabled
+    // @User: Advanced
+    AP_GROUPINFO("MAGB_SAVE", 6, TriTiltState, magb_save, 0),
+
     AP_GROUPEND
 };
 
@@ -46,7 +69,15 @@ TriTiltState::TriTiltState()
       upper_limit_reported(false),
       lower_limit_reported(false),
       zero_position_reported(false),
-      est_view(false)
+      est_view(false),
+      magb_observable(false),
+      magb_tracking(false),
+      magb_yaw_ref_deg(0.0f),
+      magb_reset_ms(0),
+      magb_was_armed(false),
+      magb_save_valid(false),
+      magb_save_idx(0),
+      warn_magb_ms(0)
 {
     AP_Param::setup_object_defaults(this, var_info);
 }

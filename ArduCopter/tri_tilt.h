@@ -1,6 +1,7 @@
 #pragma once
 
 #include <AP_Param/AP_Param.h>
+#include <AP_Math/AP_Math.h>
 
 // TriTilt tilt-servo pitch control state and tunable parameters.
 // Lifetime is owned by Copter::_tritilt; registered in ParametersG2 as TTLT_.
@@ -11,6 +12,9 @@ struct TriTiltState {
     AP_Float rate_max;      // TTLT_RATE_MAX: max manual pitch rate (deg/s)
     AP_Float rtz_rate;      // TTLT_RTZ_RATE: return-to-zero pitch rate (deg/s)
     AP_Int8  est_mode;      // TTLT_EST: 0 旋转 IMU 和罗盘，1 偏置加在 AHRS 视图上（仅 M22）
+    AP_Float magb_yaw;      // TTLT_MAGB_YAW: 用磁力计定航向时，大角度变姿前要求的航向变化（度），0 不检查（仅 M22）
+    AP_Float magb_pit;      // TTLT_MAGB_PIT: 航向变化不够时允许的最大俯仰偏置（度）
+    AP_Int8  magb_save;     // TTLT_MAGB_SAVE: 1 上锁时把 EKF 学到的机体磁零偏存进 COMPASS_OFS
 
     enum class State : uint8_t {
         IDLE = 0,
@@ -50,6 +54,19 @@ struct TriTiltState {
 
     // 当前生效的实现方式：true 为 AHRS 视图。只在上锁时按 TTLT_EST 更新，飞行中不切换
     bool est_view;
+
+    // 机体磁零偏可观测性（见 tri_tilt.cpp tritilt_mag_bias_update）
+    bool     magb_observable;     // 本次飞行里航向已经转够 TTLT_MAGB_YAW
+    bool     magb_tracking;       // 正在记录航向变化
+    float    magb_yaw_ref_deg;    // 开始记录时的航向
+    uint32_t magb_reset_ms;       // 上次 EKF 航向重置的时间，变了就重新记录
+    Vector3f magb_ofs_last;       // 上次看到的 COMPASS_OFS，变了就重新记录
+    bool     magb_was_armed;
+    // 上锁时要保存的磁力计零偏
+    bool     magb_save_valid;
+    uint8_t  magb_save_idx;
+    Vector3f magb_save_ofs;
+    uint32_t warn_magb_ms;
 
     TriTiltState();
 };

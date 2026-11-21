@@ -39,8 +39,8 @@ ap.add_argument('--cycles', type=int, default=1, help='0°→目标角→0° 往
 ap.add_argument('--force', type=float, default=0.0, help='外力扰动大小 N，0 表示不加')
 ap.add_argument('--force-time', type=float, default=5.0, help='每次外力持续时间 s')
 ap.add_argument('--gyro-bias', type=float, default=0.0, help='起飞后给两路 IMU 三轴都加的陀螺零偏 deg/s')
-ap.add_argument('--yaw-spin', type=float, default=0.0,
-                help='起飞后、变姿前用偏航杆转航向的总角度 deg（如 360），让 EKF 机体磁零偏可观测，0 表示不转')
+ap.add_argument('--yaw-spin', type=float, default=360.0,
+                help='起飞后、变姿前用偏航杆转航向的总角度 deg（如 360），让 EKF 机体磁零偏可观测（固件 TTLT_MAGB_YAW 默认要求转过 90°），0 表示不转')
 ap.add_argument('--stick', type=int, default=0,
                 help='0° 悬停后切 AltHold 打杆测试：杆量 PWM 偏移（如 150），先推俯仰杆前飞、再打滚转杆右飞，0 表示不做')
 ap.add_argument('--param', action='append', default=[], help='额外参数 NAME=VALUE，解锁前设置，可重复')
@@ -328,7 +328,7 @@ def save(summary, abort):
         shutil.copy(logs[-1], os.path.join(d, 'flight.BIN'))
     meta = {'args': vars(args), 'abort': abort, 'git_head': git('rev-parse', '--short', 'HEAD'),
             'git_branch': git('branch', '--show-current'), 'git_dirty': bool(git('status', '--porcelain', '-uno')),
-            'texts': sorted(set(texts)), 'summary': summary}
+            'texts': sorted(set(texts)), 'summary': summary, 'after': after}
     with open(os.path.join(d, 'summary.json'), 'w') as f:
         json.dump(meta, f, ensure_ascii=False, indent=1)
     print('结果目录:', d)
@@ -493,6 +493,21 @@ if st['armed']:
     pump(2)
 rc = {}
 pump(1)
+
+# 上锁后读回磁力计零偏（TTLT_MAGB_SAVE=1 时固件会在上锁时更新），以及固件发的 Tilt 消息
+after = {}
+for n in ('COMPASS_OFS_X', 'COMPASS_OFS_Y', 'COMPASS_OFS_Z'):
+    m.mav.param_request_read_send(m.target_system, m.target_component, n.encode(), -1)
+    t0 = time.time()
+    while time.time() - t0 < 3:
+        r = m.recv_match(type='PARAM_VALUE', blocking=True, timeout=1)
+        if r is not None and r.param_id.rstrip('\x00') == n:
+            after[n] = round(r.param_value, 1)
+            break
+print('上锁后', after)
+for x in sorted(set(texts)):
+    if 'Tilt' in x:
+        print('  消息:', x)
 
 summary = summarize()
 print_summary(summary)

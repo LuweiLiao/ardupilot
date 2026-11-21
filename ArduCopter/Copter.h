@@ -1034,6 +1034,7 @@ private:
 
     // tri_tilt.cpp
     void tritilt_update();
+    float tritilt_mag_bias_limit(float max_pitch_off, float pitch_off_deg);
     TriTiltState _tritilt;
 
     // UserCode.cpp
