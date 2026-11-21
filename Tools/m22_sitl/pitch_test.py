@@ -34,6 +34,7 @@ ap.add_argument('--rate', type=float, default=10.0, help='变姿速度 deg/s')
 ap.add_argument('--alt', type=float, default=6.0, help='悬停高度 m')
 ap.add_argument('--hold', type=float, default=15.0, help='目标角度下静止悬停时长 s')
 ap.add_argument('--hover', type=float, default=10.0, help='变姿前 0° 悬停时长 s（加零偏后 EKF 收敛用）')
+ap.add_argument('--cycles', type=int, default=1, help='0°→目标角→0° 往返次数')
 ap.add_argument('--force', type=float, default=0.0, help='外力扰动大小 N，0 表示不加')
 ap.add_argument('--force-time', type=float, default=5.0, help='每次外力持续时间 s')
 ap.add_argument('--gyro-bias', type=float, default=0.0, help='起飞后给两路 IMU 三轴都加的陀螺零偏 deg/s')
@@ -412,12 +413,15 @@ def sequence():
     steps = [lambda: run_phase('hover0', args.hover)]
     if args.force:
         steps.append(lambda: disturb('0'))
-    steps.append(lambda: tilt_to('up', tgt))
-    steps.append(lambda: run_phase('hold%.0f' % tgt, args.hold))
-    if args.force:
-        steps.append(lambda: disturb('%.0f' % tgt))
-    steps.append(lambda: tilt_to('down', 0.0))
-    steps.append(lambda: run_phase('hover0_end', 8.0))
+    for c in range(1, args.cycles + 1):
+        # 第 1 次往返的阶段名保持原样，和以前的结果可比；之后加 _2、_3 后缀
+        sfx = '' if c == 1 else '_%d' % c
+        steps.append(lambda sfx=sfx: tilt_to('up' + sfx, tgt))
+        steps.append(lambda sfx=sfx: run_phase('hold%.0f%s' % (tgt, sfx), args.hold))
+        if args.force and c == 1:
+            steps.append(lambda: disturb('%.0f' % tgt))
+        steps.append(lambda sfx=sfx: tilt_to('down' + sfx, 0.0))
+        steps.append(lambda sfx=sfx: run_phase('hover0_end' + sfx, 8.0))
     for s in steps:
         why = s()
         if why:

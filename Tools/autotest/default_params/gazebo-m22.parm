@@ -35,6 +35,8 @@ MOT_SVO_LP_REV 0
 
 # 力和力矩分配（AP_MotorsTri_M22::output_armed_wrench_alloc），0 为旧混控
 MOT_ALC_EN 1
+# EKF 估计真实姿态，俯仰偏置加在 ahrs_view 上；0 为旋转 IMU（虚拟姿态，有零偏时变姿高度误差大）
+TTLT_EST 1
 
 # Gazebo 模型前桨 motorConstant 3.9e-5（悬停约 PWM 1500），后桨 1.199e-5：后桨/前桨最大推力比
 MOT_REAR_TR 0.31
@@ -45,3 +47,12 @@ ATC_RAT_RLL_I 0.042
 ATC_RAT_RLL_D 0.0011
 ATC_RAT_YAW_P 0.092
 ATC_RAT_YAW_I 0.006
+
+# IMU 传感器零偏（传感器坐标系，固定在机体上），模拟加速度计校准后的残余零偏，两路 IMU 取不同值。
+# 陀螺零偏开机校准（INS_GYR_CAL）会扣掉，这里不加；飞行中零偏漂移用 pitch_test.py --gyro-bias 测
+SIM_ACC1_BIAS_X 0.10
+SIM_ACC1_BIAS_Y -0.08
+SIM_ACC1_BIAS_Z 0.12
+SIM_ACC2_BIAS_X -0.06
+SIM_ACC2_BIAS_Y 0.09
+SIM_ACC2_BIAS_Z -0.10
