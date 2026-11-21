@@ -68,5 +68,25 @@ struct TriTiltState {
     Vector3f magb_save_ofs;
     uint32_t warn_magb_ms;
 
+    // 电机舱磁干扰：地面学习和飞行中补偿（m22_magcal.cpp）
+    AP_Int8     magc_run;           // TTLT_MAGC_RUN：设 1 开始地面学习，结束后自动回 0
+    AP_Int8     magc_en;            // TTLT_MAGC_EN：1 按舵机角补偿，学习成功后自动设 1
+    AP_Vector3f magc_a[3];          // TTLT_MCn_A：干扰 = A·(1-cosα) + B·sinα + C·(1-cos2α) + D·sin2α，mGauss，n 为磁力计
+    AP_Vector3f magc_b[3];          // TTLT_MCn_B
+    AP_Vector3f magc_c[3];          // TTLT_MCn_C：二阶项 C·(1-cos2α) + D·sin2α
+    AP_Vector3f magc_d[3];          // TTLT_MCn_D
+    uint8_t  magc_step;             // 当前角度序号，0 表示没在学习
+    uint32_t magc_step_ms;          // 进入当前角度的时间
+    Vector3f magc_sum[3];           // 当前角度的磁场累加
+    uint16_t magc_n[3];
+    uint32_t magc_last_us[3];       // 上次累加的磁力计采样时间，避免重复累加
+    bool     magc_moved;            // 学习过程中飞机动过
+    Vector3f magc_acc_sum;          // 当前角度采样窗口里的加速度计累加
+    uint16_t magc_acc_n;
+    Vector3f magc_acc0;             // 第一个角度的平均加速度（重力方向），用来判断飞机有没有被动过
+    float    magc_gyro_max;         // 采样窗口里的最大角速度（°/s）
+    float    magc_tilt_max;         // 横滚、俯仰相对开始时的最大变化（°）
+    Vector3f magc_field[24][3];     // 每个角度的平均磁场
+
     TriTiltState();
 };

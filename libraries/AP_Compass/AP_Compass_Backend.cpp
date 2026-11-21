@@ -132,6 +132,9 @@ void AP_Compass_Backend::correct_field(Vector3f &mag)
     */
     mag += state.motor_offset;
 #endif // COMPASS_MOT_ENABLED
+
+    // 倾转机型按舵机角补偿的电机舱磁干扰，由车辆代码设置，默认为 0
+    mag += state.tilt_offset;
 }
 
 void AP_Compass_Backend::accumulate_sample(Vector3f &field,

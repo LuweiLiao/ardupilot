@@ -283,6 +283,10 @@ public:
     /// @returns                    The current compass offsets in milligauss.
     ///
     const Vector3f &get_motor_offsets(uint8_t i) const { return _get_state(Priority(i)).motor_offset; }
+
+    // 倾转机型按舵机角补偿电机舱磁干扰：车辆代码每个周期设置，加在 motor_offset 之后（mGauss）
+    void set_tilt_offset(uint8_t i, const Vector3f &ofs) { if (i < COMPASS_MAX_INSTANCES) { _state[_get_state_id(Priority(i))].tilt_offset = ofs; } }
+    const Vector3f &get_tilt_offset(uint8_t i) const { return _get_state(Priority(i)).tilt_offset; }
     const Vector3f &get_motor_offsets(void) const { return get_motor_offsets(_first_usable); }
 
     /// Set the throttle as a percentage from 0.0 to 1.0
@@ -588,6 +592,9 @@ private:
 
         // latest compensation added to compass
         Vector3f    motor_offset;
+
+        // 倾转机型按舵机角的补偿（set_tilt_offset）
+        Vector3f    tilt_offset;
 
         // corrected magnetic field strength
         Vector3f    field;

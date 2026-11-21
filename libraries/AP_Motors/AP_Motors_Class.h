@@ -181,6 +181,10 @@ public:
     virtual int8_t      get_tilt_enable() { return 0; }
     virtual int8_t      get_lateral_enable() { return 0; }
     virtual float       get_tilt_max_deg() { return 0; }
+    // 倾转机型：两臂 pitch 舵机当前指令角的平均值（弧度），用于磁干扰补偿
+    virtual float       get_tilt_arm_pitch_rad() const { return 0.0f; }
+    // 倾转机型：上锁时让两臂 pitch 舵机转到指定角度（弧度），roll 舵机回 0，用于地面磁干扰学习
+    virtual void        set_tilt_servo_cal(bool active, float arm_pitch_rad) {}
     virtual float       get_bicopter_pitch_P_factor() { return 0; }
 
     // desired spool states

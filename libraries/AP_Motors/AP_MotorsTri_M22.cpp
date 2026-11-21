@@ -319,6 +319,8 @@ void AP_MotorsTri_M22::setup_motors(motor_frame_class frame_class, motor_frame_t
     memset(_rpy_out, 0, sizeof(_rpy_out));
     _roll_offset  = 0.0f;
     _pitch_offset = 0.0f;
+    _servo_cal_active = false;
+    _servo_cal_pitch_rad = 0.0f;
     _est_body_x_thrust_ratio = 0.0f;
 
     _frame_class_string = "TRI_M22";
@@ -460,6 +462,14 @@ void AP_MotorsTri_M22::output_to_motors()
         } else {
             rc_write(i, output_to_pwm(_actuator[i]));
         }
+    }
+
+    // 地面磁干扰学习：上锁时两臂 pitch 转到指定角度，roll 回 0
+    if (_servo_cal_active && !armed()) {
+        _tilt_angle_rad[R_PITCH] = _servo_cal_pitch_rad;
+        _tilt_angle_rad[L_PITCH] = _servo_cal_pitch_rad;
+        _tilt_angle_rad[R_ROLL]  = 0.0f;
+        _tilt_angle_rad[L_ROLL]  = 0.0f;
     }
 
     // 倾转舵机：pitch 和 roll 各按自己的限幅，换成厘度输出

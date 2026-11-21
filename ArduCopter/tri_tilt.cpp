@@ -130,6 +130,13 @@ void Copter::tritilt_update()
     // Angle limits
     float max_pitch_off = MIN(MAX(0.0f, motors->get_tilt_max_deg()), 90.0f);
 
+#if AP_MOTORS_TRI_M22_ENABLED
+    // M22 电机舱磁干扰：地面学习和按舵机角补偿（m22_magcal.cpp）
+    if (ft == AP_Motors::MOTOR_FRAME_TYPE_TRI_M22) {
+        m22_magcal_update();
+    }
+#endif
+
     // M22 用磁力计定航向时，机体磁零偏可观测之前限制俯仰偏置（见 tritilt_mag_bias_limit）
     if (ft == AP_Motors::MOTOR_FRAME_TYPE_TRI_M22) {
         const float lim = tritilt_mag_bias_limit(max_pitch_off, _tritilt.pitch_off_deg);

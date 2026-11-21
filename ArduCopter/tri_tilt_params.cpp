@@ -50,6 +50,94 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("MAGB_SAVE", 6, TriTiltState, magb_save, 0),
 
+    // @Param: MAGC_RUN
+    // @DisplayName: 开始地面磁干扰学习
+    // @Description: 设为 1 开始。要求上锁、电机不转、飞机放稳并远离钢铁。两臂 pitch 舵机依次转到 0、-15...-90、0、15...90、0 度，每个角度停 3.5 s，记录各磁力计读数，拟合干扰 = A·(1-cosα) + B·sinα + C·(1-cos2α) + D·sin2α，保存到 TTLT_MCn_A~D 并把 TTLT_MAGC_EN 设为 1。飞机被移动、三次 0° 读数相差超过 3 mGauss、或拟合残差超过 5 mGauss 时失败，不保存。结束后自动回 0。只对 M22 生效
+    // @Values: 0:Idle, 1:Start
+    // @User: Advanced
+    AP_GROUPINFO("MAGC_RUN", 7, TriTiltState, magc_run, 0),
+
+    // @Param: MAGC_EN
+    // @DisplayName: 按舵机角补偿电机舱磁干扰
+    // @Description: 1 时按两臂 pitch 舵机指令角和 TTLT_MCn_A~D 从磁力计读数里减掉电机舱干扰。地面学习成功后自动设为 1
+    // @Values: 0:Disabled, 1:Enabled
+    // @User: Advanced
+    AP_GROUPINFO("MAGC_EN", 8, TriTiltState, magc_en, 0),
+
+    // @Param: MC1_A
+    // @DisplayName: 磁力计 1 电机舱干扰 cos 项
+    // @Description: 干扰 = A·(1-cosα) + B·sinα + C·(1-cos2α) + D·sin2α，α 为两臂 pitch 舵机角，由 TTLT_MAGC_RUN 学习
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC1_A", 9, TriTiltState, magc_a[0], 0),
+
+    // @Param: MC1_B
+    // @DisplayName: 磁力计 1 电机舱干扰 sin 项
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC1_B", 10, TriTiltState, magc_b[0], 0),
+
+    // @Param: MC2_A
+    // @DisplayName: 磁力计 2 电机舱干扰 cos 项
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC2_A", 11, TriTiltState, magc_a[1], 0),
+
+    // @Param: MC2_B
+    // @DisplayName: 磁力计 2 电机舱干扰 sin 项
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC2_B", 12, TriTiltState, magc_b[1], 0),
+
+    // @Param: MC3_A
+    // @DisplayName: 磁力计 3 电机舱干扰 cos 项
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC3_A", 13, TriTiltState, magc_a[2], 0),
+
+    // @Param: MC3_B
+    // @DisplayName: 磁力计 3 电机舱干扰 sin 项
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC3_B", 14, TriTiltState, magc_b[2], 0),
+
+    // @Param: MC1_C
+    // @DisplayName: 磁力计 1 电机舱干扰二阶 cos 项
+    // @Description: 干扰的二阶项 C·(1-cos2α) + D·sin2α，磁源中心离 pitch 转轴有距离时不为 0
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC1_C", 15, TriTiltState, magc_c[0], 0),
+
+    // @Param: MC1_D
+    // @DisplayName: 磁力计 1 电机舱干扰二阶 sin 项
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC1_D", 16, TriTiltState, magc_d[0], 0),
+
+    // @Param: MC2_C
+    // @DisplayName: 磁力计 2 电机舱干扰二阶 cos 项
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC2_C", 17, TriTiltState, magc_c[1], 0),
+
+    // @Param: MC2_D
+    // @DisplayName: 磁力计 2 电机舱干扰二阶 sin 项
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC2_D", 18, TriTiltState, magc_d[1], 0),
+
+    // @Param: MC3_C
+    // @DisplayName: 磁力计 3 电机舱干扰二阶 cos 项
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC3_C", 19, TriTiltState, magc_c[2], 0),
+
+    // @Param: MC3_D
+    // @DisplayName: 磁力计 3 电机舱干扰二阶 sin 项
+    // @Units: mGauss
+    // @User: Advanced
+    AP_GROUPINFO("MC3_D", 20, TriTiltState, magc_d[2], 0),
+
     AP_GROUPEND
 };
 
@@ -77,7 +165,9 @@ TriTiltState::TriTiltState()
       magb_was_armed(false),
       magb_save_valid(false),
       magb_save_idx(0),
-      warn_magb_ms(0)
+      warn_magb_ms(0),
+      magc_step(0),
+      magc_step_ms(0)
 {
     AP_Param::setup_object_defaults(this, var_info);
 }

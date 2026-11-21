@@ -68,6 +68,8 @@ public:
     virtual int8_t get_lateral_enable() override { return _lateral_enable.get(); }
     virtual float get_tilt_max_deg() override { return _tilt_pitch_off_max_deg.get(); }
     float get_est_body_x_thrust_ratio() const override { return _est_body_x_thrust_ratio; }
+    float get_tilt_arm_pitch_rad() const override { return 0.5f * (_tilt_angle_rad[R_PITCH] + _tilt_angle_rad[L_PITCH]); }
+    void set_tilt_servo_cal(bool active, float arm_pitch_rad) override { _servo_cal_active = active; _servo_cal_pitch_rad = arm_pitch_rad; }
     bool thrust_dir_supported() const override { return _alloc_enable.get() == 1 && _alloc_force3d.get() == 1; }
 
     // 输出一路倾转舵机，svo_out_cd 单位厘度，内部处理反向和零位偏置
@@ -126,6 +128,8 @@ private:
     float _est_body_x_thrust_ratio;
     bool  _servos_assigned;
     uint32_t _servo_log_us;
+    bool  _servo_cal_active;          // 上锁时的舵机学习覆盖（set_tilt_servo_cal）
+    float _servo_cal_pitch_rad;
 
     // 旧混控；output_armed_stabilizing 在力和力矩分配不可用时调用
     void output_armed_legacy();
