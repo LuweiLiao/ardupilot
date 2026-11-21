@@ -68,6 +68,7 @@ public:
     virtual int8_t get_lateral_enable() override { return _lateral_enable.get(); }
     virtual float get_tilt_max_deg() override { return _tilt_pitch_off_max_deg.get(); }
     float get_est_body_x_thrust_ratio() const override { return _est_body_x_thrust_ratio; }
+    bool thrust_dir_supported() const override { return _alloc_enable.get() == 1 && _alloc_force3d.get() == 1; }
 
     // 输出一路倾转舵机，svo_out_cd 单位厘度，内部处理反向和零位偏置
     void servoOutput(enum TiltIndex servo_index, float svo_out_cd);
@@ -112,6 +113,7 @@ private:
     AP_Float _rear_z;
     AP_Float _alloc_km;               // 反扭矩和推力之比，m
     AP_Float _rear_thrust_ratio;      // 后桨最大推力 / 单个前桨最大推力
+    AP_Int8  _alloc_force3d;          // 1 时位置环直接给三维推力方向（6DoF 姿态控制器按当前姿态转到控制系）
 
     // 力和力矩分配；矩阵求逆失败时返回 false，由调用方退回旧混控
     bool output_armed_wrench_alloc();

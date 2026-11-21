@@ -22,6 +22,7 @@ from geometry_msgs.msg import Point, Vector3, Wrench
 from pymavlink import mavutil
 
 BASE_LINK = 'm22_tricopter::m22_tricopter_base::base'
+MODE_ALTHOLD = 2
 MODE_LOITER = 5
 MODE_LAND = 9
 CMD_TILT = 31010  # MAV_CMD_USER_1: param1=1 goto, param2 目标角度, param3 速度 deg/s
@@ -38,6 +39,8 @@ ap.add_argument('--cycles', type=int, default=1, help='0°→目标角→0° 往
 ap.add_argument('--force', type=float, default=0.0, help='外力扰动大小 N，0 表示不加')
 ap.add_argument('--force-time', type=float, default=5.0, help='每次外力持续时间 s')
 ap.add_argument('--gyro-bias', type=float, default=0.0, help='起飞后给两路 IMU 三轴都加的陀螺零偏 deg/s')
+ap.add_argument('--stick', type=int, default=0,
+                help='0° 悬停后切 AltHold 打杆测试：杆量 PWM 偏移（如 150），先推俯仰杆前飞、再打滚转杆右飞，0 表示不做')
 ap.add_argument('--param', action='append', default=[], help='额外参数 NAME=VALUE，解锁前设置，可重复')
 args = ap.parse_args()
 
@@ -396,6 +399,24 @@ def disturb(tag):
     return None
 
 
+def stick_test():
+    # AltHold 下打杆 1.5 s：先俯仰杆前推（PWM 减小），再滚转杆右打。AltHold 不刹车，
+    # 每次回中后马上切回 Loiter 刹住，停 8 s。看 sp_on/sr_on 段的位移方向和高度
+    for name, ch, d in (('sp', 2, -args.stick), ('sr', 1, args.stick)):
+        setmode(MODE_ALTHOLD)
+        pump(1)
+        rc[ch] = 1500 + d
+        why = run_phase('%s_on' % name, 1.5)
+        rc[ch] = 1500
+        setmode(MODE_LOITER)
+        if why:
+            return why
+        why = run_phase('%s_off' % name, 8.0)
+        if why:
+            return why
+    return None
+
+
 def tilt_to(phase, target):
     ack = cmd_tilt(target, args.rate)
     if ack != 0:
@@ -413,6 +434,8 @@ def sequence():
     steps = [lambda: run_phase('hover0', args.hover)]
     if args.force:
         steps.append(lambda: disturb('0'))
+    if args.stick:
+        steps.append(stick_test)
     for c in range(1, args.cycles + 1):
         # 第 1 次往返的阶段名保持原样，和以前的结果可比；之后加 _2、_3 后缀
         sfx = '' if c == 1 else '_%d' % c

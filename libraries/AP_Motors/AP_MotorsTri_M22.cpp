@@ -215,6 +215,13 @@ const AP_Param::GroupInfo AP_MotorsTri_M22::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("REAR_TR", 35, AP_MotorsTri_M22, _rear_thrust_ratio, 1.0f),
 
+    // @Param: ALC_F3D
+    // @DisplayName: 三维力输入
+    // @Description: 需要 ALC_EN=1。0 位置环输出倾角，换成前向/侧向倾转角；1 位置环直接输出三维推力方向（竖直分量等于油门，水平分量为期望水平加速度/g），按当前姿态转到控制系后分配，倾转后不掉升力，姿态误差不变成水平力
+    // @Values: 0:Tilt angles, 1:3D force
+    // @User: Advanced
+    AP_GROUPINFO("ALC_F3D", 36, AP_MotorsTri_M22, _alloc_force3d, 0),
+
     AP_GROUPEND
 };
 
@@ -725,10 +732,13 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc()
     const float c = cosf(theta);
     const float s = sinf(theta);
 
-    // 期望总推力方向（虚拟系）：前向力和侧向力输入沿用旧混控的含义，即推力矢量的倾角
+    // 期望总推力方向（虚拟系）：前向力和侧向力输入沿用旧混控的含义，即推力矢量的倾角。
+    // 三维力方式（ALC_F3D=1）下直接用姿态控制器给的方向，长度不是 1：竖直分量约为 -1，即竖直推力等于油门
     const float fwd = (get_tilt_enable() != 0) ? _forward_in * _forward_factor : 0.0f;
     const float lat = (_lateral_enable == 1) ? _lateral_in * _lateral_factor : 0.0f;
-    const Vector3f d_v(cosf(lat) * sinf(fwd), sinf(lat), -cosf(lat) * cosf(fwd));
+    const bool use_dir = _thrust_dir_valid && thrust_dir_supported() && (get_tilt_enable() != 0) && !_thrust_dir.is_nan() &&
+                         is_negative(_thrust_dir.z);
+    const Vector3f d_v = use_dir ? _thrust_dir : Vector3f(cosf(lat) * sinf(fwd), sinf(lat), -cosf(lat) * cosf(fwd));
 
     // 几何（虚拟系）
     const float km = MAX(_alloc_km.get(), 0.01f);

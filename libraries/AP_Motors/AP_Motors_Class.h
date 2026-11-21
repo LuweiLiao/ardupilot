@@ -145,6 +145,12 @@ public:
     void                set_forward(float forward_in) { _forward_in = forward_in; }; // range -1 ~ +1
     void                set_lateral(float lateral_in) { _lateral_in = lateral_in; };     // range -1 ~ +1
 
+    // 6DoF 三维力输入：控制系里的期望推力方向，以油门为 1 时的竖直推力为单位长度（竖直分量约为 -1）。
+    // 只有 thrust_dir_supported() 为真的机型使用，设置后代替 forward/lateral
+    void                set_thrust_dir(const Vector3f &dir) { _thrust_dir = dir; _thrust_dir_valid = true; }
+    void                clear_thrust_dir() { _thrust_dir_valid = false; }
+    virtual bool        thrust_dir_supported() const { return false; }
+
     // for 6DoF vehicles, sets the roll and pitch offset, this rotates the thrust vector in body frame
     virtual void        set_roll_pitch(float roll_deg, float pitch_deg) {};
 
@@ -336,6 +342,8 @@ protected:
     float               _throttle_slew_rate;        // throttle slew rate from input
     float               _forward_in;                // last forward input from set_forward caller
     float               _lateral_in;                // last lateral input from set_lateral caller
+    Vector3f            _thrust_dir;                // last thrust direction from set_thrust_dir caller (control frame)
+    bool                _thrust_dir_valid = false;  // true while _thrust_dir should replace forward/lateral
     float               _throttle_avg_max;          // last throttle input from set_throttle_avg_max
     LowPassFilterFloat  _throttle_filter;           // pilot throttle input filter
     DerivativeFilterFloat_Size7  _throttle_slew;    // throttle output slew detector
