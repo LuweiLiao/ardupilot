@@ -4,7 +4,7 @@
 #   例: Tools/m22_sitl/run.sh --tag nominal
 #       Tools/m22_sitl/run.sh --tag force --force 4
 #       Tools/m22_sitl/run.sh --tag bias --gyro-bias 0.5
-# 环境变量: GUI=1 打开 Gazebo 界面
+# 环境变量: GUI=1 打开 Gazebo 界面；EXTRA_DEFAULTS=a.parm,b.parm 追加参数文件
 APM="$(cd "$(dirname "$0")/../.." && pwd)"
 RUN_DIR=$HOME/m22_sitl_run
 mkdir -p "$RUN_DIR"
@@ -44,8 +44,11 @@ if ! ss -ulpn | grep -q ':9002 '; then
 fi
 
 cd "$RUN_DIR"
+# EXTRA_DEFAULTS: 额外的参数文件（逗号分隔），在 gazebo-m22.parm 之后加载，用于上电前就要生效的参数（如 SIM_ACC 零偏）
+DEFAULTS="$APM/Tools/autotest/default_params/copter.parm,$APM/Tools/autotest/default_params/gazebo-m22.parm"
+[ -n "${EXTRA_DEFAULTS:-}" ] && DEFAULTS="$DEFAULTS,$EXTRA_DEFAULTS"
 setsid "$APM/build/sitl/bin/arducopter" --model gazebo-m22 --speedup 1 -w \
-    --defaults "$APM/Tools/autotest/default_params/copter.parm,$APM/Tools/autotest/default_params/gazebo-m22.parm" \
+    --defaults "$DEFAULTS" \
     --sim-address=127.0.0.1 -I0 > "$RUN_DIR/sitl.log" 2>&1 &
 SITL_PGID=$!
 sleep 5
