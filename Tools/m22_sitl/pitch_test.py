@@ -39,6 +39,8 @@ ap.add_argument('--cycles', type=int, default=1, help='0°→目标角→0° 往
 ap.add_argument('--force', type=float, default=0.0, help='外力扰动大小 N，0 表示不加')
 ap.add_argument('--force-time', type=float, default=5.0, help='每次外力持续时间 s')
 ap.add_argument('--gyro-bias', type=float, default=0.0, help='起飞后给两路 IMU 三轴都加的陀螺零偏 deg/s')
+ap.add_argument('--yaw-spin', type=float, default=0.0,
+                help='起飞后、变姿前用偏航杆转航向的总角度 deg（如 360），让 EKF 机体磁零偏可观测，0 表示不转')
 ap.add_argument('--stick', type=int, default=0,
                 help='0° 悬停后切 AltHold 打杆测试：杆量 PWM 偏移（如 150），先推俯仰杆前飞、再打滚转杆右飞，0 表示不做')
 ap.add_argument('--param', action='append', default=[], help='额外参数 NAME=VALUE，解锁前设置，可重复')
@@ -380,6 +382,24 @@ if args.gyro_bias:
         for ax in 'XYZ':
             setp('SIM_GYR%d_BIAS_%s' % (i, ax), b)
     print('陀螺零偏 %.2f deg/s 已加到 IMU1/IMU2 三轴' % args.gyro_bias)
+
+if args.yaw_spin:
+    # 等 EKF 空中航向和磁场对准完成（开始三轴磁融合）后再转，最多等 20 s
+    tw = time.time()
+    while not any('in-flight yaw alignment complete' in x for x in texts) and time.time() - tw < 20:
+        pump(0.5)
+    yprev = st['att'][2]
+    turned = 0.0
+    rc[4] = 1650
+    ts = time.time()
+    while abs(turned) < args.yaw_spin and time.time() - ts < 60:
+        pump(0.05)
+        y = st['att'][2]
+        turned += (y - yprev + 180.0) % 360.0 - 180.0
+        yprev = y
+    rc[4] = 1500
+    pump(8)
+    print('航向转了 %.0f 度，用时 %.0f s' % (turned, time.time() - ts))
 
 pos0, q0 = gz_state()
 ref.update({'t0': time.time(), 'pos': pos0, 'q': q0, 'ned': st['ned']})
