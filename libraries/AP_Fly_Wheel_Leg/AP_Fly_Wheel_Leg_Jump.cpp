@@ -22,7 +22,7 @@ bool AP_Fly_Wheel_Leg::ground_jump_param_set2_selected() const
     if (sel_channel <= 0) {
         return false;
     }
-    return read_rc_pwm(sel_channel) > 1700;
+    return read_rc_pwm(sel_channel, 1000) > 1700;
 }
 
 void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
@@ -39,7 +39,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         }
         _ground_jump_state = GroundJumpState::Idle;
         _ground_jump_throttle_start_ms = 0;
-        _ground_jump_trigger_high = jump_enabled && jump_channel > 0 && read_rc_pwm(jump_channel) > 1700;
+        _ground_jump_trigger_high = jump_enabled && jump_channel > 0 && read_rc_pwm(jump_channel, 1000) > 1700;
         _ground_jump_control_active = false;
         _ground_jump_rotor_boost_active = false;
         _ground_jump_takeoff_pitch_rad = 0.0f;
@@ -50,7 +50,7 @@ void AP_Fly_Wheel_Leg::update_ground_jump(uint32_t now_ms)
         return;
     }
 
-    const bool jump_trigger_high = jump_channel > 0 && read_rc_pwm(jump_channel) > 1700;
+    const bool jump_trigger_high = jump_channel > 0 && read_rc_pwm(jump_channel, 1000) > 1700;
     const bool jump_trigger_rising = jump_trigger_high && !_ground_jump_trigger_high;
     _ground_jump_trigger_high = jump_trigger_high;
 

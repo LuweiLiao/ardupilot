@@ -17,12 +17,19 @@ constexpr uint16_t FWL_RC_DEADZONE = 20;
 constexpr float FWL_ROTOR_PITCH_GAIN_MIN = 0.20f;
 constexpr float FWL_JUMP_ROTOR_PITCH_GAIN = 0.60f;
 constexpr uint32_t FWL_JUMP_ROTOR_GAIN_RAMP_MS = 150U;
+constexpr float FWL_LQR_X_ARM_SPEED = 0.15f;  // LQR 位置项开始积分的轮速阈值 (rad/s)
 
 }
 
 void AP_Fly_Wheel_Leg::reset_controllers()
 {
+    _lqr_wheel_cmd   = 0.0f;
+    _lqr_x           = 0.0f;
+    _lqr_accel       = 0.0f;
+    _lqr_active_last = false;
     wheel_speed_target = 0.0f;
+    wheel_speed_target_accel = 0.0f;
+    _accel_ff_lpf.reset(0.0f);
     wheel_speed_request = 0.0f;
     _left_wheel_speed_body = 0.0f;
     _right_wheel_speed_body = 0.0f;
@@ -80,6 +87,61 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     _ctrl_params.roll.roll_pid.reset_filter();
 }
 
+/**
+ * @brief 速度伺服 LQR 全状态反馈
+ *
+ * 达妙速度模式跟随很紧，可把轮角加速度当作控制量：
+ *   a = -(K_TH*θ + K_THD*θ' + K_W*(ω-ω_t) + K_X*x)，x = ∫(ω-ω_t)dt
+ * 再积分为轮速命令。相比串级 PID 没有"轮速->俯仰目标->轮速"的代数正反馈，
+ * 速度与位置项可直接抑制刹车反冲。增益由离线 LQR 设计给出（FWL_LQR_*）。
+ */
+void AP_Fly_Wheel_Leg::update_lqr_balance(float pitch_rad, float pitch_rate_rad_s,
+                                          float wheel_speed_rad_s, float dt_s)
+{
+    const AP_Fly_Wheel_Leg_LQR_Params &p = _ctrl_params.lqr;
+    const float rate_hz = MAX(0.0f, p.rate_lpf_hz.get());
+    if (!_lqr_active_last) {
+        // 刚切入 LQR：命令从当前实际轮速起步，位置误差清零，避免切换瞬间跳变
+        _lqr_wheel_cmd    = wheel_speed_rad_s;
+        _lqr_x            = 0.0f;
+        _lqr_x_armed      = false;
+        _lqr_entry_speed  = wheel_speed_rad_s;
+        _lqr_rate_lpf.reset(pitch_rate_rad_s);
+        _lqr_active_last  = true;
+    }
+    const float wheel_speed_limit = MAX(1.0f, _damiao_params.vel_max.get());
+    const float x_max = MAX(0.0f, p.x_max.get());
+    const float speed_err = wheel_speed_rad_s - wheel_speed_target;
+
+    // 位置项在车真正停下（轮速接近 0 或已过零反向）之后才开始积分：
+    // 若从切入瞬间就积分，刹车冲过切入点后位置项会把车往回拉，造成缓慢回退。
+    if (!_lqr_x_armed) {
+        const bool near_stop = fabsf(wheel_speed_rad_s) < FWL_LQR_X_ARM_SPEED;
+        const bool crossed_zero = wheel_speed_rad_s * _lqr_entry_speed < 0.0f;
+        _lqr_x_armed = near_stop || crossed_zero;
+        _lqr_x = 0.0f;
+    } else {
+        _lqr_x = constrain_float(_lqr_x + speed_err * dt_s, -x_max, x_max);
+    }
+
+    // 俯仰角速度低通，抑制 K_THD 放大的高频噪声与机构共振（实测出现过加速度命令 ±A_MAX 来回打满）
+    float pitch_rate_f = pitch_rate_rad_s;
+    if (rate_hz > 0.0f) {
+        _lqr_rate_lpf.set_cutoff_frequency(rate_hz);
+        pitch_rate_f = _lqr_rate_lpf.apply(pitch_rate_rad_s, dt_s);
+    }
+
+    const float theta = pitch_rad - radians(p.pitch_ofs.get());
+    const float accel_max = MAX(1.0f, p.accel_max.get());
+    _lqr_accel = constrain_float(-(p.k_th.get() * theta
+                                   + p.k_thd.get() * pitch_rate_f
+                                   + p.k_w.get() * speed_err
+                                   + p.k_x.get() * _lqr_x),
+                                 -accel_max, accel_max);
+    _lqr_wheel_cmd = constrain_float(_lqr_wheel_cmd + _lqr_accel * dt_s,
+                                     -wheel_speed_limit, wheel_speed_limit);
+}
+
 float AP_Fly_Wheel_Leg::get_radio_yaw_rate_target() const
 {
     if (_wheel_control_mode != WheelControlMode_Ground) {
@@ -91,7 +153,7 @@ float AP_Fly_Wheel_Leg::get_radio_yaw_rate_target() const
         return 0.0f;
     }
 
-    const uint16_t turn_pwm = read_rc_pwm(turn_channel);
+    const uint16_t turn_pwm = read_rc_pwm(turn_channel, FWL_PWM_MIDDLE);
     const float turn_input = constrain_float(((float)turn_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
                              -1.0f,
                              1.0f);
@@ -189,7 +251,12 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         const float speed_pitch_limit_deg = (_wheel_control_mode == WheelControlMode_Flight)
                                             ? MIN(5.0f, active_pitch_limit_deg)
                                             : active_pitch_limit_deg;
-        pitch_target = constrain_float(-_speed_output,
+        // 加速度前馈：目标轮速正向加速需要机身负俯仰（与 -_speed_output 同号），
+        // 打杆瞬间直接给出倾角目标，不必等速度误差积累；仅 Ground 档生效。
+        const float accel_pitch_ff_rad = (_wheel_control_mode == WheelControlMode_Ground)
+                                         ? -radians(_ctrl_params.balance.accel_pitch_ff.get() * wheel_speed_target_accel)
+                                         : 0.0f;
+        pitch_target = constrain_float(-_speed_output + accel_pitch_ff_rad,
                                        -radians(speed_pitch_limit_deg),
                                        radians(speed_pitch_limit_deg));
     }
@@ -220,6 +287,34 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
                          safe_dt,
                          wheel_pitch_integrator_hold);
     _angle_output = _pitch_rate_p_term;
+
+    // LQR 全状态反馈：仅未解锁 Ground 档、非跳跃状态生效，此时覆盖串级 PID 的轮速输出。
+    // 模式 1：始终 LQR；模式 2（混合）：打杆行驶用串级 PID（前馈跟踪好），
+    // 杆回中且目标轮速归零后切到 LQR 刹停并定点（抑制刹车反冲）。
+    const int8_t lqr_mode = _ctrl_params.lqr.mode.get();
+    const bool stick_centered = fabsf(wheel_speed_request) < 0.05f && fabsf(wheel_speed_target) < 0.05f;
+    const bool lqr_active = lqr_mode > 0
+                            && (lqr_mode != 2 || stick_centered)
+                            && ground_mode
+                            && !_ground_rotor_assist_pitch_only_active
+                            && !jump_pitch_control_active
+                            && !jump_ground_preload_active;
+    if (lqr_active) {
+        update_lqr_balance(pitch_rad, pitch_rate_rad_s, wheel_speed_rad_s, safe_dt);
+        _ctrl_params.balance.speed_pid.reset_I();
+        active_pitch_rate_pid.reset_I();
+        _speed_output  = 0.0f;
+        // 最终轮速命令 = 目标轮速前馈 + _angle_output，因此这里扣除前馈
+        _angle_output  = _lqr_wheel_cmd - wheel_speed_target;
+    } else {
+        if (_lqr_active_last) {
+            // LQR -> 串级 无扰切换：把角速度环积分设成使本周期输出等于 LQR 最后的轮速命令
+            const float p_part = _pitch_rate_p_term - active_pitch_rate_pid.get_i();
+            active_pitch_rate_pid.set_integrator(_lqr_wheel_cmd - wheel_speed_target - p_part);
+            _angle_output = _lqr_wheel_cmd - wheel_speed_target;
+        }
+        _lqr_active_last = false;
+    }
 
     if (jump_pitch_control_active && _ground_jump_state == GroundJumpState::Hold) {
         // 空中（收腿等待落地）阶段轮速预匹配机体前向地速，类似飞机起落架预旋。
@@ -353,7 +448,7 @@ float AP_Fly_Wheel_Leg::get_radio_pitch_target(float pitch_limit_deg) const
         return 0.0f;
     }
 
-    const uint16_t pitch_pwm = read_rc_pwm(pitch_channel);
+    const uint16_t pitch_pwm = read_rc_pwm(pitch_channel, FWL_PWM_MIDDLE);
     const float pitch_input = constrain_float(((float)pitch_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
                               -1.0f,
                               1.0f);
@@ -503,7 +598,7 @@ float AP_Fly_Wheel_Leg::get_radio_roll_target() const
         return 0.0f;
     }
 
-    uint16_t roll_pwm = read_rc_pwm(roll_channel);
+    uint16_t roll_pwm = read_rc_pwm(roll_channel, FWL_PWM_MIDDLE);
     if (roll_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE && roll_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
         roll_pwm = FWL_PWM_MIDDLE;
     }
@@ -520,7 +615,7 @@ float AP_Fly_Wheel_Leg::get_radio_speed_target() const
         return 0.0f;
     }
 
-    uint16_t speed_pwm = read_rc_pwm(speed_channel);
+    uint16_t speed_pwm = read_rc_pwm(speed_channel, FWL_PWM_MIDDLE);
     if (speed_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE && speed_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
         speed_pwm = FWL_PWM_MIDDLE;
     }
@@ -541,5 +636,5 @@ bool AP_Fly_Wheel_Leg::get_radio_balance_mix_enabled() const
     if (mix_channel <= 0) {
         return false;
     }
-    return read_rc_pwm(mix_channel) > 1700;
+    return read_rc_pwm(mix_channel, 1000) > 1700;
 }

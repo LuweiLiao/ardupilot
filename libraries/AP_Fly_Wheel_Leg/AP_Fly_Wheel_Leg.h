@@ -309,6 +309,7 @@ private:
     // 自平衡内部状态
     float    wheel_speed_request; // 遥控器原始目标轮速请求 (rad/s)
     float    wheel_speed_target;  // 经过斜率限制后的目标轮速 (rad/s)
+    float    wheel_speed_target_accel; // 斜率限制后目标轮速的变化率 (rad/s^2)，用于俯仰前馈
     float    pitch_target;       // 目标俯仰角 (rad)，可由遥控通道映射
     float    pitch_rate_target;  // 角度慢环输出的目标俯仰角速度 (rad/s)
     float    roll_target;        // 目标滚转角 (rad)，可由遥控通道映射
@@ -343,6 +344,15 @@ private:
     float    _ekf_pitch{0.0f};
     float    _att_diff_deg{0.0f};           // EKF 与 DCM 俯仰/横滚最大偏差 (deg)，仅用于日志诊断
     uint32_t _last_debug_telem_ms{0};       // 上次发送实时调试遥测的时间
+    // LQR 全状态反馈状态
+    float    _lqr_wheel_cmd{0.0f};          // 积分得到的轮速命令 (rad/s)
+    float    _lqr_x{0.0f};                  // 轮转角位置误差 ∫(ω-ω_t)dt (rad)
+    float    _lqr_accel{0.0f};              // 最近一次轮角加速度命令 (rad/s^2)
+    bool     _lqr_active_last{false};       // 上一周期是否处于 LQR 模式，用于切入时初始化
+    bool     _lqr_x_armed{false};           // 位置项是否已开始积分（车停下后才开始）
+    float    _lqr_entry_speed{0.0f};        // 切入 LQR 时的轮速，用于判断过零
+    LowPassFilterFloat _lqr_rate_lpf;       // LQR 用俯仰角速度低通
+    LowPassFilterFloat _accel_ff_lpf;       // 目标轮速加速度前馈低通
     float    _speed_error_integral;   // 速度环积分项状态
     float    _speed_output;           // 速度环输出，单位为目标俯仰角 (rad)
     float    _angle_output;           // 俯仰环输出，单位为等效目标轮速 (rad/s)
@@ -510,11 +520,14 @@ private:
     bool     update_balance_engage(uint32_t now_ms);
     // 10Hz 实时调试遥测，仅发往 USB 通道
     void     send_debug_telemetry(uint32_t now_ms);
+    // 速度伺服 LQR 全状态反馈，更新 _lqr_wheel_cmd
+    void     update_lqr_balance(float pitch_rad, float pitch_rate_rad_s, float wheel_speed_rad_s, float dt_s);
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     void     read_wheel_uart();
 #endif
-    // 读取 1 起始编号的遥控通道 PWM；经 RC_Channel 层读取，MAVLink RC override 同样生效
-    static uint16_t read_rc_pwm(int8_t channel);
+    // 读取 1 起始编号的遥控通道 PWM；经 RC_Channel 层读取，MAVLink RC override 同样生效。
+    // 通道无有效输入（未接收机/开机后从未收到，radio_in 为 0）时返回调用方给定的安全值 invalid_pwm
+    static uint16_t read_rc_pwm(int8_t channel, uint16_t invalid_pwm);
     float    get_radio_pitch_target(float pitch_limit_deg) const;
     float    get_radio_pitch_target_from_speed_channel(float pitch_limit_deg) const;
     bool     get_position_velocity_ne_m(Vector2f &pos_ne_m, Vector2f &vel_ne_m_s) const;

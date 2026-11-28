@@ -88,6 +88,8 @@ public:
     AP_Float pitch_limit_deg;
     AP_Float speed_limit;
     AP_Float speed_slew_rate;
+    AP_Float accel_pitch_ff;   // 目标轮速加速度 -> 俯仰目标前馈 (deg per rad/s^2)
+    AP_Float accel_ff_lpf_hz;  // 加速度前馈低通截止频率 (Hz)，0=不滤波
 
     AC_PID pitch_rate_pid {
         AC_PID::Defaults {
@@ -318,6 +320,25 @@ public:
     AP_Float takeoff_pitch_deg;
 };
 
+// 速度伺服 LQR 全状态反馈平衡参数（替代串级 PID 的可选模式）
+// 轮角加速度命令 a = -(K_TH*俯仰 + K_THD*俯仰角速度 + K_W*(轮速-目标轮速) + K_X*位置误差)，积分为轮速命令
+class AP_Fly_Wheel_Leg_LQR_Params
+{
+public:
+    static const struct AP_Param::GroupInfo var_info[];
+    AP_Fly_Wheel_Leg_LQR_Params(void);
+
+    AP_Int8  mode;         // 0=串级 PID（原行为），1=LQR，2=混合：行驶串级、回中 LQR（仅未解锁 Ground 档）
+    AP_Float k_th;         // 俯仰增益 (rad/s^2 per rad)
+    AP_Float k_thd;        // 俯仰角速度增益 (rad/s^2 per rad/s)
+    AP_Float k_w;          // 轮速误差增益 (rad/s^2 per rad/s)
+    AP_Float k_x;          // 轮转角位置误差增益 (rad/s^2 per rad)
+    AP_Float accel_max;    // 轮角加速度命令限幅 (rad/s^2)
+    AP_Float x_max;        // 位置误差限幅 (轮转角 rad)
+    AP_Float pitch_ofs;    // 平衡点俯仰偏置 (deg)
+    AP_Float rate_lpf_hz;  // 俯仰角速度低通截止频率 (Hz)，0=不滤波
+};
+
 class AP_Fly_Wheel_Leg_QP_Params
 {
 public:
@@ -397,4 +418,5 @@ public:
     AP_Fly_Wheel_Leg_FLIGHT_Params flight;
     AP_Fly_Wheel_Leg_JUMP_Params   jump;
     AP_Fly_Wheel_Leg_QP_Params     qp;
+    AP_Fly_Wheel_Leg_LQR_Params    lqr;
 };

@@ -20,6 +20,8 @@ constexpr float    FWL_ENGAGE_PITCH_DEG      = 5.0f;  // Ground 起步保护：�
 constexpr uint32_t FWL_ENGAGE_HOLD_MS        = 300U;  // Ground 起步保护：需在接管范围内保持的时长 (ms)
 constexpr float    FWL_FALL_PITCH_DEG        = 35.0f; // 接管后俯仰超过该值判为倒地并停轮 (deg)
 constexpr uint32_t FWL_DEBUG_TELEM_PERIOD_MS = 100U;   // 实时调试遥测周期 (ms)
+constexpr uint16_t FWL_RC_VALID_MIN          = 800U;   // 遥控 PWM 有效下限，低于此视为无输入
+constexpr uint16_t FWL_RC_VALID_MAX          = 2200U;  // 遥控 PWM 有效上限
 int8_t speed_command_direction(float speed_rad_s)
 {
     if (speed_rad_s > FWL_SPEED_REVERSAL_EPS) {
@@ -94,6 +96,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg::var_info[] = {
     // @Description: 论文接触阶段 QP 的独立板载基准参数
     AP_SUBGROUPINFO(_ctrl_params.qp, "QP_", 19, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_QP_Params),
 
+    // @Group: LQR_
+    // @Description: 速度伺服 LQR 全状态反馈平衡参数
+    AP_SUBGROUPINFO(_ctrl_params.lqr, "LQR_", 21, AP_Fly_Wheel_Leg, AP_Fly_Wheel_Leg_LQR_Params),
+
     // 通道参数组 (20-30)
     // @Group: CH_
     // @Description: 遥控器通道映射参数，定义各个功能对应的遥控通道
@@ -124,6 +130,7 @@ AP_Fly_Wheel_Leg::AP_Fly_Wheel_Leg()
     , _wheel_control_mode(WheelControlMode_Ground)
     , wheel_speed_request(0.0f)
     , wheel_speed_target(0.0f)
+    , wheel_speed_target_accel(0.0f)
     , pitch_target(0.0f)
     , pitch_rate_target(0.0f)
     , roll_target(0.0f)
@@ -314,10 +321,21 @@ void AP_Fly_Wheel_Leg::update()
     const int8_t requested_speed_direction  = speed_command_direction(requested_wheel_speed_target);
     const int8_t previous_target_direction  = speed_command_direction(wheel_speed_target);
     wheel_speed_request = requested_wheel_speed_target;
+    const float previous_wheel_speed_target = wheel_speed_target;
     wheel_speed_target = slew_limit(wheel_speed_target,
                                     wheel_speed_request,
                                     MAX(0.1f, _ctrl_params.balance.speed_slew_rate.get()),
                                     dt_s);
+    // 斜率限制后的目标变化率，幅值不超过 SPD_SLEW，供俯仰目标加速度前馈使用
+    const float raw_target_accel = is_positive(dt_s) ? (wheel_speed_target - previous_wheel_speed_target) / dt_s : 0.0f;
+    const float accel_ff_hz = _ctrl_params.balance.accel_ff_lpf_hz.get();
+    if (is_positive(accel_ff_hz) && is_positive(dt_s)) {
+        _accel_ff_lpf.set_cutoff_frequency(accel_ff_hz);
+        wheel_speed_target_accel = _accel_ff_lpf.apply(raw_target_accel, dt_s);
+    } else {
+        _accel_ff_lpf.reset(raw_target_accel);
+        wheel_speed_target_accel = raw_target_accel;
+    }
     const int8_t current_target_direction = speed_command_direction(wheel_speed_target);
     if (previous_request_direction != requested_speed_direction
         || previous_target_direction != current_target_direction) {
@@ -379,19 +397,27 @@ void AP_Fly_Wheel_Leg::send_debug_telemetry(uint32_t now_ms)
     link->send_named_float("FWL_ST",  (float)(_wheel_status[0] * 16 + _wheel_status[1]));  // 左轮状态码*16+右轮状态码
     link->send_named_float("FWL_ENG", _balance_engaged ? 1.0f : 0.0f);                     // 起步保护已接管
     link->send_named_float("FWL_LEGB", _leg_balance_pwm);                                  // 腿部俯仰平衡输出 (PWM 偏移，未启用时为 0)
+    link->send_named_float("FWL_LQRX", _lqr_active_last ? _lqr_x : 0.0f);                 // LQR 位置误差 (轮转角 rad)
+    link->send_named_float("FWL_LQRA", _lqr_active_last ? _lqr_accel : 0.0f);             // LQR 轮角加速度命令 (rad/s^2)
 }
 
-uint16_t AP_Fly_Wheel_Leg::read_rc_pwm(int8_t channel)
+uint16_t AP_Fly_Wheel_Leg::read_rc_pwm(int8_t channel, uint16_t invalid_pwm)
 {
     if (channel <= 0) {
-        return 0;
+        return invalid_pwm;
     }
     // 走 RC_Channel 而不是 hal.rcin，使地面站 RC_CHANNELS_OVERRIDE 可以驱动轮腿通道
     RC_Channel *rc_channel = rc().channel((uint8_t)(channel - 1));
     if (rc_channel == nullptr) {
-        return 0;
+        return invalid_pwm;
     }
-    return rc_channel->get_radio_in();
+    // 开机后从未收到遥控时 radio_in 为 0：若直接使用，转向/轮速通道会被当成满杆，
+    // 车会原地打转并全速跑。超出有效范围一律按调用方给定的安全值处理。
+    const uint16_t pwm = rc_channel->get_radio_in();
+    if (pwm < FWL_RC_VALID_MIN || pwm > FWL_RC_VALID_MAX) {
+        return invalid_pwm;
+    }
+    return pwm;
 }
 
 /**
@@ -447,7 +473,7 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     } else {
         const int8_t mode_channel = _channel_params.emergency_lock_channel.get();
         if (mode_channel > 0) {
-            const uint16_t mode_pwm = read_rc_pwm(mode_channel);
+            const uint16_t mode_pwm = read_rc_pwm(mode_channel, 1000);
             if (mode_pwm <= 1300) {
                 new_mode = WheelControlMode_Stop;
             } else if (mode_pwm <= 1700) {

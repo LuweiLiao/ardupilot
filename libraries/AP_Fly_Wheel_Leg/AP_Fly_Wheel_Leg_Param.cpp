@@ -58,7 +58,17 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_BAL_Params::var_info[] = {
     // @Description: 遥控速度请求到实际轮速目标的斜率限制，避免换向时轮部和旋翼目标同时阶跃
     // @Range: 0.1 100
     // @Units: rad/s/s
-    AP_GROUPINFO("SPD_SLEW", 6, AP_Fly_Wheel_Leg_BAL_Params, speed_slew_rate, 8.0f),
+    AP_GROUPINFO("SPD_SLEW", 6, AP_Fly_Wheel_Leg_BAL_Params, speed_slew_rate, 15.0f),
+    // @Description: 目标轮速加速度到俯仰目标的前馈增益。打杆加减速时直接给出所需倾角，
+    // @Description: 不必等速度误差积累后再前倾，缩短起步和刹车滞后；0=关闭。实车 0.3（0.45 起出现约 1Hz 前后晃）
+    // @Range: 0 2
+    // @Units: deg/(rad/s/s)
+    AP_GROUPINFO("ACC_FF", 7, AP_Fly_Wheel_Leg_BAL_Params, accel_pitch_ff, 0.3f),
+    // @Description: 加速度前馈低通截止频率。斜坡起止时前馈是阶跃，直接给到俯仰目标会激起前后摆，
+    // @Description: 低通后倾角目标平滑建立和撤除；0=不滤波
+    // @Range: 0 20
+    // @Units: Hz
+    AP_GROUPINFO("ACC_FHZ", 8, AP_Fly_Wheel_Leg_BAL_Params, accel_ff_lpf_hz, 2.0f),
     AP_GROUPEND
 };
 
@@ -498,6 +508,40 @@ AP_Fly_Wheel_Leg_JUMP_Params::AP_Fly_Wheel_Leg_JUMP_Params(void)
 }
 
 AP_Fly_Wheel_Leg_QP_Params::AP_Fly_Wheel_Leg_QP_Params(void)
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+// 默认增益来自速度伺服倒立摆模型的 LQR 设计（L 约 0.15~0.4m、轮半径 0.0625m 下仿真稳健）
+const AP_Param::GroupInfo AP_Fly_Wheel_Leg_LQR_Params::var_info[] = {
+    // @Description: 平衡控制模式；0=串级 PID，1=LQR 全状态反馈，2=混合（打杆行驶用串级 PID，杆回中后用 LQR 刹停定点）。仅未解锁 Ground 档生效，其它情况仍用串级 PID
+    // @Values: 0:Cascade,1:LQR,2:Hybrid
+    AP_GROUPINFO("MODE", 1, AP_Fly_Wheel_Leg_LQR_Params, mode, 2),
+    // @Description: 俯仰增益，必须大于 g/轮半径（约 157）才能稳住
+    // @Units: rad/s/s/rad
+    AP_GROUPINFO("K_TH", 2, AP_Fly_Wheel_Leg_LQR_Params, k_th, 651.5f),
+    // @Description: 俯仰角速度增益
+    AP_GROUPINFO("K_THD", 3, AP_Fly_Wheel_Leg_LQR_Params, k_thd, 115.0f),
+    // @Description: 轮速误差增益（LQR 结果为负值：减速前需先短暂加速让车身后仰）
+    AP_GROUPINFO("K_W", 4, AP_Fly_Wheel_Leg_LQR_Params, k_w, -6.38f),
+    // @Description: 轮转角位置误差增益（负值）
+    AP_GROUPINFO("K_X", 5, AP_Fly_Wheel_Leg_LQR_Params, k_x, -2.5f),
+    // @Description: 轮角加速度命令限幅
+    // @Units: rad/s/s
+    AP_GROUPINFO("A_MAX", 6, AP_Fly_Wheel_Leg_LQR_Params, accel_max, 60.0f),
+    // @Description: 位置误差限幅（轮转角），限制长时间被推动后的回位力度
+    // @Units: rad
+    AP_GROUPINFO("X_MAX", 7, AP_Fly_Wheel_Leg_LQR_Params, x_max, 3.0f),
+    // @Description: 平衡点俯仰偏置，质心不在轮轴正上方时设置
+    // @Units: deg
+    AP_GROUPINFO("PIT_OFS", 8, AP_Fly_Wheel_Leg_LQR_Params, pitch_ofs, 0.0f),
+    // @Description: LQR 俯仰角速度低通截止频率，0=不滤波
+    // @Units: Hz
+    AP_GROUPINFO("RATE_HZ", 9, AP_Fly_Wheel_Leg_LQR_Params, rate_lpf_hz, 20.0f),
+    AP_GROUPEND
+};
+
+AP_Fly_Wheel_Leg_LQR_Params::AP_Fly_Wheel_Leg_LQR_Params(void)
 {
     AP_Param::setup_object_defaults(this, var_info);
 }

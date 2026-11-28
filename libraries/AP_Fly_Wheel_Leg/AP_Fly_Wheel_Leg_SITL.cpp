@@ -195,7 +195,10 @@ float AP_Fly_Wheel_Leg::get_radio_height_target() const
         return default_leg_height_pwm();
     }
 
-    const uint16_t height_pwm = read_rc_pwm(height_channel);
+    const uint16_t height_pwm = read_rc_pwm(height_channel, 0);
+    if (height_pwm == 0) {
+        return default_leg_height_pwm();
+    }
     return constrain_float((float)height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
 }
 

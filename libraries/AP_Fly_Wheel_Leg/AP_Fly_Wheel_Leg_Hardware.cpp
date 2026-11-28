@@ -166,7 +166,10 @@ float AP_Fly_Wheel_Leg::get_radio_height_target() const
         return default_leg_height_pwm();
     }
 
-    const uint16_t height_pwm   = read_rc_pwm(height_channel);
+    const uint16_t height_pwm   = read_rc_pwm(height_channel, 0);
+    if (height_pwm == 0) {
+        return default_leg_height_pwm();
+    }
     const float    height_pwm_f = constrain_float((float)height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
     return linear_interpolate((float)FWL_LEG_HEIGHT_CH_MIN,
                               (float)FWL_LEG_HEIGHT_CH_MAX,
@@ -182,7 +185,7 @@ float AP_Fly_Wheel_Leg::get_radio_right_leg_lift_offset_pwm() const
         return 0.0f;
     }
 
-    const uint16_t lift_pwm   = read_rc_pwm(lift_channel);
+    const uint16_t lift_pwm   = read_rc_pwm(lift_channel, FWL_PWM_MAX);
     const float    lift_pwm_f = constrain_float((float)lift_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
     // 遥控 1000~2000 线性映射到原先有效的 1000~1500，舵机输出行程不变。
     const float mapped_pwm = (float)FWL_PWM_MIN
