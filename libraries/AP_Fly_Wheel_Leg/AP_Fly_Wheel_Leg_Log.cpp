@@ -100,13 +100,20 @@ void AP_Fly_Wheel_Leg::write_wheel_torque_log(uint64_t now_us) const
 {
 #if HAL_LOGGING_ENABLED
     AP::logger().Write("FWLT",
-                       "TimeUS,TqL,TqR,VL,VR",
-                       "Qffff",
+                       "TimeUS,TqL,TqR,VL,VR,SL,SR,Flt,RcL,RcR,Eng,AtD",
+                       "QffffBBBHHBf",
                        now_us,
                        _left_wheel_torque_nm,
                        _right_wheel_torque_nm,
                        _left_wheel_speed_body,
-                       _right_wheel_speed_body);
+                       _right_wheel_speed_body,
+                       _wheel_status[0],                     // FWLT.SL：左轮达妙状态码，1=使能 0=失能 8~E=故障 255=反馈超时
+                       _wheel_status[1],                     // FWLT.SR：右轮达妙状态码
+                       (uint8_t)(_wheel_fault ? 1 : 0),      // FWLT.Flt：轮电机故障标志（平衡控制冻结）
+                       _wheel_recover_count[0],              // FWLT.RcL：左轮累计自动清错/重新使能次数
+                       _wheel_recover_count[1],              // FWLT.RcR：右轮累计自动清错/重新使能次数
+                       (uint8_t)(_balance_engaged ? 1 : 0),  // FWLT.Eng：起步保护已接管平衡标志
+                       _att_diff_deg);                       // FWLT.AtD：EKF 与 DCM（平衡用姿态）俯仰/横滚最大偏差，单位 deg
 #else
     (void)now_us;
 #endif

@@ -57,7 +57,7 @@ float AP_Fly_Wheel_Leg::ground_rotor_pitch_target_cd() const
 
     if (_qp_force_control_engaged) {
         // QP 接管：俯仰力矩由 Mr 直接注入混控，姿态环目标锁当前俯仰角使其误差归零
-        return degrees(pitch) * 100.0f;
+        return degrees(_ekf_pitch) * 100.0f;
     }
 
     const float error_gain = constrain_float(_ctrl_params.assist.pitch_error_gain.get(), 0.0f, 1.0f);
@@ -67,7 +67,8 @@ float AP_Fly_Wheel_Leg::ground_rotor_pitch_target_cd() const
     const float assist_pitch = constrain_float(error_gain * pitch_error - rate_d * pitch_rate,
                                -assist_limit,
                                assist_limit);
-    const float rotor_pitch_target = pitch + assist_pitch;
+    // 辅助量由平衡姿态误差算出，叠加到 EKF 俯仰上，保证与姿态控制器的反馈量一致
+    const float rotor_pitch_target = _ekf_pitch + assist_pitch;
     return degrees(rotor_pitch_target) * 100.0f;
 }
 

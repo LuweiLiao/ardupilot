@@ -3,6 +3,7 @@
 
 #include "AP_Fly_Wheel_Leg.h"
 #include <AP_Arming/AP_Arming.h>
+#include <AP_AHRS/AP_AHRS.h>
 #include <AP_HAL/AP_HAL.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Motors/AP_MotorsMulticopter.h>
@@ -15,7 +16,10 @@ namespace
 
 constexpr float    FWL_SPEED_REVERSAL_EPS    = 0.05f; // 目标轮速换向清积分阈值 (rad/s)
 constexpr float    FWL_ROTOR_PITCH_GAIN_MIN  = 0.20f; // 机身直立时保留的最小旋翼俯仰增益
-
+constexpr float    FWL_ENGAGE_PITCH_DEG      = 5.0f;  // Ground 起步保护：俯仰进入该范围才接管平衡 (deg)
+constexpr uint32_t FWL_ENGAGE_HOLD_MS        = 300U;  // Ground 起步保护：需在接管范围内保持的时长 (ms)
+constexpr float    FWL_FALL_PITCH_DEG        = 35.0f; // 接管后俯仰超过该值判为倒地并停轮 (deg)
+constexpr uint32_t FWL_DEBUG_TELEM_PERIOD_MS = 100U;   // 实时调试遥测周期 (ms)
 int8_t speed_command_direction(float speed_rad_s)
 {
     if (speed_rad_s > FWL_SPEED_REVERSAL_EPS) {
@@ -279,6 +283,10 @@ void AP_Fly_Wheel_Leg::update()
 
     const bool     flight_mode_active   = _wheel_control_mode == WheelControlMode_Flight;
     const uint32_t now_ms               = AP_HAL::millis();
+    // Ground 起步保护：扶正前轮子保持失能，倒地后自动停轮，避免大倾角下满速冲出
+    const bool     balance_engaged      = update_balance_engage(now_ms);
+    // 轮电机失联/失能/报错期间冻结平衡控制，防止速度环和角速度环积分在电机不响应时空转累积
+    const bool     wheel_fault          = update_wheel_fault(_wheel_control_enabled && balance_engaged, now_ms);
     const bool     flight_range_blocked = flight_wheel_range_blocked();
     const bool     hold_integrator      = flight_integrator_hold(now_ms) || unlock_integrator_hold(now_ms);
     const bool     wheel_base_enabled   = _wheel_control_enabled;
@@ -316,7 +324,7 @@ void AP_Fly_Wheel_Leg::update()
         // 遥控方向变化及斜坡过零时清除旧方向控制历史，随后由新目标重新建立平衡积分。
         reset_ground_speed_command_integrators();
     }
-    if (wheel_base_enabled && !flight_range_blocked) {
+    if (wheel_base_enabled && !flight_range_blocked && !wheel_fault && balance_engaged) {
         update_balance_controller(pitch, pitch_rate, wheel_speed, dt_s, hold_integrator);
     } else {
         reset_controllers();
@@ -332,7 +340,7 @@ void AP_Fly_Wheel_Leg::update()
     // 必须在 send_wheel_outputs 之前更新。
     update_qp_force_control(now_us, dt_s);
 
-    const bool wheel_output_enabled = wheel_base_enabled && !wheel_airborne_inhibit && !flight_range_blocked;
+    const bool wheel_output_enabled = wheel_base_enabled && !wheel_airborne_inhibit && !flight_range_blocked && balance_engaged;
     send_wheel_outputs(wheel_output_enabled);
     // Ground 档在完整跳跃轨迹期间允许旋翼 yaw 输出，轨迹结束后再交还轮部控制航向。
     _motors->set_yaw_scale(ground_mode ? (ground_jump_trajectory_active() ? 1.0f : 0.0f) : 1.0f);
@@ -344,6 +352,87 @@ void AP_Fly_Wheel_Leg::update()
     }
     update_qp_benchmark(now_us);
     write_log_if_needed(now_us);
+    send_debug_telemetry(now_ms);
+}
+
+/**
+ * @brief 10Hz 实时调试遥测（NAMED_VALUE_FLOAT，仅发往 USB 通道 0）
+ *
+ * 调参时直接读轮速/目标/俯仰，无需下载日志（下载日志会阻塞主循环数秒）。
+ * 只发往 MAVLink 通道 0，避免占用数传带宽。
+ */
+void AP_Fly_Wheel_Leg::send_debug_telemetry(uint32_t now_ms)
+{
+    if (now_ms - _last_debug_telem_ms < FWL_DEBUG_TELEM_PERIOD_MS) {
+        return;
+    }
+    _last_debug_telem_ms = now_ms;
+    GCS_MAVLINK *link = gcs().chan(0);
+    if (link == nullptr || !HAVE_PAYLOAD_SPACE(link->get_chan(), NAMED_VALUE_FLOAT)) {
+        return;
+    }
+    link->send_named_float("FWL_V",   wheel_speed);                                        // 实际轮速 (rad/s，机体前进为正)
+    link->send_named_float("FWL_VT",  wheel_speed_target);                                 // 目标轮速 (rad/s)
+    link->send_named_float("FWL_CMD", 0.5f * (_left_wheel_speed_cmd + _right_wheel_speed_cmd)); // 轮速命令均值 (rad/s)
+    link->send_named_float("FWL_P",   degrees(pitch));                                     // 平衡用俯仰 (deg，DCM)
+    link->send_named_float("FWL_PT",  degrees(pitch_target));                              // 俯仰目标 (deg)
+    link->send_named_float("FWL_ST",  (float)(_wheel_status[0] * 16 + _wheel_status[1]));  // 左轮状态码*16+右轮状态码
+    link->send_named_float("FWL_ENG", _balance_engaged ? 1.0f : 0.0f);                     // 起步保护已接管
+    link->send_named_float("FWL_LEGB", _leg_balance_pwm);                                  // 腿部俯仰平衡输出 (PWM 偏移，未启用时为 0)
+}
+
+uint16_t AP_Fly_Wheel_Leg::read_rc_pwm(int8_t channel)
+{
+    if (channel <= 0) {
+        return 0;
+    }
+    // 走 RC_Channel 而不是 hal.rcin，使地面站 RC_CHANNELS_OVERRIDE 可以驱动轮腿通道
+    RC_Channel *rc_channel = rc().channel((uint8_t)(channel - 1));
+    if (rc_channel == nullptr) {
+        return 0;
+    }
+    return rc_channel->get_radio_in();
+}
+
+/**
+ * @brief Ground 起步保护状态机
+ *
+ * Stop 档始终未接管；Flight 档保持原有行为（视为已接管）。
+ * Ground 档：俯仰进入 ±FWL_ENGAGE_PITCH_DEG 并保持 FWL_ENGAGE_HOLD_MS 后接管，
+ * 接管时按刚解锁处理（积分冻结 FWL_FLT_UNL_MS）；接管后俯仰超过 FWL_FALL_PITCH_DEG 判为倒地，
+ * 立即停轮并回到等待扶正状态。
+ */
+bool AP_Fly_Wheel_Leg::update_balance_engage(uint32_t now_ms)
+{
+    if (_wheel_control_mode != WheelControlMode_Ground) {
+        _balance_engaged  = _wheel_control_mode == WheelControlMode_Flight;
+        _upright_since_ms = 0;
+        return _balance_engaged;
+    }
+
+    const float abs_pitch_deg = fabsf(degrees(pitch));
+    if (_balance_engaged) {
+        if (abs_pitch_deg > FWL_FALL_PITCH_DEG) {
+            _balance_engaged  = false;
+            _upright_since_ms = 0;
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "[FWL] fall P=%.0f, wheels off, lift upright", (double)degrees(pitch));
+        }
+        return _balance_engaged;
+    }
+
+    if (abs_pitch_deg > FWL_ENGAGE_PITCH_DEG) {
+        _upright_since_ms = 0;
+        return false;
+    }
+    if (_upright_since_ms == 0) {
+        _upright_since_ms = now_ms;
+    }
+    if (now_ms - _upright_since_ms >= FWL_ENGAGE_HOLD_MS) {
+        _balance_engaged = true;
+        _last_unlock_ms  = now_ms;
+        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "[FWL] balance engaged P=%.1f", (double)degrees(pitch));
+    }
+    return _balance_engaged;
 }
 
 /**
@@ -358,7 +447,7 @@ void AP_Fly_Wheel_Leg::read_radio_input()
     } else {
         const int8_t mode_channel = _channel_params.emergency_lock_channel.get();
         if (mode_channel > 0) {
-            const uint16_t mode_pwm = hal.rcin->read(mode_channel - 1);
+            const uint16_t mode_pwm = read_rc_pwm(mode_channel);
             if (mode_pwm <= 1300) {
                 new_mode = WheelControlMode_Stop;
             } else if (mode_pwm <= 1700) {
@@ -408,8 +497,23 @@ float AP_Fly_Wheel_Leg::update_dt(uint64_t now_us)
 void AP_Fly_Wheel_Leg::get_attitude_and_wheel_feedback()
 {
     const Vector3f& gyro_rad = _ahrs->get_gyro();
-    roll                     = _ahrs->roll;
-    pitch                    = _ahrs->pitch;
+    // 轮腿平衡的俯仰/横滚优先使用 DCM 后端姿态：本机 EKF 在开机加热期和倒地后
+    // 光流斜对地面时会出现数十度倾角漂移，而 DCM 始终与加速度计一致。航向与飞行控制仍用 EKF。
+    _ekf_roll  = _ahrs->roll;
+    _ekf_pitch = _ahrs->pitch;
+    roll  = _ekf_roll;
+    pitch = _ekf_pitch;
+#if AP_AHRS_DCM_ENABLED
+    // 直接取 DCM 后端的姿态矩阵：EKF 失效时 AHRS 会把 DCM 切为主估计器、EKF 变成次估计器，
+    // 用 get_secondary_attitude() 反而会取到失效的 EKF
+    float dcm_roll, dcm_pitch, dcm_yaw;
+    AP::ahrs().get_DCM_rotation_body_to_ned().to_euler(&dcm_roll, &dcm_pitch, &dcm_yaw);
+    if (!isnan(dcm_roll) && !isnan(dcm_pitch)) {
+        roll  = dcm_roll;
+        pitch = dcm_pitch;
+    }
+#endif
+    _att_diff_deg = degrees(MAX(fabsf(wrap_PI(_ekf_roll - roll)), fabsf(wrap_PI(_ekf_pitch - pitch))));
     yaw                      = _ahrs->yaw;
     pitch_rate               = gyro_rad.y;
     yaw_rate                 = gyro_rad.z;

@@ -179,6 +179,15 @@ float AP_Fly_Wheel_Leg::get_body_wheel_speed()
     return 0.0f;
 }
 
+bool AP_Fly_Wheel_Leg::update_wheel_fault(bool wheel_control_enabled, uint32_t now_ms)
+{
+    // 仿真轮速走虚拟串口，无达妙状态码，不做电机故障判定，保持原有仿真行为。
+    (void)wheel_control_enabled;
+    (void)now_ms;
+    _wheel_fault = false;
+    return false;
+}
+
 float AP_Fly_Wheel_Leg::get_radio_height_target() const
 {
     const int8_t height_channel = _channel_params.height_channel.get();
@@ -186,7 +195,7 @@ float AP_Fly_Wheel_Leg::get_radio_height_target() const
         return default_leg_height_pwm();
     }
 
-    const uint16_t height_pwm = hal.rcin->read(height_channel - 1);
+    const uint16_t height_pwm = read_rc_pwm(height_channel);
     return constrain_float((float)height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
 }
 

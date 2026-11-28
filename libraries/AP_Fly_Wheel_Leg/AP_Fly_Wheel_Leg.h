@@ -330,6 +330,19 @@ private:
     float    _right_wheel_speed_cmd;  // 右轮命令，机体前进方向为正 (rad/s)
     float    _left_wheel_torque_nm{0.0f};  // 左轮反馈扭矩，机体前进方向为正 (N·m)
     float    _right_wheel_torque_nm{0.0f}; // 右轮反馈扭矩，机体前进方向为正 (N·m)
+    // 轮电机故障检测：反馈超时/失能/报错持续超过去抖时间即判故障，期间冻结平衡控制
+    bool     _wheel_fault{false};
+    uint32_t _wheel_fault_cond_ms{0};       // 故障条件首次出现的时间，0=当前无故障条件
+    uint8_t  _wheel_status[2]{0xFF, 0xFF};  // 左右轮达妙状态码，0xFF=反馈超时/未知
+    uint16_t _wheel_recover_count[2]{};     // 左右轮累计自动清错/重新使能次数
+    // Ground 起步保护：扶正前不接管平衡，倒地后自动停轮
+    bool     _balance_engaged{false};
+    uint32_t _upright_since_ms{0};          // 俯仰首次进入接管范围的时间，0=当前不在范围内
+    // 平衡用姿态来自 DCM；AHRS 主估计器（通常为 EKF）姿态单独保存：旋翼辅助的姿态目标必须相对姿态控制器的反馈给出
+    float    _ekf_roll{0.0f};
+    float    _ekf_pitch{0.0f};
+    float    _att_diff_deg{0.0f};           // EKF 与 DCM 俯仰/横滚最大偏差 (deg)，仅用于日志诊断
+    uint32_t _last_debug_telem_ms{0};       // 上次发送实时调试遥测的时间
     float    _speed_error_integral;   // 速度环积分项状态
     float    _speed_output;           // 速度环输出，单位为目标俯仰角 (rad)
     float    _angle_output;           // 俯仰环输出，单位为等效目标轮速 (rad/s)
@@ -491,9 +504,17 @@ private:
     void     write_qp_control_log(uint64_t now_us) const;
     void     write_leg_pwm_outputs();
     float    get_body_wheel_speed();
+    // 更新轮电机故障状态，返回 true 表示当前处于轮电机故障（应冻结平衡控制）
+    bool     update_wheel_fault(bool wheel_control_enabled, uint32_t now_ms);
+    // 更新 Ground 起步保护状态，返回 true 表示平衡控制已接管
+    bool     update_balance_engage(uint32_t now_ms);
+    // 10Hz 实时调试遥测，仅发往 USB 通道
+    void     send_debug_telemetry(uint32_t now_ms);
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     void     read_wheel_uart();
 #endif
+    // 读取 1 起始编号的遥控通道 PWM；经 RC_Channel 层读取，MAVLink RC override 同样生效
+    static uint16_t read_rc_pwm(int8_t channel);
     float    get_radio_pitch_target(float pitch_limit_deg) const;
     float    get_radio_pitch_target_from_speed_channel(float pitch_limit_deg) const;
     bool     get_position_velocity_ne_m(Vector2f &pos_ne_m, Vector2f &vel_ne_m_s) const;

@@ -7,6 +7,7 @@
 
 #include "AP_Fly_Wheel_Leg_DamiaoCAN.h"
 #include <AP_Logger/AP_Logger.h>
+#include <GCS_MAVLink/GCS.h>
 #include <SRV_Channel/SRV_Channel.h>
 
 namespace
@@ -26,6 +27,8 @@ constexpr uint16_t FWL_LEG_PWM_LOW_SIDE_MAX  = 2000;
 constexpr uint16_t FWL_LEG_PWM_HIGH_SIDE_MIN = 1000;
 constexpr uint16_t FWL_LEG_PWM_HIGH_SIDE_MAX = 1600;
 constexpr uint16_t FWL_RLFT_RC_MAP_MAX       = 1500;
+// 轮电机故障条件持续该时长才判故障，覆盖解锁瞬间电机从失能到使能的过渡
+constexpr uint32_t FWL_WHEEL_FAULT_DEBOUNCE_MS = 50;
 
 } // namespace
 
@@ -113,6 +116,49 @@ float AP_Fly_Wheel_Leg::get_body_wheel_speed()
     return (wheel_count > 0) ? (wheel_speed_sum / (float)wheel_count) : 0.0f;
 }
 
+bool AP_Fly_Wheel_Leg::update_wheel_fault(bool wheel_control_enabled, uint32_t now_ms)
+{
+#if HAL_MAX_CAN_PROTOCOL_DRIVERS
+    if (_damiao_can == nullptr) {
+        return false;
+    }
+    for (uint8_t i = 0; i < 2; i++) {
+        _wheel_status[i]        = _damiao_can->get_status(i);
+        _wheel_recover_count[i] = _damiao_can->recover_count(i);
+    }
+    const bool fault_condition = !_damiao_can->motor_ok(0) || !_damiao_can->motor_ok(1);
+
+    if (!wheel_control_enabled || !fault_condition) {
+        _wheel_fault_cond_ms = 0;
+        if (_wheel_fault) {
+            _wheel_fault = false;
+            if (wheel_control_enabled) {
+                // 恢复后按刚解锁处理：积分冻结 FWL_FLT_UNL_MS，控制器从零重新建立
+                _last_unlock_ms = now_ms;
+                GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "[FWL] wheel recovered rc=%u/%u",
+                              (unsigned)_wheel_recover_count[0], (unsigned)_wheel_recover_count[1]);
+            }
+        }
+        return false;
+    }
+
+    if (_wheel_fault_cond_ms == 0) {
+        _wheel_fault_cond_ms = now_ms;
+    }
+    if (!_wheel_fault && now_ms - _wheel_fault_cond_ms >= FWL_WHEEL_FAULT_DEBOUNCE_MS) {
+        _wheel_fault = true;
+        // 状态码：FF=反馈超时 0=失能 8=过压 9=欠压 A=过流 B=MOS过温 C=线圈过温 D=通讯丢失 E=过载
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "[FWL] wheel fault L=%X R=%X",
+                      (unsigned)_wheel_status[0], (unsigned)_wheel_status[1]);
+    }
+    return _wheel_fault;
+#else
+    (void)wheel_control_enabled;
+    (void)now_ms;
+    return false;
+#endif
+}
+
 float AP_Fly_Wheel_Leg::get_radio_height_target() const
 {
     const int8_t height_channel = _channel_params.height_channel.get();
@@ -120,7 +166,7 @@ float AP_Fly_Wheel_Leg::get_radio_height_target() const
         return default_leg_height_pwm();
     }
 
-    const uint16_t height_pwm   = hal.rcin->read(height_channel - 1);
+    const uint16_t height_pwm   = read_rc_pwm(height_channel);
     const float    height_pwm_f = constrain_float((float)height_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
     return linear_interpolate((float)FWL_LEG_HEIGHT_CH_MIN,
                               (float)FWL_LEG_HEIGHT_CH_MAX,
@@ -136,7 +182,7 @@ float AP_Fly_Wheel_Leg::get_radio_right_leg_lift_offset_pwm() const
         return 0.0f;
     }
 
-    const uint16_t lift_pwm   = hal.rcin->read(lift_channel - 1);
+    const uint16_t lift_pwm   = read_rc_pwm(lift_channel);
     const float    lift_pwm_f = constrain_float((float)lift_pwm, (float)FWL_PWM_MIN, (float)FWL_PWM_MAX);
     // 遥控 1000~2000 线性映射到原先有效的 1000~1500，舵机输出行程不变。
     const float mapped_pwm = (float)FWL_PWM_MIN

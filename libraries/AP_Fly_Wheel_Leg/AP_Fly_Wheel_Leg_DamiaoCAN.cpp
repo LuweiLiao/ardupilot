@@ -84,14 +84,42 @@ bool AP_Fly_Wheel_Leg_DamiaoCAN::ensure_enabled()
 }
 
 // 对左右轮同时发送速度模式命令，供当前轮部速度协议控制使用。
+// 每次发送前检查电机状态：反馈超时、失能或报故障时自动清错并重新使能，
+// 避免电机掉电复位或进入保护后一直不响应速度命令。
 bool AP_Fly_Wheel_Leg_DamiaoCAN::send_speed(float left_velocity_rad_s, float right_velocity_rad_s)
 {
     if (!ensure_enabled()) {
         return false;
     }
+    const uint32_t now_ms = AP_HAL::millis();
+    for (uint8_t i = 0; i < motor_count; i++) {
+        recover_if_needed(i, now_ms);
+    }
     const bool left_ok  = send_speed_for_index(0, left_velocity_rad_s);
     const bool right_ok = send_speed_for_index(1, right_velocity_rad_s);
     return left_ok && right_ok;
+}
+
+// 单个电机的自动恢复：按 RECOVER_INTERVAL_MS 限频，故障态先发清错再发使能。
+void AP_Fly_Wheel_Leg_DamiaoCAN::recover_if_needed(uint8_t motor_index, uint32_t now_ms)
+{
+    if (motor_ok(motor_index)) {
+        return;
+    }
+    if (now_ms - _last_recover_ms[motor_index] < RECOVER_INTERVAL_MS) {
+        return;
+    }
+    _last_recover_ms[motor_index] = now_ms;
+
+    const uint8_t status = get_status(motor_index);
+    const uint8_t id     = motor_id(motor_index);
+    if (status != STATUS_UNKNOWN && status >= STATUS_FAULT_MIN) {
+        send_special(id, SpecialCommand::ClearError);
+    }
+    send_special(id, SpecialCommand::Enable);
+    if (_recover_count[motor_index] < UINT16_MAX) {
+        _recover_count[motor_index]++;
+    }
 }
 
 // 停止电机输出：先发零速度，再发送 Disable 命令，并清除本地使能状态。
@@ -145,7 +173,7 @@ float AP_Fly_Wheel_Leg_DamiaoCAN::get_torque(uint8_t motor_index) const
 // 处理收到的达妙反馈帧。
 // 反馈帧格式：D[0]=ID|ERR<<4, D[1..2]=POS[15:0], D[3]=VEL[11:4],
 // D[4]=VEL[3:0]|T[11:8], D[5]=T[7:0], D[6]=T_MOS, D[7]=T_Rotor。
-// 这里提取速度和扭矩并刷新最近更新时间。
+// 这里提取状态码、速度和扭矩并刷新最近更新时间。
 void AP_Fly_Wheel_Leg_DamiaoCAN::handle_frame(AP_HAL::CANFrame& frame)
 {
     if (frame.dlc < 6 || frame.isExtended() || frame.isErrorFrame() || frame.isRemoteTransmissionRequest()) {
@@ -174,8 +202,32 @@ void AP_Fly_Wheel_Leg_DamiaoCAN::handle_frame(AP_HAL::CANFrame& frame)
     WITH_SEMAPHORE(_state_sem);
     _state[motor_index].velocity_rad_s = uint_to_float(vel_u, -vel_max, vel_max, 12);
     _state[motor_index].torque_nm      = uint_to_float(torque_u, -torque_max, torque_max, 12);
+    _state[motor_index].status         = frame.data[0] >> 4;
     _state[motor_index].last_update_ms = AP_HAL::millis();
     _state[motor_index].seen           = true;
+}
+
+// 读取指定电机最近一次反馈的状态码；反馈超时视为未知。
+uint8_t AP_Fly_Wheel_Leg_DamiaoCAN::get_status(uint8_t motor_index) const
+{
+    if (motor_index >= motor_count || !healthy(motor_index)) {
+        return STATUS_UNKNOWN;
+    }
+    WITH_SEMAPHORE(_state_sem);
+    return _state[motor_index].status;
+}
+
+bool AP_Fly_Wheel_Leg_DamiaoCAN::motor_ok(uint8_t motor_index) const
+{
+    return get_status(motor_index) == STATUS_ENABLED;
+}
+
+uint16_t AP_Fly_Wheel_Leg_DamiaoCAN::recover_count(uint8_t motor_index) const
+{
+    if (motor_index >= motor_count) {
+        return 0;
+    }
+    return _recover_count[motor_index];
 }
 
 #endif // HAL_MAX_CAN_PROTOCOL_DRIVERS

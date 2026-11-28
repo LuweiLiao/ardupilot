@@ -91,7 +91,7 @@ float AP_Fly_Wheel_Leg::get_radio_yaw_rate_target() const
         return 0.0f;
     }
 
-    const uint16_t turn_pwm = hal.rcin->read(turn_channel - 1);
+    const uint16_t turn_pwm = read_rc_pwm(turn_channel);
     const float turn_input = constrain_float(((float)turn_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
                              -1.0f,
                              1.0f);
@@ -353,7 +353,7 @@ float AP_Fly_Wheel_Leg::get_radio_pitch_target(float pitch_limit_deg) const
         return 0.0f;
     }
 
-    const uint16_t pitch_pwm = hal.rcin->read(pitch_channel - 1);
+    const uint16_t pitch_pwm = read_rc_pwm(pitch_channel);
     const float pitch_input = constrain_float(((float)pitch_pwm - (float)FWL_PWM_MIDDLE) / ((float)FWL_PWM_MAX - (float)FWL_PWM_MIDDLE),
                               -1.0f,
                               1.0f);
@@ -503,7 +503,7 @@ float AP_Fly_Wheel_Leg::get_radio_roll_target() const
         return 0.0f;
     }
 
-    uint16_t roll_pwm = hal.rcin->read(roll_channel - 1);
+    uint16_t roll_pwm = read_rc_pwm(roll_channel);
     if (roll_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE && roll_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
         roll_pwm = FWL_PWM_MIDDLE;
     }
@@ -520,7 +520,7 @@ float AP_Fly_Wheel_Leg::get_radio_speed_target() const
         return 0.0f;
     }
 
-    uint16_t speed_pwm = hal.rcin->read(speed_channel - 1);
+    uint16_t speed_pwm = read_rc_pwm(speed_channel);
     if (speed_pwm > FWL_PWM_MIDDLE - FWL_RC_DEADZONE && speed_pwm < FWL_PWM_MIDDLE + FWL_RC_DEADZONE) {
         speed_pwm = FWL_PWM_MIDDLE;
     }
@@ -541,5 +541,5 @@ bool AP_Fly_Wheel_Leg::get_radio_balance_mix_enabled() const
     if (mix_channel <= 0) {
         return false;
     }
-    return hal.rcin->read(mix_channel - 1) > 1700;
+    return read_rc_pwm(mix_channel) > 1700;
 }
