@@ -58,6 +58,7 @@
 #include <AP_Vehicle/AP_Vehicle_Type.h>
 #include <AP_Scheduler/AP_Scheduler.h>
 #include <AP_KDECAN/AP_KDECAN.h>
+#include <AP_LKJoint/AP_LKJoint.h>
 #include <AP_Vehicle/AP_Vehicle.h>
 #include <AP_ICEngine/AP_ICEngine.h>
 
@@ -1375,6 +1376,17 @@ bool AP_Arming::can_checks(bool report)
                             return false;
                         }
                     }
+                    break;
+                }
+                case AP_CAN::Protocol::LKJoint:
+                {
+#if AP_LKJOINT_ENABLED
+                    const AP_LKJoint *lkj = AP::lkjoint();
+                    if (lkj != nullptr && !lkj->pre_arm_check(fail_msg, ARRAY_SIZE(fail_msg))) {
+                        check_failed(Check::SYSTEM, report, "%s", fail_msg);
+                        return false;
+                    }
+#endif
                     break;
                 }
                 case AP_CAN::Protocol::EFI_NWPMU:

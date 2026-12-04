@@ -300,6 +300,12 @@ const AP_Param::GroupInfo AP_Vehicle::var_info[] = {
     AP_SUBGROUPINFO(beacon, "BCN", 33, AP_Vehicle, AP_Beacon),
 #endif  // AP_BEACON_ENABLED
 
+#if AP_LKJOINT_ENABLED
+    // @Group: LKJ_
+    // @Path: ../AP_LKJoint/AP_LKJoint.cpp
+    AP_SUBGROUPINFO(lkjoint, "LKJ_", 34, AP_Vehicle, AP_LKJoint),
+#endif
+
     AP_GROUPEND
 };
 
@@ -529,6 +535,10 @@ void AP_Vehicle::setup()
 
 #if AP_KDECAN_ENABLED
     kdecan.init();
+#endif
+
+#if AP_LKJOINT_ENABLED
+    lkjoint.init();
 #endif
 
 #if AP_AIS_ENABLED

@@ -29,5 +29,6 @@ public:
         Scripting2 = 12,
         TOFSenseP = 13,
         RadarCAN = 14,  // used by NanoRadar and Hexsoon
+        LKJoint = 100,  // 瓴控 CAN 关节电机（M22 本地扩展，编号远离官方以免冲突）
     };
 };
