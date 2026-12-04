@@ -1,0 +1,5 @@
+# M22 倾转关节回到舵机 PWM（不用瓴控 CAN），在 gazebo-m22.parm 之后加载。
+# Gazebo 侧也要关掉 M22LkJointSim：启动前设 M22_LK_CAN=0。
+# 用法: M22_LK_CAN=0 Tools/m22_sitl/run.sh ...（run.sh 会自动加载本文件）
+CAN_P1_DRIVER 0
+CAN_D1_PROTOCOL 0

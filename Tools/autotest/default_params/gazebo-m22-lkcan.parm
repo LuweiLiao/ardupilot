@@ -1,0 +1,9 @@
+# M22 瓴控 CAN 关节电机。gazebo-m22.parm 已经默认用 CAN（SocketCAN vcan0），本文件不再需要，
+# 只为兼容旧脚本保留，内容和 gazebo-m22.parm 里的 CAN 段一样（不含 SIM_CAN_TYPE1）
+CAN_P1_DRIVER 1
+CAN_D1_PROTOCOL 100
+# 节点：1 右 pitch、2 左 pitch、3 右 roll、4 左 roll（LKJ_FNn 默认 190/192/191/193 对应）
+LKJ_ID1 1
+LKJ_ID2 2
+LKJ_ID3 3
+LKJ_ID4 4
