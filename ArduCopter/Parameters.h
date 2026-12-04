@@ -4,6 +4,7 @@
 
 #include <AP_Common/AP_Common.h>
 #include "RC_Channel_Copter.h"
+#include "tri_tilt.h"
 #include <AP_Proximity/AP_Proximity.h>
 #include <AP_SurfaceDistance/AP_SurfaceDistance.h>
 
@@ -737,6 +738,11 @@ public:
 
 #if MODE_POSHOLD_ENABLED
     void *mode_poshold_ptr;
+#endif
+
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // M22 tilt parameters (prefix TTLT_)
+    void *tritilt_ptr;
 #endif
 
 #if MODE_FLIP_ENABLED

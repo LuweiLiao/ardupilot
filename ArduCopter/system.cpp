@@ -387,6 +387,15 @@ void Copter::allocate_motors(void)
             break;
 #if AP_MOTORS_FRAME_TRI_ENABLED
         case AP_Motors::MOTOR_FRAME_TRI:
+#if AP_MOTORS_TRI_M22_ENABLED
+            // FRAME_TYPE selects the M22 tilt tricopter backend while keeping FRAME_CLASS=TRI
+            if ((AP_Motors::motor_frame_type)g.frame_type.get() == AP_Motors::MOTOR_FRAME_TYPE_TRI_M22) {
+                motors = NEW_NOTHROW AP_MotorsTri_M22(copter.scheduler.get_loop_rate_hz());
+                motors_var_info = AP_MotorsTri_M22::var_info;
+                AP_Param::set_frame_type_flags(AP_PARAM_FRAME_TRICOPTER);
+                break;
+            }
+#endif  // AP_MOTORS_TRI_M22_ENABLED
             motors = NEW_NOTHROW AP_MotorsTri(copter.scheduler.get_loop_rate_hz());
             motors_var_info = AP_MotorsTri::var_info;
             AP_Param::set_frame_type_flags(AP_PARAM_FRAME_TRICOPTER);
@@ -455,7 +464,15 @@ void Copter::allocate_motors(void)
 
 #if FRAME_CONFIG != HELI_FRAME
 #if AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
-    if ((AP_Motors::motor_frame_class)g2.frame_class.get() == AP_Motors::MOTOR_FRAME_6DOF_SCRIPTING) {
+    // the M22 backend takes forward thrust from the 6DoF attitude controller
+    const bool m22_frame =
+#if AP_MOTORS_TRI_M22_ENABLED
+        ((AP_Motors::motor_frame_class)g2.frame_class.get() == AP_Motors::MOTOR_FRAME_TRI) &&
+        ((AP_Motors::motor_frame_type)g.frame_type.get() == AP_Motors::MOTOR_FRAME_TYPE_TRI_M22);
+#else
+        false;
+#endif
+    if ((AP_Motors::motor_frame_class)g2.frame_class.get() == AP_Motors::MOTOR_FRAME_6DOF_SCRIPTING || m22_frame) {
         attitude_control = NEW_NOTHROW AC_AttitudeControl_Multi_6DoF(*ahrs_view, *motors);
         attitude_control_var_info = AC_AttitudeControl_Multi_6DoF::var_info;
     } else
@@ -472,6 +489,16 @@ void Copter::allocate_motors(void)
         AP_BoardConfig::allocation_error("AttitudeControl");
     }
     AP_Param::load_object_from_eeprom(attitude_control, attitude_control_var_info);
+
+#if AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED && AP_MOTORS_TRI_M22_ENABLED
+    if (m22_frame) {
+        AC_AttitudeControl_Multi_6DoF *att6 = AC_AttitudeControl_Multi_6DoF::get_singleton();
+        if (att6 != nullptr) {
+            att6->set_forward_enable(true);
+            att6->set_lateral_enable(true);
+        }
+    }
+#endif
         
     pos_control = NEW_NOTHROW AC_PosControl(*ahrs_view, *motors, *attitude_control);
     if (pos_control == nullptr) {

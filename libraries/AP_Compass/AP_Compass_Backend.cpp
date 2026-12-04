@@ -146,6 +146,14 @@ void AP_Compass_Backend::accumulate_sample(Vector3f &field,
     /* correct raw_field for known errors */
     correct_field(field);
 
+    /* M22 virtual frame: rotate about body Y like the IMU */
+    const float aim_pitch_deg = _compass.get_imu_pitch_rot_deg();
+    if (!is_zero(aim_pitch_deg)) {
+        Quaternion quat;
+        quat.from_axis_angle(Vector3f{0, 1, 0}, radians(aim_pitch_deg));
+        field = quat * field;
+    }
+
     if (!field_ok(field)) {
         return;
     }

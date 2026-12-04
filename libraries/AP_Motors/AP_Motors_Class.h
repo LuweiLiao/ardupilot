@@ -156,6 +156,8 @@ public:
         MOTOR_FRAME_TYPE_Y4 = 19, //Y4 Quadrotor frame
         MOTOR_FRAME_TYPE_X_COR = 20, // X8 co-rotating, old motor ordering
         MOTOR_FRAME_TYPE_CW_X_COR = 21, // X8 co-rotating, clockwise motor ordering
+        // 22, 23 are used by other local tilt frames, keep them free
+        MOTOR_FRAME_TYPE_TRI_M22 = 24, // M22 tilt tricopter (AP_MotorsTri_M22)
     };
 
 
@@ -227,6 +229,12 @@ public:
     void                set_thrust_boost(bool enable) { _thrust_boost = enable; }
     bool                get_thrust_boost() const { return _thrust_boost; }
     virtual uint8_t     get_lost_motor() const { return 0; }
+
+    // tilt-frame hooks (M22): pitch offset / lateral thrust enable, max pitch offset, body-x thrust ratio
+    virtual int8_t      get_tilt_enable() { return 0; }
+    virtual int8_t      get_lateral_enable() { return 0; }
+    virtual float       get_tilt_max_deg() { return 0; }
+    virtual float       get_est_body_x_thrust_ratio() const { return 0.0f; }
 
     // desired spool states
     enum class DesiredSpoolState : uint8_t {

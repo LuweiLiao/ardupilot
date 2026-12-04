@@ -10,6 +10,9 @@
 #if AP_MOTORS_TRI_ENABLED
 #include "AP_MotorsTri.h"
 #endif  // AP_MOTORS_TRI_ENABLED
+#if AP_MOTORS_TRI_M22_ENABLED
+#include "AP_MotorsTri_M22.h"
+#endif  // AP_MOTORS_TRI_M22_ENABLED
 #include "AP_MotorsHeli_Single.h"
 #include "AP_MotorsHeli_Dual.h"
 #include "AP_MotorsHeli_Quad.h"

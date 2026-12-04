@@ -147,6 +147,14 @@ void AP_InertialSensor_Backend::_rotate_and_correct_accel(uint8_t instance, Vect
 
     // rotate to body frame
     accel.rotate(_imu._board_orientation);
+
+    // optional additional rotation around Y axis (degrees), M22 virtual frame
+    const float pitch_rot_deg = _imu.get_imu_pitch_rot_deg();
+    if (!is_zero(pitch_rot_deg)) {
+        Quaternion quat;
+        quat.from_axis_angle(Vector3f{0, 1, 0}, radians(pitch_rot_deg));
+        accel = quat * accel;
+    }
 }
 
 void AP_InertialSensor_Backend::_rotate_and_correct_gyro(uint8_t instance, Vector3f &gyro) 
@@ -175,6 +183,18 @@ void AP_InertialSensor_Backend::_rotate_and_correct_gyro(uint8_t instance, Vecto
         // the duration instead would also strip it from the accel, which DCM
         // reads for its startup alignment.
         gyro.rotate(_imu._board_orientation);
+
+        // M22 virtual frame: remove the commanded rotation rate, then rotate about Y
+        const float pitch_rot_rate_deg_per_sec = _imu.get_imu_pitch_rot_rate_deg_per_sec();
+        if (!is_zero(pitch_rot_rate_deg_per_sec)) {
+            gyro.y -= radians(pitch_rot_rate_deg_per_sec);
+        }
+        const float pitch_rot_deg = _imu.get_imu_pitch_rot_deg();
+        if (!is_zero(pitch_rot_deg)) {
+            Quaternion quat;
+            quat.from_axis_angle(Vector3f{0, 1, 0}, radians(pitch_rot_deg));
+            gyro = quat * gyro;
+        }
     }
 }
 

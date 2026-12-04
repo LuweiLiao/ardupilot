@@ -940,6 +940,8 @@ private:
     void Log_Write_SysID_Data(float waveform_time, float waveform_sample, float waveform_freq_hz, float angle_x_degs, float angle_y_degs, float angle_z_degs, float accel_x_mss, float accel_y_mss, float accel_z_mss);
     void Log_Write_Vehicle_Startup_Messages();
     void Log_Write_Rate_Thread_Dt(float dt, float dtAvg, float dtMax, float dtMin);
+    void Log_Write_TriTilt(float pitch_off_deg, float pitch_virt_deg, float pitch_ahrs_deg,
+                           float pitch_true_deg, float pitch_rate_degs, float gyro_pitch_degs);
 #endif  // HAL_LOGGING_ENABLED
 
     // mode.cpp
@@ -1031,6 +1033,12 @@ private:
     void tuning(const class RC_Channel *tuning_ch, int8_t tuning_param, float tuning_min, float tuning_max);
     bool being_tuned(int8_t tuning_param) const;
 #endif  // AP_RC_TRANSMITTER_TUNING_ENABLED
+
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // tri_tilt.cpp: M22 pitch offset (virtual frame) state machine
+    void tritilt_update();
+    TriTiltState _tritilt;
+#endif
 
     // UserCode.cpp
     void userhook_init();
