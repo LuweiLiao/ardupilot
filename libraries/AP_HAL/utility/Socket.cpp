@@ -583,7 +583,9 @@ ssize_t SOCKET_CLASS_NAME::recv(void *buf, size_t size, uint32_t timeout_ms)
         if (CALL_PREFIX(getsockname)(fd, (struct sockaddr *)&send_addr, &send_len) != 0) {
             return -1;
         }
-        const struct sockaddr_in &sin = *(struct sockaddr_in *)&last_in_addr[0];
+        // 用本次 recvfrom 得到的源地址，不用成员 last_in_addr：多个线程同时 recv 时
+        // （SITL 虚拟 CAN 的收发线程）last_in_addr 会被另一线程覆盖，自己发出的包会漏过过滤
+        const struct sockaddr_in &sin = *(struct sockaddr_in *)&in_addr[0];
         if (sin.sin_port == send_addr.sin_port &&
             sin.sin_family == send_addr.sin_family &&
             sin.sin_addr.s_addr == send_addr.sin_addr.s_addr) {
