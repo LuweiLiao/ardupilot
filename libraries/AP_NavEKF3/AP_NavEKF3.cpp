@@ -1413,6 +1413,17 @@ uint8_t NavEKF3::getActiveAirspeed() const
     }
 }
 
+// Rotate the bias states of all cores about the body Y axis, see NavEKF3_core::rotateBiasStatesPitch
+void NavEKF3::rotateBiasStatesPitch(float dtheta_rad)
+{
+    if (!core) {
+        return;
+    }
+    for (uint8_t i=0; i<num_cores; i++) {
+        core[i].rotateBiasStatesPitch(dtheta_rad);
+    }
+}
+
 // Return estimated magnetometer offsets
 // Return true if magnetometer offsets are valid
 bool NavEKF3::getMagOffsets(uint8_t mag_idx, Vector3f &magOffsets) const

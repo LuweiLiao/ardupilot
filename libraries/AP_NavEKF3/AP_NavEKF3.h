@@ -106,6 +106,12 @@ public:
     // reset body axis gyro bias estimates
     void resetGyroBias(void);
 
+    // Rotate the gyro and accel bias states (and their covariances) of all cores
+    // about the body Y axis by dtheta_rad. Used when the IMU data is rotated into a
+    // virtual frame whose pitch offset changes in flight (M22 tilt tricopter), so the
+    // learned sensor bias stays attached to the physical sensor.
+    void rotateBiasStatesPitch(float dtheta_rad);
+
     // Resets the baro so that it reads zero at the current height
     // Resets the EKF height to zero
     // Adjusts the EKF origin height so that the EKF height + origin height is the same as before

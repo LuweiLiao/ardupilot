@@ -20,12 +20,20 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("RTZ_RATE", 2, TriTiltState, rtz_rate, 5.0f),
 
+    // @Param: BIAS_ROT
+    // @DisplayName: Rotate EKF IMU bias with tilt
+    // @Description: When the pitch offset changes, rotate the EKF3 gyro and accel bias estimates about the body Y axis by the same angle, so a bias learned at one tilt angle stays correct at another. Without it a tilt change looks like a sudden accel bias change and causes a height error.
+    // @Values: 0:Disabled,1:Enabled
+    // @User: Advanced
+    AP_GROUPINFO("BIAS_ROT", 30, TriTiltState, bias_rot, 1),
+
     AP_GROUPEND
 };
 
 TriTiltState::TriTiltState()
     : state(State::IDLE),
       pitch_off_deg(0.0f),
+      bias_rot_prev_deg(0.0f),
       cmd_pending(false),
       cmd_value(0.0f),
       cmd_rate(0.0f),

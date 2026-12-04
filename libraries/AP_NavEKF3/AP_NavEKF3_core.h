@@ -219,6 +219,11 @@ public:
     // Return true if magnetometer offsets are valid
     bool getMagOffsets(uint8_t mag_idx, Vector3f &magOffsets) const;
 
+    // Rotate the gyro and accel bias states and their covariances about the body Y
+    // axis by dtheta (rad): b_new = Ry(dtheta) * b, P_new = T * P * T^T.
+    // Ry is the same rotation AP_InertialSensor applies for set_imu_pitch_rot_deg().
+    void rotateBiasStatesPitch(ftype dtheta);
+
     // Return the last calculated latitude, longitude and height in WGS-84
     // If a calculated location isn't available and position source is GPS, return a raw GPS measurement
     // The status will return true if a calculation or raw measurement is available

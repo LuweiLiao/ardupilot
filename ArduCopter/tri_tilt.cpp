@@ -211,6 +211,17 @@ void Copter::tritilt_update()
     AP::ins().set_imu_pitch_rot_deg(pitch_off_deg);
     AP::compass().set_imu_pitch_rot_deg(pitch_off_deg);
 
+    // Keep the EKF bias estimates attached to the physical IMU (TTLT_BIAS_ROT)
+#if AP_AHRS_NAVEKF3_ENABLED
+    if (_tritilt.bias_rot.get() != 0) {
+        const float dtheta_deg = pitch_off_deg - _tritilt.bias_rot_prev_deg;
+        if (!is_zero(dtheta_deg)) {
+            ahrs.ekf3.EKF3.rotateBiasStatesPitch(radians(dtheta_deg));
+        }
+    }
+#endif
+    _tritilt.bias_rot_prev_deg = pitch_off_deg;
+
     // -----------------------------------------------------------------------
     // Logging (TTLT)
     // -----------------------------------------------------------------------

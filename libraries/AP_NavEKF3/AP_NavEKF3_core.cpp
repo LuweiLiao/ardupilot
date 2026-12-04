@@ -2252,6 +2252,71 @@ void NavEKF3_core::verifyTiltErrorVariance()
 #endif
 
 /*
+  Rotate the IMU bias states about the body Y axis by dtheta (rad).
+
+  When the vehicle rotates its IMU data into a virtual frame (AP_InertialSensor
+  set_imu_pitch_rot_deg), a constant sensor bias b_s appears in the EKF body frame
+  as Ry(theta) * b_s. Without this, a change of theta looks to the filter like a
+  sudden bias change, which mostly ends up as a height error. Rotating the learned
+  bias with the frame keeps it attached to the sensor. Only the commanded rotation
+  angle is needed, no vehicle model.
+ */
+void NavEKF3_core::rotateBiasStatesPitch(ftype dtheta)
+{
+    if (!statesInitialised || is_zero(dtheta)) {
+        return;
+    }
+    const ftype c = cosF(dtheta);
+    const ftype s = sinF(dtheta);
+
+    // Ry(dtheta) * v = (c*x + s*z, y, -s*x + c*z), as Quaternion::from_axis_angle(Y) * v
+    auto rot = [c, s](Vector3F &v) {
+        const ftype x = v.x;
+        const ftype z = v.z;
+        v.x = c * x + s * z;
+        v.z = -s * x + c * z;
+    };
+    rot(stateStruct.gyro_bias);
+    rot(stateStruct.accel_bias);
+    for (uint8_t i=0; i<INS_MAX_INSTANCES; i++) {
+        rot(inactiveBias[i].gyro_bias);
+        rot(inactiveBias[i].accel_bias);
+    }
+
+    // P = T * P * T^T, T rotates the state pair (ix, iz) and is identity elsewhere.
+    // Rows then columns; an orthogonal similarity transform keeps P symmetric and
+    // positive semi-definite, symmetry is re-imposed below against rounding.
+    auto rotP = [this, c, s](uint8_t ix, uint8_t iz) {
+        for (uint8_t j=0; j<24; j++) {
+            const ftype px = Pmut[ix][j];
+            const ftype pz = Pmut[iz][j];
+            Pmut[ix][j] = c * px + s * pz;
+            Pmut[iz][j] = -s * px + c * pz;
+        }
+        for (uint8_t i=0; i<24; i++) {
+            const ftype px = Pmut[i][ix];
+            const ftype pz = Pmut[i][iz];
+            Pmut[i][ix] = c * px + s * pz;
+            Pmut[i][iz] = -s * px + c * pz;
+        }
+    };
+    rotP(10, 12);
+    // accel bias covariance only while all three axes are being learned (in flight);
+    // inhibited axes keep zeroed rows and a saved variance, mixing them is not valid
+    if (!inhibitDelVelBiasStates &&
+        !dvelBiasAxisInhibit[0] && !dvelBiasAxisInhibit[1] && !dvelBiasAxisInhibit[2]) {
+        rotP(13, 15);
+    }
+    for (uint8_t i=1; i<24; i++) {
+        for (uint8_t j=0; j<i; j++) {
+            const ftype v = 0.5f * (P[i][j] + P[j][i]);
+            Pmut[i][j] = v;
+            Pmut[j][i] = v;
+        }
+    }
+}
+
+/*
   move the EKF origin to the current position at 1Hz. The public_origin doesn't move.
   By moving the EKF origin we keep the distortion due to spherical
   shape of the earth to a minimum.

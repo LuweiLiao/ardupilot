@@ -10,6 +10,7 @@ struct TriTiltState {
     // Tunable parameters (prefix TTLT_ in GCS)
     AP_Float rate_max;      // TTLT_RATE_MAX: max manual pitch rate (deg/s)
     AP_Float rtz_rate;      // TTLT_RTZ_RATE: return-to-zero pitch rate (deg/s)
+    AP_Int8  bias_rot;      // TTLT_BIAS_ROT: rotate EKF3 IMU bias states with the virtual frame
 
     enum class State : uint8_t {
         IDLE = 0,
@@ -21,6 +22,7 @@ struct TriTiltState {
     } state;
 
     float    pitch_off_deg;
+    float    bias_rot_prev_deg;  // pitch offset the EKF bias states were last rotated to
 
     // MAVLink command fields
     bool     cmd_pending;
