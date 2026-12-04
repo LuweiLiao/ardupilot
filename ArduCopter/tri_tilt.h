@@ -1,6 +1,7 @@
 #pragma once
 
 #include <AP_Param/AP_Param.h>
+#include <AP_Motors/AP_MotorsTri_M22_TiltParams.h>
 
 // TriTilt tilt-servo pitch control state and tunable parameters.
 // Lifetime is owned by Copter::_tritilt; registered in ParametersG2 as TTLT_.
@@ -11,6 +12,9 @@ struct TriTiltState {
     AP_Float rate_max;      // TTLT_RATE_MAX: max manual pitch rate (deg/s)
     AP_Float rtz_rate;      // TTLT_RTZ_RATE: return-to-zero pitch rate (deg/s)
     AP_Int8  bias_rot;      // TTLT_BIAS_ROT: rotate EKF3 IMU bias states with the virtual frame
+
+    // M22 tilt and joint parameters, read by AP_MotorsTri_M22 (TTLT_ENABLE, TTLT_PIT_MAX, ...)
+    AP_MotorsTri_M22_TiltParams m22;
 
     enum class State : uint8_t {
         IDLE = 0,

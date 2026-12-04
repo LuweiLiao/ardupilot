@@ -43,21 +43,8 @@ const AP_Param::GroupInfo AP_MotorsTri_M22::var_info[] = {
     // 先链入父类 Multicopter 参数（MOT_YAW_HEADROOM、MOT_THST_EXPO 等），再接本类参数
     AP_NESTEDGROUPINFO(AP_MotorsMulticopter, 0),
 
-    // @Param: PIT_ANG_MAX
-    // @DisplayName: pitch 舵机最大角度
-    // @Description: 左右臂 pitch 舵机允许的最大倾转角（度）
-    // @Range: 0 180
-    // @Units: deg
-    // @User: Standard
-    AP_GROUPINFO("PIT_ANG_MAX", 4, AP_MotorsTri_M22, _pitch_angle_max, 180.0f),
-
-    // @Param: ROL_ANG_MAX
-    // @DisplayName: roll 舵机最大角度
-    // @Description: 左右臂 roll 舵机允许的最大倾转角（度）
-    // @Range: 0 90
-    // @Units: deg
-    // @User: Standard
-    AP_GROUPINFO("ROL_ANG_MAX", 5, AP_MotorsTri_M22, _roll_angle_max, 90.0f),
+    // 4、5、11~19、22~25 原来是变姿和关节参数（PIT_ANG_MAX、ROL_ANG_MAX、SVO_xx_REV、
+    // PIT_OFF_MAX、TILT_EN、FORW_FACT、SVO_xx_OFF、LAT_FACT、LAT_ENABLE），已搬到 TTLT_，编号不要再用
 
     // @Param: TILT_YAW_FAC
     // @DisplayName: 偏航力矩因子
@@ -65,86 +52,6 @@ const AP_Param::GroupInfo AP_MotorsTri_M22::var_info[] = {
     // @Range: 0.0 1.0
     // @User: Advanced
     AP_GROUPINFO("TILT_YAW_FAC", 8, AP_MotorsTri_M22, _yaw_torque_factor, 1.0f),
-
-    // @Param: SVO_RP_REV
-    // @DisplayName: 右 pitch 舵机反向
-    // @Values: 0:Normal, 1:Reversed
-    // @User: Advanced
-    AP_GROUPINFO("SVO_RP_REV", 11, AP_MotorsTri_M22, _servo_rev[R_PITCH], 0),
-
-    // @Param: SVO_RR_REV
-    // @DisplayName: 右 roll 舵机反向
-    // @Values: 0:Normal, 1:Reversed
-    // @User: Advanced
-    AP_GROUPINFO("SVO_RR_REV", 12, AP_MotorsTri_M22, _servo_rev[R_ROLL], 0),
-
-    // @Param: SVO_LP_REV
-    // @DisplayName: 左 pitch 舵机反向
-    // @Values: 0:Normal, 1:Reversed
-    // @User: Advanced
-    AP_GROUPINFO("SVO_LP_REV", 13, AP_MotorsTri_M22, _servo_rev[L_PITCH], 0),
-
-    // @Param: SVO_LR_REV
-    // @DisplayName: 左 roll 舵机反向
-    // @Values: 0:Normal, 1:Reversed
-    // @User: Advanced
-    AP_GROUPINFO("SVO_LR_REV", 24, AP_MotorsTri_M22, _servo_rev[L_ROLL], 0),
-
-    // @Param: PIT_OFF_MAX
-    // @DisplayName: 最大俯仰姿态偏置（RC7）
-    // @Description: RC7 指令的最大俯仰姿态偏置（度）
-    // @Range: 0 45
-    // @Units: deg
-    // @User: Advanced
-    AP_GROUPINFO("PIT_OFF_MAX", 14, AP_MotorsTri_M22, _tilt_pitch_off_max_deg, 20.0f),
-
-    // @Param: TILT_EN
-    // @DisplayName: 定点变姿使能
-    // @Values: 0:Disable, 1:Enable
-    // @User: Advanced
-    AP_GROUPINFO("TILT_EN", 15, AP_MotorsTri_M22, _tilt_enable, 1),
-
-    // @Param: FORW_FACT
-    // @DisplayName: 前向力系数
-    // @Range: 0.0 1.0
-    // @User: Advanced
-    AP_GROUPINFO("FORW_FACT", 16, AP_MotorsTri_M22, _forward_factor, 1.0f),
-
-    // @Param: SVO_RP_OFF
-    // @DisplayName: 右 pitch 舵机零位偏置
-    // @Description: 单位厘度
-    // @User: Advanced
-    AP_GROUPINFO("SVO_RP_OFF", 17, AP_MotorsTri_M22, _servo_offset[R_PITCH], 0),
-
-    // @Param: SVO_RR_OFF
-    // @DisplayName: 右 roll 舵机零位偏置
-    // @Description: 单位厘度
-    // @User: Advanced
-    AP_GROUPINFO("SVO_RR_OFF", 18, AP_MotorsTri_M22, _servo_offset[R_ROLL], 0),
-
-    // @Param: SVO_LP_OFF
-    // @DisplayName: 左 pitch 舵机零位偏置
-    // @Description: 单位厘度
-    // @User: Advanced
-    AP_GROUPINFO("SVO_LP_OFF", 19, AP_MotorsTri_M22, _servo_offset[L_PITCH], 0),
-
-    // @Param: SVO_LR_OFF
-    // @DisplayName: 左 roll 舵机零位偏置
-    // @Description: 单位厘度
-    // @User: Advanced
-    AP_GROUPINFO("SVO_LR_OFF", 25, AP_MotorsTri_M22, _servo_offset[L_ROLL], 0),
-
-    // @Param: LAT_FACT
-    // @DisplayName: 侧向力系数
-    // @Range: 0.0 1.0
-    // @User: Advanced
-    AP_GROUPINFO("LAT_FACT", 22, AP_MotorsTri_M22, _lateral_factor, 1.0f),
-
-    // @Param: LAT_ENABLE
-    // @DisplayName: 侧向力使能
-    // @Values: 0:Disable, 1:Enable
-    // @User: Advanced
-    AP_GROUPINFO("LAT_ENABLE", 23, AP_MotorsTri_M22, _lateral_enable, 1),
 
     // @Param: REAR_REV
     // @DisplayName: 后桨可正反转
@@ -285,9 +192,15 @@ bool AP_MotorsTri_M22::arming_checks(size_t buflen, char *buffer) const
         return false;
     }
 
+    // 变姿和关节参数（TTLT_）必须已接上
+    if (_tp == nullptr) {
+        hal.util->snprintf(buffer, buflen, "TRI_M22: tilt params not set");
+        return false;
+    }
+
     // 角度限幅必须在物理范围内
-    const float pit_max = _pitch_angle_max;
-    const float rol_max = _roll_angle_max;
+    const float pit_max = _tp->jnt_pit_max;
+    const float rol_max = _tp->jnt_rol_max;
     if (pit_max < 0.0f || pit_max > AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX ||
         rol_max < 0.0f || rol_max > AP_MOTORS_TRI_M22_ROLL_ANGLE_MAX) {
         hal.util->snprintf(buffer, buflen, "TRI_M22: Invalid angle limits");
@@ -302,7 +215,7 @@ bool AP_MotorsTri_M22::arming_checks(size_t buflen, char *buffer) const
 // SECTION 3: servoOutput / output_to_motors / thrust_compensation / set_roll_pitch
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// 输出一路倾转舵机：svo_out_cd 为厘度，SVO_xx_REV 为 1 时取反，再加零位偏置
+// 输出一路倾转舵机：svo_out_cd 为厘度，TTLT_SVO_xx_REV 为 1 时取反，再加零位偏置 TTLT_SVO_xx_OFF
 void AP_MotorsTri_M22::servoOutput(enum TiltIndex servo_index, float svo_out_cd)
 {
     SRV_Channel::Function func;
@@ -322,8 +235,12 @@ void AP_MotorsTri_M22::servoOutput(enum TiltIndex servo_index, float svo_out_cd)
     default:
         return;
     }
-    const float sign = (_servo_rev[servo_index].get() != 0) ? -1.0f : 1.0f;
-    SRV_Channels::set_output_scaled(func, sign * svo_out_cd + _servo_offset[servo_index].get());
+    if (_tp == nullptr) {
+        SRV_Channels::set_output_scaled(func, 0);
+        return;
+    }
+    const float sign = (_tp->svo_rev[servo_index].get() != 0) ? -1.0f : 1.0f;
+    SRV_Channels::set_output_scaled(func, sign * svo_out_cd + _tp->svo_off[servo_index].get());
 }
 
 // output_to_motors - 发送电机与舵机指令
@@ -393,8 +310,8 @@ void AP_MotorsTri_M22::output_to_motors()
     }
 
     // 倾转舵机：pitch 和 roll 各按自己的限幅，换成厘度输出
-    const float pit_lim = constrain_float(_pitch_angle_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX));
-    const float rol_lim = constrain_float(_roll_angle_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_ROLL_ANGLE_MAX));
+    const float pit_lim = (_tp != nullptr) ? constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX)) : 0.0f;
+    const float rol_lim = (_tp != nullptr) ? constrain_float(_tp->jnt_rol_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_ROLL_ANGLE_MAX)) : 0.0f;
     servoOutput(R_PITCH, constrain_float(degrees(_tilt_angle_rad[R_PITCH]), -pit_lim, pit_lim) * 100.0f);
     servoOutput(R_ROLL,  constrain_float(degrees(_tilt_angle_rad[R_ROLL]),  -rol_lim, rol_lim) * 100.0f);
     servoOutput(L_PITCH, constrain_float(degrees(_tilt_angle_rad[L_PITCH]), -pit_lim, pit_lim) * 100.0f);
@@ -520,8 +437,8 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
 
     // 倾转角：pitch 反向补偿机体俯仰，前向力叠加在 pitch 上；侧向力靠 roll，左右同号（前右下系，roll 绕机体 +X 为正）
     const float pitch_comp = (get_tilt_enable() != 0) ? -radians(AP::ins().get_imu_pitch_rot_deg()) : 0.0f;
-    const float forward = (get_tilt_enable() != 0) ? _forward_in * _forward_factor : 0.0f;
-    const float lateral = (_lateral_enable == 1) ? _lateral_in * _lateral_factor : 0.0f;
+    const float forward = (get_tilt_enable() != 0) ? _forward_in * _tp->fwd_fact : 0.0f;
+    const float lateral = (get_lateral_enable() == 1) ? _lateral_in * _tp->lat_fact : 0.0f;
     _tilt_angle_rad[R_PITCH] = pitch_comp - forward;
     _tilt_angle_rad[L_PITCH] = pitch_comp - forward;
     _tilt_angle_rad[R_ROLL]  = lateral;

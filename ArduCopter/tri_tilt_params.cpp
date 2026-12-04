@@ -27,6 +27,114 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("BIAS_ROT", 30, TriTiltState, bias_rot, 1),
 
+    // @Param: ENABLE
+    // @DisplayName: M22 tilt enable
+    // @Description: Enable fixed-point tilting: the pitch joints compensate the pitch offset and the attitude controller's forward thrust is applied. When 0 the pitch offset state machine does not run. Was MOT_TILT_EN.
+    // @Values: 0:Disabled,1:Enabled
+    // @User: Standard
+    AP_GROUPINFO("ENABLE", 3, TriTiltState, m22.enable, 1),
+
+    // @Param: PIT_MAX
+    // @DisplayName: M22 max pitch offset
+    // @Description: Largest pitch offset (virtual frame angle) the stick or MAV_CMD_USER_1 can command, both directions. Values above 90 are treated as 90. Was MOT_PIT_OFF_MAX.
+    // @Units: deg
+    // @Range: 0 90
+    // @User: Standard
+    AP_GROUPINFO("PIT_MAX", 4, TriTiltState, m22.pit_max, 20.0f),
+
+    // @Param: FWD_FACT
+    // @DisplayName: M22 forward thrust factor
+    // @Description: Scale of the attitude controller's forward thrust input applied to the pitch joints. Was MOT_FORW_FACT.
+    // @Range: 0.0 1.0
+    // @User: Advanced
+    AP_GROUPINFO("FWD_FACT", 5, TriTiltState, m22.fwd_fact, 1.0f),
+
+    // @Param: LAT_EN
+    // @DisplayName: M22 lateral thrust enable
+    // @Description: Apply the attitude controller's lateral thrust input through the roll joints. Was MOT_LAT_ENABLE.
+    // @Values: 0:Disabled,1:Enabled
+    // @User: Advanced
+    AP_GROUPINFO("LAT_EN", 6, TriTiltState, m22.lat_en, 1),
+
+    // @Param: LAT_FACT
+    // @DisplayName: M22 lateral thrust factor
+    // @Description: Scale of the attitude controller's lateral thrust input applied to the roll joints. Was MOT_LAT_FACT.
+    // @Range: 0.0 1.0
+    // @User: Advanced
+    AP_GROUPINFO("LAT_FACT", 7, TriTiltState, m22.lat_fact, 1.0f),
+
+    // @Param: JNT_PIT_MAX
+    // @DisplayName: M22 pitch joint limit
+    // @Description: Largest pitch joint angle sent to the joints, both directions. Arming is refused outside 0 to 180. Was MOT_PIT_ANG_MAX.
+    // @Units: deg
+    // @Range: 0 180
+    // @User: Standard
+    AP_GROUPINFO("JNT_PIT_MAX", 8, TriTiltState, m22.jnt_pit_max, 180.0f),
+
+    // @Param: JNT_ROL_MAX
+    // @DisplayName: M22 roll joint limit
+    // @Description: Largest roll joint angle sent to the joints, both directions. Arming is refused outside 0 to 90. Was MOT_ROL_ANG_MAX.
+    // @Units: deg
+    // @Range: 0 90
+    // @User: Standard
+    AP_GROUPINFO("JNT_ROL_MAX", 9, TriTiltState, m22.jnt_rol_max, 90.0f),
+
+    // @Param: SVO_RP_REV
+    // @DisplayName: M22 right pitch joint reverse
+    // @Description: Reverse the right pitch tilt joint command. Applies to both servo PWM and LK CAN joint output. Was MOT_SVO_RP_REV.
+    // @Values: 0:Normal,1:Reversed
+    // @User: Advanced
+    AP_GROUPINFO("SVO_RP_REV", 10, TriTiltState, m22.svo_rev[0], 0),
+
+    // @Param: SVO_RR_REV
+    // @DisplayName: M22 right roll joint reverse
+    // @Description: Reverse the right roll tilt joint command. Applies to both servo PWM and LK CAN joint output. Was MOT_SVO_RR_REV.
+    // @Values: 0:Normal,1:Reversed
+    // @User: Advanced
+    AP_GROUPINFO("SVO_RR_REV", 11, TriTiltState, m22.svo_rev[1], 0),
+
+    // @Param: SVO_LP_REV
+    // @DisplayName: M22 left pitch joint reverse
+    // @Description: Reverse the left pitch tilt joint command. Applies to both servo PWM and LK CAN joint output. Was MOT_SVO_LP_REV.
+    // @Values: 0:Normal,1:Reversed
+    // @User: Advanced
+    AP_GROUPINFO("SVO_LP_REV", 12, TriTiltState, m22.svo_rev[2], 0),
+
+    // @Param: SVO_LR_REV
+    // @DisplayName: M22 left roll joint reverse
+    // @Description: Reverse the left roll tilt joint command. Applies to both servo PWM and LK CAN joint output. Was MOT_SVO_LR_REV.
+    // @Values: 0:Normal,1:Reversed
+    // @User: Advanced
+    AP_GROUPINFO("SVO_LR_REV", 13, TriTiltState, m22.svo_rev[3], 0),
+
+    // @Param: SVO_RP_OFF
+    // @DisplayName: M22 right pitch joint zero offset
+    // @Description: Added to the right pitch tilt joint command after reversing. Applies to both servo PWM and LK CAN joint output. Was MOT_SVO_RP_OFF.
+    // @Units: cdeg
+    // @User: Advanced
+    AP_GROUPINFO("SVO_RP_OFF", 14, TriTiltState, m22.svo_off[0], 0),
+
+    // @Param: SVO_RR_OFF
+    // @DisplayName: M22 right roll joint zero offset
+    // @Description: Added to the right roll tilt joint command after reversing. Applies to both servo PWM and LK CAN joint output. Was MOT_SVO_RR_OFF.
+    // @Units: cdeg
+    // @User: Advanced
+    AP_GROUPINFO("SVO_RR_OFF", 15, TriTiltState, m22.svo_off[1], 0),
+
+    // @Param: SVO_LP_OFF
+    // @DisplayName: M22 left pitch joint zero offset
+    // @Description: Added to the left pitch tilt joint command after reversing. Applies to both servo PWM and LK CAN joint output. Was MOT_SVO_LP_OFF.
+    // @Units: cdeg
+    // @User: Advanced
+    AP_GROUPINFO("SVO_LP_OFF", 16, TriTiltState, m22.svo_off[2], 0),
+
+    // @Param: SVO_LR_OFF
+    // @DisplayName: M22 left roll joint zero offset
+    // @Description: Added to the left roll tilt joint command after reversing. Applies to both servo PWM and LK CAN joint output. Was MOT_SVO_LR_OFF.
+    // @Units: cdeg
+    // @User: Advanced
+    AP_GROUPINFO("SVO_LR_OFF", 17, TriTiltState, m22.svo_off[3], 0),
+
     AP_GROUPEND
 };
 

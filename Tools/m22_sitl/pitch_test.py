@@ -343,7 +343,7 @@ def save(summary, abort):
 # 主流程
 # ---------------------------------------------------------------------------
 # 1. 参数（run.sh 每次用 -w 清空 eeprom，所以每次都要设）
-for n, v in (('RC8_OPTION', 221), ('RC9_OPTION', 222), ('MOT_PIT_OFF_MAX', 90)):
+for n, v in (('RC8_OPTION', 221), ('RC9_OPTION', 222), ('TTLT_PIT_MAX', 90)):
     print('%s -> %s' % (n, setp(n, v)))
 for kv in args.param:
     n, v = kv.split('=', 1)

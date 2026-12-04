@@ -10,6 +10,7 @@
 #include <AP_Math/AP_Math.h>
 #include <SRV_Channel/SRV_Channel.h>
 #include "AP_MotorsMatrix.h"
+#include "AP_MotorsTri_M22_TiltParams.h"
 
 // 倾转舵机默认输出口，可用 SERVOx_FUNCTION 覆盖
 // 专用功能号（SRV_Channel.h 中 190-193）：右 pitch=k_m22_rightPitch，右 roll=k_m22_rightRoll，
@@ -64,9 +65,12 @@ public:
 
     // 与 AP_MotorsTri_Tilt 相同的接口，6DoF 姿态控制器和 tritilt_update() 通过它们工作
     void set_roll_pitch(float roll_deg, float pitch_deg) override;
-    virtual int8_t get_tilt_enable() override { return _tilt_enable.get(); }
-    virtual int8_t get_lateral_enable() override { return _lateral_enable.get(); }
-    virtual float get_tilt_max_deg() override { return _tilt_pitch_off_max_deg.get(); }
+    virtual int8_t get_tilt_enable() override { return (_tp != nullptr) ? _tp->enable.get() : 0; }
+    virtual int8_t get_lateral_enable() override { return (_tp != nullptr) ? _tp->lat_en.get() : 0; }
+    virtual float get_tilt_max_deg() override { return (_tp != nullptr) ? _tp->pit_max.get() : 0.0f; }
+
+    // 变姿和关节参数（TTLT_ 组，归 Copter 所有）。分配电机后马上设置；没设置时不允许解锁
+    void set_tilt_params(const AP_MotorsTri_M22_TiltParams *tp) { _tp = tp; }
     float get_est_body_x_thrust_ratio() const override { return _est_body_x_thrust_ratio; }
 
     // 输出一路倾转舵机，svo_out_cd 单位厘度，内部处理反向和零位偏置
@@ -89,18 +93,12 @@ protected:
 
 private:
 
-    // 参数
-    AP_Float _pitch_angle_max;        // pitch 舵机角度限幅（度）
-    AP_Float _roll_angle_max;         // roll 舵机角度限幅（度）
+    // MOT_ 参数（电机混控）
     AP_Float _yaw_torque_factor;      // 共轴差速偏航系数
-    AP_Int8  _servo_rev[TiltIndex_COUNT];   // 4 路舵机反向（0 正常，1 反向）
-    AP_Float _servo_offset[TiltIndex_COUNT]; // 4 路舵机零位偏置（厘度）
-    AP_Float _tilt_pitch_off_max_deg; // RC7 最大俯仰偏置（度）
-    AP_Int8  _tilt_enable;            // 定点变姿总开关
-    AP_Int8  _lateral_enable;         // 侧向力开关
-    AP_Float _forward_factor;         // 前向力系数
-    AP_Float _lateral_factor;         // 侧向力系数
     AP_Int8  _rear_reversible;        // 后桨是否按可正反转输出（1 是，PWM 1500 停转）
+
+    // TTLT_ 参数（变姿和关节），见 AP_MotorsTri_M22_TiltParams.h
+    const AP_MotorsTri_M22_TiltParams *_tp = nullptr;
 
     // 计算结果
     float _thrust[MotorIndex_COUNT];          // 4 个共轴电机 0..1；后桨为 -1..1

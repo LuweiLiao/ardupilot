@@ -390,7 +390,14 @@ void Copter::allocate_motors(void)
 #if AP_MOTORS_TRI_M22_ENABLED
             // FRAME_TYPE selects the M22 tilt tricopter backend while keeping FRAME_CLASS=TRI
             if ((AP_Motors::motor_frame_type)g.frame_type.get() == AP_Motors::MOTOR_FRAME_TYPE_TRI_M22) {
-                motors = NEW_NOTHROW AP_MotorsTri_M22(copter.scheduler.get_loop_rate_hz());
+                AP_MotorsTri_M22 *m22_motors = NEW_NOTHROW AP_MotorsTri_M22(copter.scheduler.get_loop_rate_hz());
+#if AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+                // tilt and joint parameters live in TTLT_ (ArduCopter/tri_tilt_params.cpp)
+                if (m22_motors != nullptr) {
+                    m22_motors->set_tilt_params(&_tritilt.m22);
+                }
+#endif
+                motors = m22_motors;
                 motors_var_info = AP_MotorsTri_M22::var_info;
                 AP_Param::set_frame_type_flags(AP_PARAM_FRAME_TRICOPTER);
                 break;

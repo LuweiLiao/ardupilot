@@ -2,8 +2,8 @@
 # Use: sim_vehicle.py -v ArduCopter -f gazebo-m22 --console
 FRAME_CLASS 7
 FRAME_TYPE 24
-MOT_TILT_EN 1
-MOT_LAT_ENABLE 1
+TTLT_ENABLE 1
+TTLT_LAT_EN 1
 
 # Outputs: SERVO1-5 are Motor1-5 by default:
 #   1 right-up, 2 right-down, 3 left-up, 4 left-down, 5 rear (3D, 1500 = stopped)
@@ -31,7 +31,7 @@ SERVO9_TRIM 1500
 
 # Sign convention: FRD body frame, pitch positive about body +Y (right) on both arms, roll positive about body +X.
 # The Gazebo joint axes follow it (pitch 0 -1 0, roll 1 0 0), so no servo needs reversing.
-MOT_SVO_LP_REV 0
+TTLT_SVO_LP_REV 0
 
 # Gazebo 模型前桨 motorConstant 3.9e-5（悬停约 PWM 1500），是原来（1.199e-5）的 3.25 倍。
 # 滚转和偏航由前桨出力，速率 PID 按 1/3.25 缩小；俯仰由后桨出力，后桨没变，沿用 copter.parm
