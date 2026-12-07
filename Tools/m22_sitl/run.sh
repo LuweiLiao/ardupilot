@@ -42,7 +42,8 @@ elif [ "$M22_LK_TRANSPORT" = "socketcan" ]; then
     fi
     # SITL 用的接口名固定是 vcan0，没有就建
     if ! ip link show vcan0 >/dev/null 2>&1; then
-        sudo -n modprobe vcan && sudo -n ip link add dev vcan0 type vcan || {
+        # 模块已加载（例如 mech 宿主机开机自动加载，容器里没有 modprobe）就不再加载
+        { [ -d /sys/module/vcan ] || sudo -n modprobe vcan; } && sudo -n ip link add dev vcan0 type vcan || {
             echo "建 vcan0 失败（需要 sudo）：sudo ip link add dev vcan0 type vcan && sudo ip link set vcan0 up" >&2
             exit 1
         }
