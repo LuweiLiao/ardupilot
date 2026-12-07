@@ -353,6 +353,11 @@ private:
     float    _lqr_entry_speed{0.0f};        // 切入 LQR 时的轮速，用于判断过零
     LowPassFilterFloat _lqr_rate_lpf;       // LQR 用俯仰角速度低通
     LowPassFilterFloat _accel_ff_lpf;       // 目标轮速加速度前馈低通
+    LowPassFilterFloat _leg_pt_lpf;         // 腿部俯仰目标低通，消除串级<->LQR切换阶跃反甩
+    LowPassFilterFloat _leg_out_lpf;        // 腿部俯仰平衡输出低通
+    LowPassFilterFloat _leg_height_lpf;     // CH7 手动腿高输出低通，升降更顺滑
+    float    _leg_height_smooth_pwm{0.0f};  // 平滑后的手动腿高 PWM
+    bool     _leg_height_smooth_init{false};
     float    _speed_error_integral;   // 速度环积分项状态
     float    _speed_output;           // 速度环输出，单位为目标俯仰角 (rad)
     float    _angle_output;           // 俯仰环输出，单位为等效目标轮速 (rad/s)

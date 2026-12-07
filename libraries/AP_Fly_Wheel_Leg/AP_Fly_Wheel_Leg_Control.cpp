@@ -50,6 +50,8 @@ void AP_Fly_Wheel_Leg::reset_controllers()
     }
     _leg_balance_pwm = 0.0f;
     _leg_pid_saturated_last = false;
+    _leg_pt_lpf.reset(0.0f);
+    _leg_out_lpf.reset(0.0f);
     _roll_balance_pwm = 0.0f;
     _roll_pid_saturated_last = false;
     pitch_target = 0.0f;
@@ -304,6 +306,7 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         _ctrl_params.balance.speed_pid.reset_I();
         active_pitch_rate_pid.reset_I();
         _speed_output  = 0.0f;
+        pitch_target   = radians(_ctrl_params.lqr.pitch_ofs.get());
         // 最终轮速命令 = 目标轮速前馈 + _angle_output，因此这里扣除前馈
         _angle_output  = _lqr_wheel_cmd - wheel_speed_target;
     } else {
@@ -363,13 +366,45 @@ void AP_Fly_Wheel_Leg::update_balance_controller(float pitch_rad, float pitch_ra
         const float leg_pwm_max = MAX(0.0f, _ctrl_params.leg.balance_pwm_max.get());
         const int8_t leg_dir = (_ctrl_params.leg.balance_dir.get() < 0) ? -1 : 1;
         const bool leg_hold_integrator = hold_integrator || _leg_pid_saturated_last;
-        const float leg_pid_out = _ctrl_params.leg.leg_pid.update_all(pitch_target, pitch_rad, safe_dt, leg_hold_integrator);
-        const float leg_pwm_unclamped = leg_mix_gain * (float)leg_dir * leg_pid_out;
-        _leg_balance_pwm = constrain_float(leg_pwm_unclamped, -leg_pwm_max, leg_pwm_max);
+        // 对 pitch_target 做 2.5Hz 平滑，消除串级<->LQR 切换瞬间的目标阶跃反甩；
+        // 车身实际倾角 pitch_rad 仍无延迟进入反馈，保证抗扰响应。
+        _leg_pt_lpf.set_cutoff_frequency(2.5f);
+        const float smooth_leg_pt = _leg_pt_lpf.apply(pitch_target, safe_dt);
+        const float leg_pid_out = _ctrl_params.leg.leg_pid.update_all(smooth_leg_pt, pitch_rad, safe_dt, leg_hold_integrator);
+        // 摆腿前馈：加速时(wheel_speed_target_accel>0)与前倾目标同号(-accel_ff*a)，
+        // 刹车/滞后时(wheel_speed - target > 0)向轮子前摆移重心(+spd_ff*err)，统一由 leg_dir 映射物理方向。
+        const float leg_acc_ff = -_ctrl_params.leg.accel_ff.get() * wheel_speed_target_accel;
+        const float leg_spd_ff = _ctrl_params.leg.speed_err_ff.get() * (wheel_speed_rad_s - wheel_speed_target);
+        const float leg_pwm_raw = (float)leg_dir * (leg_mix_gain * leg_pid_out + leg_acc_ff + leg_spd_ff);
+        const float leg_lpf_hz = MAX(0.0f, _ctrl_params.leg.out_lpf_hz.get());
+        float leg_pwm_unclamped = leg_pwm_raw;
+        if (leg_lpf_hz > 0.0f) {
+            _leg_out_lpf.set_cutoff_frequency(leg_lpf_hz);
+            leg_pwm_unclamped = _leg_out_lpf.apply(leg_pwm_raw, safe_dt);
+        } else {
+            _leg_out_lpf.reset(leg_pwm_raw);
+        }
+        // 连续微小死区（1.5us），匹配 LD-60MG 3us 硬件死区，消除静站时 1us 来回跳动
+        constexpr float FWL_LEG_DEADBAND_US = 1.5f;
+        if (fabsf(leg_pwm_unclamped) <= FWL_LEG_DEADBAND_US) {
+            leg_pwm_unclamped = 0.0f;
+        } else {
+            leg_pwm_unclamped -= copysignf(FWL_LEG_DEADBAND_US, leg_pwm_unclamped);
+        }
+        const float leg_target_clamped = constrain_float(leg_pwm_unclamped, -leg_pwm_max, leg_pwm_max);
+        const float leg_slew = MAX(0.0f, _ctrl_params.leg.slew_rate.get());
+        if (is_positive(leg_slew)) {
+            const float max_step = leg_slew * safe_dt;
+            _leg_balance_pwm += constrain_float(leg_target_clamped - _leg_balance_pwm, -max_step, max_step);
+        } else {
+            _leg_balance_pwm = leg_target_clamped;
+        }
         _leg_pid_saturated_last = fabsf(leg_pwm_unclamped) >= leg_pwm_max;
     } else {
         _leg_balance_pwm = 0.0f;
         _leg_pid_saturated_last = false;
+        _leg_pt_lpf.reset(0.0f);
+        _leg_out_lpf.reset(0.0f);
         _ctrl_params.leg.leg_pid.reset_I();
         _ctrl_params.leg.leg_pid.reset_filter();
     }
@@ -633,8 +668,11 @@ bool AP_Fly_Wheel_Leg::get_radio_balance_mix_enabled() const
     }
 
     const int8_t mix_channel = _channel_params.balance_mix_channel.get();
-    if (mix_channel <= 0) {
+    if (mix_channel < 0) {
         return false;
+    }
+    if (mix_channel == 0) {
+        return true;
     }
     return read_rc_pwm(mix_channel, 1000) > 1700;
 }

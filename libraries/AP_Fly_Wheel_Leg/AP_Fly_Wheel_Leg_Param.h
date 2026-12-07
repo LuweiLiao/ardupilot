@@ -195,10 +195,14 @@ public:
     AP_Float mix_ratio;
     AP_Int8  balance_dir;
     AP_Int8  right_lift_dir;
+    AP_Float accel_ff;      // 目标轮速加速度 -> 摆腿移重心前馈 (us per rad/s^2)
+    AP_Float speed_err_ff;  // 轮速误差 (ω - ω_t) -> 摆腿前馈，辅助加速和 LQR 刹车 (us per rad/s)
+    AP_Float out_lpf_hz;    // 腿部俯仰输出低通截止频率 (Hz)，0=不滤波
+    AP_Float slew_rate;     // 腿部俯仰输出斜率限制 (us/s)，防舵机瞬时猛甩，0=不限速
 
     AC_PID leg_pid {
         AC_PID::Defaults {
-            .p         = 0.0f,
+            .p         = 1000.0f,
             .i         = 0.0f,
             .d         = 0.0f,
             .ff        = 0.0f,

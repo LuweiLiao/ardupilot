@@ -56,9 +56,10 @@ FWL_BAL_SPD_FLTD 10
 FWL_BAL_SPD_FLTE 20
 FWL_BAL_SPD_LIM  18.0
 FWL_BAL_SPD_SLEW 10.0
-# 实车固化的加速度前馈和 LQR 混合模式不适用 Gazebo 扭矩轮，SITL 保持关闭
+# 实车固化的加速度前馈、LQR 混合模式和腿部俯仰混控不适用 Gazebo 扭矩轮，SITL 保持关闭
 FWL_BAL_ACC_FF   0
 FWL_LQR_MODE     0
+FWL_CH_MIX_CH    -1
 # ASP(Ground 解锁后实际生效的轮平衡环)已按 Gazebo 轮子重调:
 # Gazebo 轮通道是纯扭矩执行器((pwm-1500)/500*12.5N), 真机 Damiao 是速度伺服,
 # 真机小 RAT_P 的"伺服自带阻尼"在仿真中不存在, 须由 RAT_P 显式提供

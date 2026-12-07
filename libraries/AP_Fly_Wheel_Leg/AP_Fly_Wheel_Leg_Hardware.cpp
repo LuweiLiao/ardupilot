@@ -234,7 +234,23 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
         return;
     }
 
-    const float  height_pwm_cmd = get_ground_jump_height_target(get_radio_height_target());
+    // 手动 CH7 腿高加一阶低通（3Hz）和斜率限制（350us/s），消除拨杆/旋钮升降顿挫；
+    // 跳跃状态机在 get_ground_jump_height_target 内部直接输出目标 PWM，不受此平滑拖慢。
+    const float raw_radio_height = get_radio_height_target();
+    if (!_leg_height_smooth_init) {
+        _leg_height_lpf.reset(raw_radio_height);
+        _leg_height_smooth_pwm  = raw_radio_height;
+        _leg_height_smooth_init = true;
+    } else {
+        constexpr float FWL_LEG_HEIGHT_DT_S     = 0.0025f; // 400Hz 快循环
+        constexpr float FWL_LEG_HEIGHT_LPF_HZ   = 3.0f;
+        constexpr float FWL_LEG_HEIGHT_SLEW_UPS = 350.0f;
+        _leg_height_lpf.set_cutoff_frequency(FWL_LEG_HEIGHT_LPF_HZ);
+        const float filt_h = _leg_height_lpf.apply(raw_radio_height, FWL_LEG_HEIGHT_DT_S);
+        const float max_dh = FWL_LEG_HEIGHT_SLEW_UPS * FWL_LEG_HEIGHT_DT_S;
+        _leg_height_smooth_pwm += constrain_float(filt_h - _leg_height_smooth_pwm, -max_dh, max_dh);
+    }
+    const float  height_pwm_cmd = get_ground_jump_height_target(_leg_height_smooth_pwm);
     _leg_height_target_pwm      = height_pwm_cmd;
     const float  height_travel  = height_pwm_cmd - (float)FWL_LEG_PWM_LOW_SIDE_MIN;
     const int8_t servo_l_dir    = (_sys_params.SERVO_L_DIR.get() < 0) ? -1 : 1;
@@ -256,28 +272,34 @@ void AP_Fly_Wheel_Leg::write_leg_pwm_outputs()
 
     const float left_height_travel  = height_travel + _roll_balance_pwm;
     const float right_height_travel = height_travel - _roll_balance_pwm;
+    const float left_lb_base = high_side_pwm_from_height(left_height_travel, servo_l_dir, (float)_sys_params.SERVO_L_OFS.get());
+    const float left_lf_base = low_side_pwm_from_height(left_height_travel, servo_l_dir, (float)_sys_params.SERVO_L_OFS.get());
     // 腿部 pitch 平衡在左右腿上反向叠加；高度仍保持前后主动杆镜像混控。
-    const float lb_pwm       = high_side_pwm_from_height(left_height_travel, servo_l_dir, (float)_sys_params.SERVO_L_OFS.get()) + _leg_balance_pwm;
-    const float lf_pwm       = low_side_pwm_from_height(left_height_travel, servo_l_dir, (float)_sys_params.SERVO_L_OFS.get()) + _leg_balance_pwm;
-    const float left_lb_out  = (float)clamp_high_side_pwm(lb_pwm);
-    const float left_lf_out  = (float)clamp_low_side_pwm(lf_pwm);
-    const float left_cap_pwm = MAX(left_lb_out, left_lf_out);
+    const float lb_pwm       = left_lb_base + _leg_balance_pwm;
+    const float lf_pwm       = left_lf_base + _leg_balance_pwm;
+    const float left_lb_out  = constrain_float(lb_pwm, (float)FWL_LEG_PWM_HIGH_SIDE_MIN, (float)FWL_LEG_PWM_HIGH_SIDE_MAX);
+    const float left_lf_out  = constrain_float(lf_pwm, (float)FWL_LEG_PWM_LOW_SIDE_MIN, (float)FWL_LEG_PWM_LOW_SIDE_MAX);
 
     // RLFT：在方向校正后的 rf(高侧)上减去 (RLFT-1500)，rb(低侧) 与 rf 关于 1500 镜像。
+    // 右腿高度上限仅在叠加 _leg_balance_pwm 前约束 RLFT；若拿已加 _leg_balance_pwm 的左腿去卡右腿，
+    // _leg_balance_pwm < 0 时 rb 会被错误截断到低值，导致右腿下蹲而非与左腿对称前后摆动。
     const float rf_base_pwm = high_side_pwm_from_height(right_height_travel, servo_r_dir, (float)_sys_params.SERVO_R_OFS.get());
     _right_leg_lift_pwm     = get_radio_right_leg_lift_offset_pwm();
-    const float rf_lift_pwm = rf_base_pwm - _right_leg_lift_pwm;
-    const float rf_out_pwm  = rf_lift_pwm - _leg_balance_pwm;
-    const float rb_out_pwm  = (float)(2U * FWL_LEG_HEIGHT_MIRROR_CTR) - rf_lift_pwm - _leg_balance_pwm;
+    float rf_lift_pwm       = rf_base_pwm - _right_leg_lift_pwm;
+    float rb_lift_pwm       = (float)(2U * FWL_LEG_HEIGHT_MIRROR_CTR) - rf_lift_pwm;
+    if (!is_zero(_right_leg_lift_pwm)) {
+        const float left_base_cap = MAX((float)clamp_high_side_pwm(left_lb_base),
+                                        (float)clamp_low_side_pwm(left_lf_base));
+        rf_lift_pwm = MIN(rf_lift_pwm, left_base_cap);
+        rb_lift_pwm = MIN(rb_lift_pwm, left_base_cap);
+    }
+    const float rf_out_pwm  = constrain_float(rf_lift_pwm - _leg_balance_pwm, (float)FWL_LEG_PWM_HIGH_SIDE_MIN, (float)FWL_LEG_PWM_HIGH_SIDE_MAX);
+    const float rb_out_pwm  = constrain_float(rb_lift_pwm - _leg_balance_pwm, (float)FWL_LEG_PWM_LOW_SIDE_MIN, (float)FWL_LEG_PWM_LOW_SIDE_MAX);
 
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, (uint16_t)(left_lb_out + _sys_params.SERVO_LB_OFS.get()));
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, (uint16_t)(left_lf_out + _sys_params.SERVO_LF_OFS.get()));
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb,
-                                 clamp_right_leg_pwm(rb_out_pwm, left_cap_pwm, (float)FWL_LEG_PWM_LOW_SIDE_MIN, (float)FWL_LEG_PWM_LOW_SIDE_MAX)
-                                 + _sys_params.SERVO_RB_OFS.get());
-    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf,
-                                 clamp_right_leg_pwm(rf_out_pwm, left_cap_pwm, (float)FWL_LEG_PWM_HIGH_SIDE_MIN, (float)FWL_LEG_PWM_HIGH_SIDE_MAX)
-                                 + _sys_params.SERVO_RF_OFS.get());
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lb, (uint16_t)lrintf(left_lb_out + _sys_params.SERVO_LB_OFS.get()));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_lf, (uint16_t)lrintf(left_lf_out + _sys_params.SERVO_LF_OFS.get()));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rb, (uint16_t)lrintf(rb_out_pwm + _sys_params.SERVO_RB_OFS.get()));
+    SRV_Channels::set_output_pwm(SRV_Channel::k_flywheel_leg_rf, (uint16_t)lrintf(rf_out_pwm + _sys_params.SERVO_RF_OFS.get()));
 }
 
 void AP_Fly_Wheel_Leg::send_wheel_outputs(bool wheel_output_enabled)

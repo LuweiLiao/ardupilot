@@ -60,10 +60,10 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_BAL_Params::var_info[] = {
     // @Units: rad/s/s
     AP_GROUPINFO("SPD_SLEW", 6, AP_Fly_Wheel_Leg_BAL_Params, speed_slew_rate, 15.0f),
     // @Description: 目标轮速加速度到俯仰目标的前馈增益。打杆加减速时直接给出所需倾角，
-    // @Description: 不必等速度误差积累后再前倾，缩短起步和刹车滞后；0=关闭。实车 0.3（0.45 起出现约 1Hz 前后晃）
+    // @Description: 不必等速度误差积累后再前倾，缩短起步和刹车滞后；0=关闭。腿部协同平衡下实车 0.1
     // @Range: 0 2
     // @Units: deg/(rad/s/s)
-    AP_GROUPINFO("ACC_FF", 7, AP_Fly_Wheel_Leg_BAL_Params, accel_pitch_ff, 0.3f),
+    AP_GROUPINFO("ACC_FF", 7, AP_Fly_Wheel_Leg_BAL_Params, accel_pitch_ff, 0.1f),
     // @Description: 加速度前馈低通截止频率。斜坡起止时前馈是阶跃，直接给到俯仰目标会激起前后摆，
     // @Description: 低通后倾角目标平滑建立和撤除；0=不滤波
     // @Range: 0 20
@@ -122,16 +122,32 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_LEG_Params::var_info[] = {
 
     // @Description: 混控开启时腿部平衡 PWM 修正量绝对值上限
     // @Units: us
-    AP_GROUPINFO("PWM", 2, AP_Fly_Wheel_Leg_LEG_Params, balance_pwm_max, 200.0f),
+    AP_GROUPINFO("PWM", 2, AP_Fly_Wheel_Leg_LEG_Params, balance_pwm_max, 120.0f),
     // @Description: 混控开启时腿部平衡幅度系数，轮部俯仰控制保持完整输出
     // @Range: 0 1
     AP_GROUPINFO("MIX", 3, AP_Fly_Wheel_Leg_LEG_Params, mix_ratio, 0.5f),
     // @Description: 混控开启时腿部平衡方向
     // @Values: -1:Reverse, 1:Normal
-    AP_GROUPINFO("DIR", 4, AP_Fly_Wheel_Leg_LEG_Params, balance_dir, 1),
+    AP_GROUPINFO("DIR", 4, AP_Fly_Wheel_Leg_LEG_Params, balance_dir, -1),
     // @Description: 右腿抬高 PWM 偏移方向(Stop/Ground/Flight)
     // @Values: -1:Reverse, 1:Normal
     AP_GROUPINFO("RLFT_DIR", 5, AP_Fly_Wheel_Leg_LEG_Params, right_lift_dir, 1),
+    // @Description: 目标轮速加速度到腿部摆动的前馈增益；打杆加减速瞬间主动摆腿移重心，0=关闭
+    // @Units: us/(rad/s/s)
+    // @Range: 0 30
+    AP_GROUPINFO("ACC_FF", 6, AP_Fly_Wheel_Leg_LEG_Params, accel_ff, 0.0f),
+    // @Description: 轮速误差(实际-目标)到腿部摆动的前馈增益；加速与 LQR 刹车阶段主动摆腿辅助，0=关闭
+    // @Units: us/(rad/s)
+    // @Range: 0 50
+    AP_GROUPINFO("SPD_FF", 7, AP_Fly_Wheel_Leg_LEG_Params, speed_err_ff, 4.0f),
+    // @Description: 腿部俯仰输出低通截止频率，平滑舵机动作防抖动；0=不滤波
+    // @Units: Hz
+    // @Range: 0 30
+    AP_GROUPINFO("LPF_HZ", 8, AP_Fly_Wheel_Leg_LEG_Params, out_lpf_hz, 5.5f),
+    // @Description: 腿部俯仰输出斜率限制，避免切换或扰动时舵机急甩顿挫；0=不限速
+    // @Units: us/s
+    // @Range: 0 2000
+    AP_GROUPINFO("SLEW", 9, AP_Fly_Wheel_Leg_LEG_Params, slew_rate, 300.0f),
     AP_GROUPEND
 };
 
@@ -411,8 +427,8 @@ const AP_Param::GroupInfo AP_Fly_Wheel_Leg_CHANNEL_Params::var_info[] = {
     // @Description: 总高度通道；PWM 限幅 1400~2000us 直接对应 lb/rf，lf/rb=3000-H（关于1500us镜像）
     AP_GROUPINFO("HEG_CH", 13, AP_Fly_Wheel_Leg_CHANNEL_Params, height_channel, -1),
     AP_GROUPINFO("TUN_CH", 14, AP_Fly_Wheel_Leg_CHANNEL_Params, turn_channel, -1),
-    // @Description: 腿轮平衡混控开关通道；高位(>1700us)开启，低/中位关闭
-    AP_GROUPINFO("MIX_CH", 15, AP_Fly_Wheel_Leg_CHANNEL_Params, balance_mix_channel, -1),
+    // @Description: 腿轮平衡混控开关通道；-1=关闭，0=Ground档常开，>0时该通道高位(>1700us)开启
+    AP_GROUPINFO("MIX_CH", 15, AP_Fly_Wheel_Leg_CHANNEL_Params, balance_mix_channel, 0),
     // @Description: roll_target 遥控输入通道号；设为-1时保持目标滚转角为 0
     AP_GROUPINFO("ROL_CH", 16, AP_Fly_Wheel_Leg_CHANNEL_Params, roll_target_channel, -1),
     // 索引 17 原为 XPOS_CH；Ground Loiter 已移除 X 位置闭环。
