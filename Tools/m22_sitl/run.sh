@@ -81,7 +81,8 @@ cd "$RUN_DIR"
 DEFAULTS="$APM/Tools/autotest/default_params/copter.parm,$APM/Tools/autotest/default_params/gazebo-m22.parm"
 [ -n "$CAN_DEFAULTS" ] && DEFAULTS="$DEFAULTS,$CAN_DEFAULTS"
 [ -n "${EXTRA_DEFAULTS:-}" ] && DEFAULTS="$DEFAULTS,$EXTRA_DEFAULTS"
-setsid "$APM/build/sitl/bin/arducopter" --model gazebo-m22 --speedup 1 -w \
+# 物理模型走官方 SITL JSON 接口（同 sim_vehicle.py -f gazebo-m22 --model JSON），参数文件用 --defaults 给出
+setsid "$APM/build/sitl/bin/arducopter" --model JSON --speedup 1 -w \
     --defaults "$DEFAULTS" \
     --sim-address=127.0.0.1 -I0 > "$RUN_DIR/sitl.log" 2>&1 &
 SITL_PGID=$!

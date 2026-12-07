@@ -1,5 +1,5 @@
 # Gazebo Classic m22_tricopter SITL configuration (AP_MotorsTri_M22)
-# Use: sim_vehicle.py -v ArduCopter -f gazebo-m22 --console
+# Use: sim_vehicle.py -v ArduCopter -f gazebo-m22 --model JSON --console
 FRAME_CLASS 7
 FRAME_TYPE 24
 TTLT_ENABLE 1
@@ -66,6 +66,6 @@ LKJ_ID2 2
 LKJ_ID3 3
 LKJ_ID4 4
 
-# SITL 走官方 JSON 接口（vehicleinfo.json 里 gazebo-m22 的 model 为 JSON，插件 ArduRotorM22Tricopter
-# 自动识别）。JSON 后端会把开机陀螺校准默认关掉，这里打开，和旧 gazebo 接口、真机一样
+# SITL 走官方 JSON 接口（--model JSON，Gazebo 插件 ArduRotorM22Tricopter 自动识别）。
+# JSON 后端会把开机陀螺校准默认关掉，这里打开，和旧 gazebo 接口、真机一样
 INS_GYR_CAL 1

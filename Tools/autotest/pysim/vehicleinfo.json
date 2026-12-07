@@ -198,7 +198,6 @@
             },
             "gazebo-m22": {
                 "waf_target": "bin/arducopter",
-                "model": "JSON",
                 "default_params_filename": [
                     "default_params/copter.parm",
                     "default_params/gazebo-m22.parm"
