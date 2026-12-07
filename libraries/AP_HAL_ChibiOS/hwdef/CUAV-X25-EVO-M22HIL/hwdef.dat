@@ -1,0 +1,52 @@
+# CUAV-X25-EVO 的 M22 半实物仿真固件（AP_Periph），和飞行固件 CUAV-X25-EVO 用同一块板子。
+#
+# 用途：Gazebo + SITL 正常闭环飞行，X25 当执行机构的中转，让真实的关节电机和电调跟着仿真动。
+#   以太网 <-> CAN1（桥接）：瓴控关节电机的 0xA4 指令和回复，格式同 SITL 组播 CAN（239.65.82.0:57732）
+#   以太网 -> CAN2（本机端点）：SITL 发来的 DroneCAN 电调指令，转成 PWM 输出
+#     OUT1~4 前桨 DShot（ESC RawCommand），OUT5 后桨 VESC 普通 PWM（按舵机发的 PWM 原值，1500 停转）
+# 电脑端桥接程序：Tools/m22_sitl/hil_bridge.py，用法见本目录 README.md。
+#
+# 切回飞行：刷 CUAV-X25-EVO 的 ArduCopter 固件即可。两边板子 ID 相同，用原来的 bootloader 直接刷 .apj。
+# 参数分开存：飞行固件的参数在板上 FRAM，本固件的参数在 MCU 内部 flash 最后两个扇区，互不覆盖。
+
+include ../CUAV-X25-EVO/hwdef.dat
+
+# 外设固件
+env AP_PERIPH 1
+
+# 不用的硬件：传感器、SD 卡、安全开关
+undef COMPASS
+undef BARO
+undef IMU
+undef HAL_HAVE_SAFETY_SWITCH
+undef HAL_OS_FATFS_IO
+undef SDMMC2
+undef HAL_HAVE_IMU_HEATER
+undef HAL_HEATER_MAG_OFFSET
+
+# 参数不放 FRAM（那是飞行固件的），放内部 flash 第 14、15 扇区（128 KB 一个）
+undef HAL_WITH_RAMTRON
+undef HAL_STORAGE_SIZE
+STORAGE_FLASH_PAGE 14
+define HAL_STORAGE_SIZE 16384
+
+define AP_ADVANCEDFAILSAFE_ENABLED 0
+define AP_SCRIPTING_LUA_ENABLED 0
+define AP_CAN_SLCAN_ENABLED 0
+# 不内嵌、不更新 bootloader：沿用 X25 上原来的 bootloader
+define AP_BOOTLOADER_FLASHING_ENABLED 0
+
+# PWM/DShot 输出：收 DroneCAN ESC 指令（前桨）和舵机 PWM 指令（后桨 VESC）
+define AP_PERIPH_RC_OUT_ENABLED 1
+
+# 以太网 + CAN 组播（关节电机桥接、电调指令端点）
+define AP_PERIPH_NETWORKING_ENABLED 1
+define AP_NETWORKING_CAN_MCAST_ENABLED 1
+
+define HAL_CAN_DRIVER_DEFAULT 1
+
+# 用 uploader.py 经 USB 刷固件时，能收到重启进 bootloader 的命令（切回飞行固件要用）
+define HAL_PERIPH_LISTEN_FOR_SERIAL_UART_REBOOT_CMD_PORT 0
+
+MAIN_STACK 0x2000
+PROCESS_STACK 0x6000

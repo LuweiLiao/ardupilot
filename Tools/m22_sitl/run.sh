@@ -7,6 +7,8 @@
 # 环境变量: GUI=1 打开 Gazebo 界面；EXTRA_DEFAULTS=a.parm,b.parm 追加参数文件
 #   M22_LK_CAN=0 倾转关节用舵机 PWM（默认 1，用瓴控 CAN 关节电机），Gazebo 和飞控一起切
 #   M22_LK_TRANSPORT=mcast 虚拟 CAN 用组播 UDP（默认 socketcan，用 vcan0），Gazebo 和飞控一起切
+#   M22_HIL=1 半实物仿真：再建 vcan1、加载 gazebo-m22-hil.parm（电调指令走 DroneCAN），
+#     另开终端运行 Tools/m22_sitl/hil_bridge.py 把指令经以太网转给 X25（只支持 socketcan）
 APM="$(cd "$(dirname "$0")/../.." && pwd)"
 RUN_DIR=$HOME/m22_sitl_run
 mkdir -p "$RUN_DIR"
@@ -47,8 +49,21 @@ elif [ "$M22_LK_TRANSPORT" = "socketcan" ]; then
     fi
     ip link show vcan0 | grep -q ',UP' || sudo -n ip link set vcan0 up || { echo "vcan0 启用失败" >&2; exit 1; }
     echo "倾转关节: 瓴控 CAN，SocketCAN vcan0"
+    if [ "${M22_HIL:-0}" = "1" ]; then
+        # 半实物仿真：第 2 路 CAN（DroneCAN 电调指令）用 vcan1
+        if ! ip link show vcan1 >/dev/null 2>&1; then
+            sudo -n ip link add dev vcan1 type vcan || { echo "建 vcan1 失败（需要 sudo）" >&2; exit 1; }
+        fi
+        ip link show vcan1 | grep -q ',UP' || sudo -n ip link set vcan1 up || { echo "vcan1 启用失败" >&2; exit 1; }
+        CAN_DEFAULTS="$APM/Tools/autotest/default_params/gazebo-m22-hil.parm"
+        echo "半实物仿真: 电调指令 DroneCAN vcan1，另开终端运行 Tools/m22_sitl/hil_bridge.py"
+    fi
 else
     echo "M22_LK_TRANSPORT 只能是 socketcan 或 mcast" >&2
+    exit 1
+fi
+if [ "${M22_HIL:-0}" = "1" ] && [ "$M22_LK_TRANSPORT" != "socketcan" -o "$M22_LK_CAN" = "0" ]; then
+    echo "M22_HIL=1 要用瓴控 CAN + socketcan" >&2
     exit 1
 fi
 

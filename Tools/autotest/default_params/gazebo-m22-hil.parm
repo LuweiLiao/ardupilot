@@ -1,0 +1,19 @@
+# M22 半实物仿真（执行机构在环）：在 gazebo-m22.parm 之后加载。
+# Gazebo + SITL 照常闭环飞行；另外把电调指令发到第 2 路 CAN（SocketCAN vcan1，DroneCAN），
+# 由 Tools/m22_sitl/hil_bridge.py 经以太网转给 X25（固件 CUAV-X25-EVO-M22HIL），X25 输出 PWM：
+#   前桨 4 个 DShot 电调：ESC 1~4（DroneCAN ESC RawCommand）
+#   后桨 VESC：舵机 5，按 PWM 原值发（AP_Periph 的 ESC 指令不支持反转，后桨要 1500 停转、两边转）
+# 关节电机的瓴控指令仍在第 1 路 CAN（vcan0），桥接程序换算整圈后转给 X25 的 CAN1。
+# 不装桨。SITL 解锁、推油门时真电机会转。
+
+# 第 2 路 CAN：SocketCAN vcan1，DroneCAN
+SIM_CAN_TYPE2 2
+CAN_P2_DRIVER 2
+CAN_D2_PROTOCOL 1
+CAN_D2_UC_NODE 10
+CAN_D2_UC_ESC_BM 15
+CAN_D2_UC_SRV_BM 16
+# bit4 SendServoAsPWM：舵机按 PWM 原值发（后桨 VESC 1000~2000，1500 停转）
+CAN_D2_UC_OPTION 16
+# 舵机指令频率（Hz），和电调一致
+CAN_D2_UC_SRV_RT 200
