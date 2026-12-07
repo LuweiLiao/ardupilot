@@ -82,6 +82,11 @@
 #define HAL_WATCHDOG_ENABLED_DEFAULT true
 #endif
 
+// M22 瓴控 CAN 关节电机驱动只给飞行固件用，外设固件不链接这个库
+#ifndef AP_LKJOINT_ENABLED
+#define AP_LKJOINT_ENABLED 0
+#endif
+
 #ifndef AP_FETTEC_ONEWIRE_ENABLED
 #define AP_FETTEC_ONEWIRE_ENABLED 0
 #endif
