@@ -104,4 +104,5 @@ setsid "$APM/build/sitl/bin/arducopter" --model JSON --speedup 1 -w \
 SITL_PGID=$!
 sleep 5
 
-python3 "$APM/Tools/m22_sitl/pitch_test.py" "$@"
+# 测试脚本要用 ROS Noetic 的 Python 库（rospy 等，在系统 Python 3.8 里），不能用编译用的 venv
+/usr/bin/python3 "$APM/Tools/m22_sitl/pitch_test.py" "$@"
