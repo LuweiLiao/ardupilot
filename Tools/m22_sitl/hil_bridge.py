@@ -23,6 +23,7 @@ X25 刷 CUAV-X25-EVO-M22HIL 固件（AP_Periph），组播包格式和 ArduPilot
   不接 X25 时看会发什么：加 --dry-run
 """
 import argparse
+import math
 import select
 import socket
 import struct
@@ -45,6 +46,17 @@ LK_ENABLE = 0x88
 LK_REPLY_STATE2 = (LK_STATE2, 0xA1, 0xA2, 0xA3, LK_POS_SPEED, 0xA5, 0xA6, 0xA7, 0xA8)
 STATE_OFF = 2
 STATE_ON = 3
+
+# VESC CAN 扩展帧命令（CAN ID = (pkt_id << 8) | vesc_id，载荷大端）
+VESC_PKT_SET_DUTY = 0
+VESC_PKT_SET_CURRENT = 1
+VESC_PKT_STATUS1 = 9
+VESC_PKT_STATUS4 = 16
+VESC_PKT_STATUS5 = 27
+
+# DroneCAN 消息 ID（从 vcan1 提取后桨 5 号舵机指令与解锁状态）
+DC_MSG_ACTUATOR_ARRAY = 1010
+DC_MSG_ARMING_STATUS = 1100
 
 
 def crc16_ccitt(buf, crc=0xFFFF):
@@ -117,6 +129,27 @@ class Joint:
             self.resets += 1
 
 
+class VescState:
+    def __init__(self, vesc_id, sign, lim, actuator_id=5):
+        self.id = vesc_id
+        self.sign = sign
+        self.lim = lim
+        self.actuator_id = actuator_id
+        self.armed = False
+        self.cmd_pwm = 1500.0
+        self.cmd_duty = 0.0
+        self.cmd_ts = 0.0
+        self.last_tx = 0.0
+        self.erpm = 0
+        self.cur = 0.0
+        self.duty = 0.0
+        self.temp_fet = None
+        self.cur_in = 0.0
+        self.v_in = None
+        self.last_rx = 0.0
+        self.tx = 0
+
+
 class Bridge:
     def __init__(self, a):
         self.a = a
@@ -138,9 +171,10 @@ class Bridge:
             self.tx_sock.bind(("0.0.0.0", 0))
         self.tx_port = self.tx_sock.getsockname()[1]
         self.rx = {}
+        self.vesc = VescState(a.vesc_id, a.vesc_sign, a.vesc_lim, a.vesc_act_id) if a.vesc_id > 0 else None
         self.lk_bus = a.lk_bus - 1          # 组播 239.65.82.N 的 N = X25 的 CAN 口号 - 1
         self.esc_bus = 1 - self.lk_bus
-        for bus in ((self.lk_bus,) if not a.no_lk else ()) + ((self.esc_bus,) if not a.no_esc else ()):
+        for bus in ((self.lk_bus,) if (not a.no_lk or self.vesc is not None) else ()) + ((self.esc_bus,) if not a.no_esc else ()):
             self.rx[bus] = self.open_mcast_rx(bus)
         self.esc_up = 0
         self.esc_down = 0
@@ -174,7 +208,10 @@ class Bridge:
     def send_mcast(self, bus, can_id, data):
         if self.a.dry_run:
             return
-        self.tx_sock.sendto(mcast_pack(can_id, data), (MCAST_GROUP % bus, MCAST_PORT))
+        try:
+            self.tx_sock.sendto(mcast_pack(can_id, data), (MCAST_GROUP % bus, MCAST_PORT))
+        except OSError:
+            pass
 
     def send_lk(self, node, data):
         self.send_mcast(self.lk_bus, LK_ID_BASE + node, data)
@@ -201,9 +238,91 @@ class Bridge:
         self.send_lk(node, struct.pack("<BBHi", LK_POS_SPEED, 0, max(1, spd), tgt_real))
         j.tx += 1
 
+    def send_vesc(self, pkt_id, payload):
+        if self.vesc is None:
+            return
+        eid = CAN_EFF_FLAG | ((pkt_id & 0xFF) << 8) | (self.vesc.id & 0xFF)
+        self.send_mcast(self.lk_bus, eid, payload)
+        self.vesc.tx += 1
+
+    def stop_vesc(self):
+        if self.vesc is None:
+            return
+        for _ in range(5):
+            self.send_vesc(VESC_PKT_SET_CURRENT, struct.pack(">i", 0))
+            time.sleep(0.01)
+
+    def on_sim_esc(self, can_id, d):
+        """解析 vcan1 上的 DroneCAN 帧，提取解锁状态与后桨（舵机 5）指令发给 CAN2 的 VESC"""
+        if self.vesc is None or not (can_id & CAN_EFF_FLAG) or (can_id & (CAN_RTR_FLAG | CAN_ERR_FLAG)):
+            return
+        eid = can_id & 0x1FFFFFFF
+        if (eid >> 7) & 1:
+            return      # 服务帧，跳过
+        msg_id = (eid >> 8) & 0xFFFF
+        if msg_id == DC_MSG_ARMING_STATUS and len(d) >= 2:
+            # 单帧尾字节：高两位均为 1
+            if (d[-1] & 0xC0) == 0xC0:
+                self.vesc.armed = (d[0] == 255)
+        elif msg_id == DC_MSG_ACTUATOR_ARRAY and len(d) >= 5 and (d[-1] & 0xC0) == 0xC0:
+            # 单帧 ArrayCommand：每个 Command 4 字节（uint8 id, uint8 type, float16 val）+ 1 字节尾字节
+            payload = d[:-1]
+            for off in range(0, len(payload) - 3, 4):
+                act_id, cmd_type = payload[off], payload[off + 1]
+                if act_id != self.vesc.actuator_id:
+                    continue
+                val = struct.unpack_from("<e", payload, off + 2)[0]
+                if not math.isfinite(val):
+                    continue
+                if cmd_type == 4:       # COMMAND_TYPE_PWM (0=UNITLESS,1=POS,2=FORCE,3=SPEED,4=PWM)
+                    self.vesc.cmd_pwm = float(val)
+                    raw_duty = (float(val) - 1500.0) / 500.0
+                elif cmd_type == 0:     # COMMAND_TYPE_UNITLESS (-1..+1)
+                    self.vesc.cmd_pwm = 1500.0 + float(val) * 500.0
+                    raw_duty = float(val)
+                else:
+                    continue
+                now = time.time()
+                self.vesc.cmd_ts = now
+                if abs(raw_duty) < 0.005 or not self.vesc.armed:
+                    self.vesc.cmd_duty = 0.0
+                    if now - self.vesc.last_tx >= 0.05:
+                        self.vesc.last_tx = now
+                        self.send_vesc(VESC_PKT_SET_CURRENT, struct.pack(">i", 0))
+                else:
+                    duty = max(-self.vesc.lim, min(self.vesc.lim, self.vesc.sign * raw_duty))
+                    self.vesc.cmd_duty = duty
+                    if now - self.vesc.last_tx >= 0.005:    # 最高 200 Hz
+                        self.vesc.last_tx = now
+                        self.send_vesc(VESC_PKT_SET_DUTY, struct.pack(">i", int(round(duty * 100000.0))))
+
+    def on_real_vesc(self, can_id, d):
+        if self.vesc is None or (can_id & (CAN_RTR_FLAG | CAN_ERR_FLAG)):
+            return
+        eid = can_id & 0x1FFFFFFF
+        if (eid & 0xFF) != self.vesc.id:
+            return
+        pkt_id = (eid >> 8) & 0xFF
+        self.vesc.last_rx = time.time()
+        if pkt_id == VESC_PKT_STATUS1 and len(d) == 8:
+            erpm, cur10, duty1000 = struct.unpack(">ihh", d)
+            self.vesc.erpm = erpm
+            self.vesc.cur = cur10 * 0.1
+            self.vesc.duty = duty1000 * 0.001
+        elif pkt_id == VESC_PKT_STATUS4 and len(d) == 8:
+            tfet10, _tmot10, cin10, _pidp = struct.unpack(">hhhh", d)
+            self.vesc.temp_fet = tfet10 * 0.1
+            self.vesc.cur_in = cin10 * 0.1
+        elif pkt_id == VESC_PKT_STATUS5 and len(d) >= 6:
+            _tacho, vin10 = struct.unpack(">ih", d[:6])
+            self.vesc.v_in = vin10 * 0.1
+
     def on_real_lk(self, can_id, d):
-        """X25 转来的真电机回复"""
-        if can_id & (CAN_EFF_FLAG | CAN_RTR_FLAG | CAN_ERR_FLAG) or len(d) != 8:
+        """X25 转来的真电机回复（CAN2 同时承载 11 位瓴控和 29 位 VESC）"""
+        if can_id & CAN_EFF_FLAG:
+            self.on_real_vesc(can_id, d)
+            return
+        if can_id & (CAN_RTR_FLAG | CAN_ERR_FLAG) or len(d) != 8:
             return
         node = can_id - LK_ID_BASE
         j = self.joints.get(node)
@@ -232,7 +351,7 @@ class Bridge:
 
     def poll_real(self, now):
         """周期查询真电机：多圈角 20 Hz，状态 5 Hz；电机 OFF 时发开启（1 Hz）"""
-        for j in self.joints.values():
+        for j in (self.joints.values() if self.lk_can is not None else ()):
             if now - getattr(j, "q_multi", 0) >= 0.05:
                 j.q_multi = now
                 self.send_lk(j.node, bytes([LK_MULTI, 0, 0, 0, 0, 0, 0, 0]))
@@ -243,6 +362,12 @@ class Bridge:
                     now - getattr(j, "q_enable", 0) >= 1.0):
                 j.q_enable = now
                 self.send_lk(j.node, bytes([LK_ENABLE, 0, 0, 0, 0, 0, 0, 0]))
+        if self.vesc is not None:
+            # 指令超时或未解锁时周期发 0A 自由停转
+            if (not self.vesc.armed or (now - self.vesc.cmd_ts) > 0.25) and (now - self.vesc.last_tx) >= 0.05:
+                self.vesc.cmd_duty = 0.0
+                self.vesc.last_tx = now
+                self.send_vesc(VESC_PKT_SET_CURRENT, struct.pack(">i", 0))
 
     def write_log(self, j):
         if self.log is None or j.real_deg is None or j.cmd_real_deg is None:
@@ -275,6 +400,8 @@ class Bridge:
                         else:
                             self.send_mcast(self.esc_bus, can_id, data)
                             self.esc_up += 1
+                            if self.vesc is not None:
+                                self.on_sim_esc(can_id, data)
                     continue
                 bus = [b for b, rs in self.rx.items() if rs is s][0]
                 while True:
@@ -293,10 +420,13 @@ class Bridge:
                     if bus == self.lk_bus:
                         self.on_real_lk(can_id, data)
                     elif self.esc_can is not None:
-                        self.esc_can.send(CAN_FRAME.pack(can_id, len(data), bytes(data).ljust(8, b"\0")))
-                        self.esc_down += 1
+                        try:
+                            self.esc_can.send(CAN_FRAME.pack(can_id, len(data), bytes(data).ljust(8, b"\0")))
+                            self.esc_down += 1
+                        except OSError:
+                            pass
             now = time.time()
-            if self.lk_can is not None:
+            if self.lk_can is not None or self.vesc is not None:
                 self.poll_real(now)
             if now - last_print >= 1.0:
                 last_print = now
@@ -315,6 +445,13 @@ class Bridge:
             parts.append("J%d %s 指令%s 实际%s %s°C 圈%s%s" % (
                 j.node, st, cmd, real, j.temp, j.turns,
                 (" 未转发%d" % j.held) if j.held and j.tx == 0 else ""))
+        if self.vesc is not None:
+            if (now - self.vesc.last_rx) < 0.5:
+                tf = "%.1f°C" % self.vesc.temp_fet if self.vesc.temp_fet is not None else "-"
+                parts.append("VESC%d 指令%+.2f 转速%d %.1fA %s" % (
+                    self.vesc.id, self.vesc.cmd_duty, self.vesc.erpm, self.vesc.cur, tf))
+            else:
+                parts.append("VESC%d 离线" % self.vesc.id)
         esc = "电调 上%d 下%d" % (self.esc_up, self.esc_down) if self.esc_can is not None else ""
         print("[%6.1fs] %s | %s%s" % (now - self.t0, " | ".join(parts), esc,
                                       " (dry-run，不发给 X25)" if self.a.dry_run else ""), flush=True)
@@ -339,6 +476,10 @@ def main():
     ap.add_argument("--no-enable", action="store_true", help="真电机 OFF 时不自动发开启（0x88）")
     ap.add_argument("--no-lk", action="store_true", help="不转关节")
     ap.add_argument("--no-esc", action="store_true", help="不转电调")
+    ap.add_argument("--vesc-id", type=int, default=0, help="后桨 VESC 在 CAN2 上的 ID（0=关闭，M22 为 76）")
+    ap.add_argument("--vesc-sign", type=int, choices=(-1, 1), default=1, help="后桨 VESC 转向（1 或 -1）")
+    ap.add_argument("--vesc-lim", type=float, default=0.95, help="后桨 VESC 最大占空比限幅（0~0.95）")
+    ap.add_argument("--vesc-act-id", type=int, default=5, help="DroneCAN ArrayCommand 里后桨对应的 actuator_id（默认 5）")
     ap.add_argument("--dry-run", action="store_true", help="不往网络发，只显示")
     ap.add_argument("--log", default="", help="真电机跟踪数据写到这个 CSV")
     a = ap.parse_args()
@@ -349,7 +490,8 @@ def main():
     try:
         b.run()
     except KeyboardInterrupt:
-        print("退出：不再转发，X25 的电调 200 ms 后停转")
+        b.stop_vesc()
+        print("退出：不再转发，VESC 已发 0A 停转，X25 的电调 200 ms 后停转")
 
 
 if __name__ == "__main__":

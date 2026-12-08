@@ -49,6 +49,24 @@ extern const AP_HAL::HAL& hal;
 #define LKJ_ONLINE_MS        300    // 超过这个时间没有回复判为离线
 #define LKJ_ANGLE_LIMIT_DEG  200.0f // 实测角超出 ±这个值说明整圈修正失效（电机重启过）
 
+// 同总线后桨 VESC 扩展帧命令（ID = (pkt << 8) | vesc_id，大端）
+#define LKJ_VESC_PKT_SET_DUTY    0
+#define LKJ_VESC_PKT_SET_CURRENT 1
+#define LKJ_VESC_PKT_STATUS1     9
+#define LKJ_VESC_PKT_STATUS4     16
+#define LKJ_VESC_PKT_STATUS5     27
+#define LKJ_VESC_ONLINE_MS       500
+
+static inline int16_t read_be16s(const uint8_t *p)
+{
+    return (int16_t)((uint16_t(p[0]) << 8) | uint16_t(p[1]));
+}
+
+static inline int32_t read_be32s(const uint8_t *p)
+{
+    return (int32_t)((uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]));
+}
+
 const AP_Param::GroupInfo AP_LKJoint::var_info[] = {
 
     // @Param: ID1
@@ -142,6 +160,27 @@ const AP_Param::GroupInfo AP_LKJoint::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("ERR", 13, AP_LKJoint, _err_max, 5),
 
+    // @Param: VESC_ID
+    // @DisplayName: Rear VESC CAN ID
+    // @Description: 同 CAN 总线上的后桨 VESC 节点 ID，0 不用（M22 为 76）
+    // @Range: 0 255
+    // @User: Advanced
+    AP_GROUPINFO("VESC_ID", 14, AP_LKJoint, _vesc_id, 0),
+
+    // @Param: VESC_REV
+    // @DisplayName: Rear VESC reverse
+    // @Description: 后桨 VESC 转向反向（0 正常，1 取反）
+    // @Values: 0:Normal,1:Reversed
+    // @User: Advanced
+    AP_GROUPINFO("VESC_REV", 15, AP_LKJoint, _vesc_rev, 0),
+
+    // @Param: VESC_MAX
+    // @DisplayName: Rear VESC max duty
+    // @Description: 发给 VESC 的最大占空比幅值（0.05..0.95）
+    // @Range: 0.05 0.95
+    // @User: Advanced
+    AP_GROUPINFO("VESC_MAX", 16, AP_LKJoint, _vesc_max, 0.95f),
+
     AP_GROUPEND
 };
 
@@ -186,6 +225,8 @@ void AP_LKJoint::update()
         uint8_t state;
         uint16_t err;
     } rep[AP_LKJOINT_MAX_JOINTS];
+    uint8_t vesc_id_rep = 0;
+    bool vesc_online_rep = false;
 
     {
         WITH_SEMAPHORE(_driver->sem);
@@ -216,6 +257,31 @@ void AP_LKJoint::update()
             rep[i].state = j.state;
             rep[i].err = j.err;
         }
+
+        auto &v = _driver->vesc;
+        const uint8_t vid = (uint8_t)constrain_int16(_vesc_id.get(), 0, 255);
+        if (vid != v.id) {
+            memset(&v, 0, sizeof(v));
+            v.id = vid;
+        }
+        if (vid != 0) {
+            uint16_t pwm = 1500;
+            const bool has_pwm = SRV_Channels::get_output_pwm(SRV_Channel::k_motor5, pwm);
+            if (has_pwm && pwm >= 900 && pwm <= 2100 && abs(int(pwm) - 1500) >= 3) {
+                float d = constrain_float((float(pwm) - 1500.0f) / 500.0f, -1.0f, 1.0f);
+                if (_vesc_rev.get() != 0) {
+                    d = -d;
+                }
+                const float lim = constrain_float(_vesc_max.get(), 0.05f, 0.95f);
+                v.cmd_duty = constrain_float(d, -lim, lim);
+                v.cmd_active = true;
+            } else {
+                v.cmd_duty = 0.0f;
+                v.cmd_active = false;
+            }
+            vesc_id_rep = vid;
+            vesc_online_rep = v.rx_count > 0 && (now_ms - v.last_rx_ms) < LKJ_VESC_ONLINE_MS;
+        }
     }
 
     // 状态变化报告给地面站
@@ -241,6 +307,12 @@ void AP_LKJoint::update()
         if (rep[i].turns_reset) {
             GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "LKJ%u: turn count changed, motor rebooted?", unsigned(i + 1));
         }
+    }
+    if (vesc_id_rep != 0 && vesc_online_rep != _vesc_online) {
+        _vesc_online = vesc_online_rep;
+        GCS_SEND_TEXT(vesc_online_rep ? MAV_SEVERITY_INFO : MAV_SEVERITY_CRITICAL,
+                      "VESC: id %u %s", unsigned(vesc_id_rep),
+                      vesc_online_rep ? "online" : "lost");
     }
 
 #if HAL_LOGGING_ENABLED
@@ -286,6 +358,35 @@ void AP_LKJoint::update()
             AP::logger().WriteStreaming("M22J", "TimeUS,I,Id,Cmd,Ang,Spd,Iq,Tmp,St,Err,Age", "QBBfffhbBHH",
                                         AP_HAL::micros64(), i, node, cmd, ang, spd, iq, temp, state, err, age);
         }
+        if (vesc_id_rep != 0) {
+            float vcmd, vduty, vcur, viin, vtfet;
+            int32_t verpm;
+            uint16_t vage;
+            {
+                WITH_SEMAPHORE(_driver->sem);
+                const auto &v = _driver->vesc;
+                vcmd = v.cmd_duty;
+                vduty = v.duty;
+                verpm = v.erpm;
+                vcur = v.cur_a;
+                viin = v.cur_in;
+                vtfet = v.temp_fet;
+                vage = v.rx_count > 0 ? (uint16_t)MIN(now_ms - v.last_rx_ms, 65535U) : 65535U;
+            }
+            // @LoggerMessage: M22V
+            // @Description: 后桨 VESC CAN 状态
+            // @Field: TimeUS: 时间
+            // @Field: Id: VESC CAN ID
+            // @Field: Cmd: 目标占空比
+            // @Field: Duty: 实测占空比
+            // @Field: ERPM: 电转速
+            // @Field: Cur: 电机相电流（A）
+            // @Field: Iin: 母线输入电流（A）
+            // @Field: Tfet: FET 温度（°C）
+            // @Field: Age: 距上次回复的时间（ms）
+            AP::logger().WriteStreaming("M22V", "TimeUS,Id,Cmd,Duty,ERPM,Cur,Iin,Tfet,Age", "QBffifffH",
+                                        AP_HAL::micros64(), vesc_id_rep, vcmd, vduty, verpm, vcur, viin, vtfet, vage);
+        }
     }
 #endif
 }
@@ -330,6 +431,13 @@ bool AP_LKJoint::pre_arm_check(char *fail_msg, uint8_t fail_msg_len) const
         hal.util->snprintf(fail_msg, fail_msg_len, "LKJ no node ID set (LKJ_IDn)");
         return false;
     }
+    if (_driver->vesc.id != 0) {
+        const auto &v = _driver->vesc;
+        if (v.rx_count == 0 || now_ms - v.last_rx_ms >= LKJ_VESC_ONLINE_MS) {
+            hal.util->snprintf(fail_msg, fail_msg_len, "VESC id %u no response", unsigned(v.id));
+            return false;
+        }
+    }
     return true;
 }
 
@@ -368,6 +476,13 @@ bool AP_LKJoint_Driver::send(uint8_t node, const uint8_t data[8])
     return write_frame(frame, 1000);
 }
 
+bool AP_LKJoint_Driver::send_vesc(uint8_t vesc_id, uint8_t pkt_id, const uint8_t *data, uint8_t len)
+{
+    const uint32_t id = AP_HAL::CANFrame::FlagEFF | (uint32_t(pkt_id) << 8) | uint32_t(vesc_id);
+    AP_HAL::CANFrame frame(id, data, len, false);
+    return write_frame(frame, 1000);
+}
+
 // 由多圈角度定整圈修正：臂的角度认为在 ±180° 内
 void AP_LKJoint_Driver::update_turns(Joint &j)
 {
@@ -386,7 +501,33 @@ void AP_LKJoint_Driver::update_turns(Joint &j)
 
 void AP_LKJoint_Driver::handle_frame(AP_HAL::CANFrame &frame)
 {
-    if (frame.isExtended() || frame.isRemoteTransmissionRequest() || frame.dlc != 8) {
+    if (frame.isRemoteTransmissionRequest()) {
+        return;
+    }
+    if (frame.isExtended()) {
+        const uint32_t eid = frame.id & AP_HAL::CANFrame::MaskExtID;
+        const uint8_t vid = uint8_t(eid & 0xFFU);
+        const uint8_t pkt = uint8_t((eid >> 8) & 0xFFU);
+        const uint32_t now_ms = AP_HAL::millis();
+        WITH_SEMAPHORE(sem);
+        if (vesc.id == 0 || vid != vesc.id) {
+            return;
+        }
+        vesc.last_rx_ms = now_ms;
+        vesc.rx_count++;
+        if (pkt == LKJ_VESC_PKT_STATUS1 && frame.dlc == 8) {
+            vesc.erpm = read_be32s(&frame.data[0]);
+            vesc.cur_a = read_be16s(&frame.data[4]) * 0.1f;
+            vesc.duty = read_be16s(&frame.data[6]) * 0.001f;
+        } else if (pkt == LKJ_VESC_PKT_STATUS4 && frame.dlc == 8) {
+            vesc.temp_fet = read_be16s(&frame.data[0]) * 0.1f;
+            vesc.cur_in = read_be16s(&frame.data[4]) * 0.1f;
+        } else if (pkt == LKJ_VESC_PKT_STATUS5 && frame.dlc >= 6) {
+            vesc.v_in = read_be16s(&frame.data[4]) * 0.1f;
+        }
+        return;
+    }
+    if (frame.dlc != 8) {
         return;
     }
     const uint32_t id = frame.id & AP_HAL::CANFrame::MaskStdID;
@@ -560,6 +701,45 @@ void AP_LKJoint_Driver::loop()
                 if (!send(node, out[k])) {
                     WITH_SEMAPHORE(sem);
                     joints[i].tx_fail++;
+                }
+            }
+        }
+
+        // 后桨 VESC 指令发送（同 CAN 总线 29 位扩展帧）
+        uint8_t vid = 0;
+        bool v_active = false;
+        float v_duty = 0.0f;
+        bool v_send_zero = false;
+        {
+            WITH_SEMAPHORE(sem);
+            if (vesc.id != 0) {
+                vid = vesc.id;
+                v_active = vesc.cmd_active;
+                v_duty = vesc.cmd_duty;
+                if (!v_active && (now_ms - vesc.last_zero_ms) >= 50U) {
+                    vesc.last_zero_ms = now_ms;
+                    v_send_zero = true;
+                }
+            }
+        }
+        if (vid != 0) {
+            if (v_active) {
+                const int32_t dval = (int32_t)lrintf(v_duty * 100000.0f);
+                const uint8_t payload[4] {
+                    uint8_t((dval >> 24) & 0xFF),
+                    uint8_t((dval >> 16) & 0xFF),
+                    uint8_t((dval >> 8) & 0xFF),
+                    uint8_t(dval & 0xFF),
+                };
+                if (!send_vesc(vid, LKJ_VESC_PKT_SET_DUTY, payload, 4)) {
+                    WITH_SEMAPHORE(sem);
+                    vesc.tx_fail++;
+                }
+            } else if (v_send_zero) {
+                const uint8_t zero[4] {0, 0, 0, 0};
+                if (!send_vesc(vid, LKJ_VESC_PKT_SET_CURRENT, zero, 4)) {
+                    WITH_SEMAPHORE(sem);
+                    vesc.tx_fail++;
                 }
             }
         }

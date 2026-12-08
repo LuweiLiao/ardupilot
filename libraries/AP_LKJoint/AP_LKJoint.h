@@ -73,6 +73,23 @@ public:
         uint32_t req_enable_ms;
     } joints[AP_LKJOINT_MAX_JOINTS];
 
+    // 同总线上的后桨 VESC（29 位扩展帧，与 11 位标准帧瓴控共存）
+    struct Vesc {
+        uint8_t  id;            // VESC CAN ID，0 不用（M22 为 76）
+        float    cmd_duty;      // 目标占空比（-1..+1，已含反向和限幅）
+        bool     cmd_active;    // true 发 SET_DUTY，false 发 SET_CURRENT=0 自由停转
+        int32_t  erpm;          // 实测电转速
+        float    cur_a;         // 实测电机相电流（A）
+        float    duty;          // 实测占空比
+        float    temp_fet;      // FET 温度（°C）
+        float    cur_in;        // 输入母线电流（A）
+        float    v_in;          // 输入电压（V）
+        uint32_t last_rx_ms;
+        uint32_t rx_count;
+        uint32_t tx_fail;
+        uint32_t last_zero_ms;
+    } vesc;
+
     HAL_Semaphore sem;
 
     static constexpr uint8_t STATE_INIT  = 0;
@@ -85,6 +102,7 @@ private:
     void handle_frame(AP_HAL::CANFrame &frame) override;
     void loop();
     bool send(uint8_t node, const uint8_t data[8]);
+    bool send_vesc(uint8_t vesc_id, uint8_t pkt_id, const uint8_t *data, uint8_t len);
     void update_turns(Joint &j);
 
     AP_LKJoint &_frontend;
@@ -123,12 +141,16 @@ private:
     AP_Float _spd_armed;
     AP_Float _spd_disarmed;
     AP_Float _err_max;
+    AP_Int16 _vesc_id;
+    AP_Int8  _vesc_rev;
+    AP_Float _vesc_max;
 
     AP_LKJoint_Driver *_driver;
 
     uint32_t _log_us;
     bool     _online[AP_LKJOINT_MAX_JOINTS];
     bool     _fault[AP_LKJOINT_MAX_JOINTS];
+    bool     _vesc_online;
 };
 
 namespace AP {
