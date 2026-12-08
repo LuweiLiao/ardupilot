@@ -73,9 +73,9 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
 
     // @Param: JNT_ROL_MAX
     // @DisplayName: M22 roll joint limit
-    // @Description: Largest roll joint angle sent to the joints, both directions (M22 mechanical stop ~14.5 deg, default 12 deg). Arming is refused outside 0 to 90. Was MOT_ROL_ANG_MAX.
+    // @Description: Largest roll joint angle sent to the joints in either direction. The default is 12 degrees. Arming is refused outside 0 to 14 degrees.
     // @Units: deg
-    // @Range: 0 90
+    // @Range: 0 14
     // @User: Standard
     AP_GROUPINFO("JNT_ROL_MAX", 9, TriTiltState, m22.jnt_rol_max, 12.0f),
 

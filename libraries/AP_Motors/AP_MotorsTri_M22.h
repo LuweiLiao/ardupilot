@@ -20,7 +20,7 @@
 #define AP_MOTORS_TRI_M22_SERVO_LP   CH_8
 #define AP_MOTORS_TRI_M22_SERVO_LR   CH_9
 
-// 倾转角物理上限（度）
+// 倾转舵机 PWM 满量程角度（度）
 #define AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX  180
 #define AP_MOTORS_TRI_M22_ROLL_ANGLE_MAX   90
 
@@ -70,6 +70,9 @@ public:
     virtual float get_tilt_max_deg() override { return (_tp != nullptr) ? _tp->pit_max.get() : 0.0f; }
 
     // 变姿和关节参数（TTLT_ 组，归 Copter 所有）。分配电机后马上设置；没设置时不允许解锁
+    bool rear_reversible() const { return _rear_reversible.get() != 0; }
+    bool rear_motor_test_active(uint16_t pwm) const;
+    void set_throttle_passthrough_for_esc_calibration(float throttle_input) override;
     void set_tilt_params(const AP_MotorsTri_M22_TiltParams *tp) { _tp = tp; }
     float get_est_body_x_thrust_ratio() const override { return _est_body_x_thrust_ratio; }
 
@@ -86,6 +89,8 @@ protected:
 
     // motor_seq 1-5 测电机，6-9 测舵机
     virtual void _output_test_seq(uint8_t motor_seq, int16_t pwm) override;
+    uint32_t _rear_test_ms = 0;
+    uint16_t _rear_test_pwm = 0;
 
     // 当前姿态偏置，弧度
     float _roll_offset;

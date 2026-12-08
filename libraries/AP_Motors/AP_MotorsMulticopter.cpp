@@ -891,18 +891,27 @@ void AP_MotorsMulticopter::output_logic()
 // throttle_input is in the range of 0 ~ 1 where 0 will send get_pwm_output_min() and 1 will send get_pwm_output_max()
 void AP_MotorsMulticopter::set_throttle_passthrough_for_esc_calibration(float throttle_input)
 {
-    if (armed()) {
-        uint16_t pwm_out = get_pwm_output_min() + constrain_float(throttle_input, 0.0f, 1.0f) * (get_pwm_output_max() - get_pwm_output_min());
-        // send the pilot's input directly to each enabled motor
-        for (uint16_t i = 0; i < AP_MOTORS_MAX_NUM_MOTORS; i++) {
-            if (motor_enabled[i]) {
-                rc_write(i, pwm_out);
-            }
-        }
-        // send pwm output to channels used by bicopter
-        SRV_Channels::set_output_pwm(SRV_Channel::k_throttleRight, pwm_out);
-        SRV_Channels::set_output_pwm(SRV_Channel::k_throttleLeft, pwm_out);
+    output_esc_calibration_passthrough(throttle_input, AP_MOTORS_MAX_NUM_MOTORS);
+}
+
+void AP_MotorsMulticopter::output_esc_calibration_passthrough(float throttle_input, uint8_t reversible_motor)
+{
+    if (!armed()) {
+        return;
     }
+    const int16_t pwm_min = get_pwm_output_min();
+    const int16_t pwm_max = get_pwm_output_max();
+    const int16_t mid = (int32_t(pwm_min) + pwm_max) / 2;
+    const float throttle = constrain_float(throttle_input, 0.0f, 1.0f);
+    const uint16_t pwm_out = pwm_min + throttle * (pwm_max - pwm_min);
+    const uint16_t reversible_pwm = mid + throttle * MAX(0, pwm_max - mid);
+    for (uint16_t i = 0; i < AP_MOTORS_MAX_NUM_MOTORS; i++) {
+        if (motor_enabled[i]) {
+            rc_write(i, i == reversible_motor ? reversible_pwm : pwm_out);
+        }
+    }
+    SRV_Channels::set_output_pwm(SRV_Channel::k_throttleRight, pwm_out);
+    SRV_Channels::set_output_pwm(SRV_Channel::k_throttleLeft, pwm_out);
 }
 
 // output a thrust to all motors that match a given motor mask. This

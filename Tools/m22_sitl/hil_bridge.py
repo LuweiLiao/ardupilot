@@ -25,6 +25,7 @@ X25 刷 CUAV-X25-EVO-M22HIL 固件（AP_Periph），组播包格式和 ArduPilot
 import argparse
 import math
 import select
+import signal
 import socket
 import struct
 import time
@@ -178,6 +179,9 @@ class Bridge:
             self.rx[bus] = self.open_mcast_rx(bus)
         self.esc_up = 0
         self.esc_down = 0
+        self.mcast_send_errors = 0
+        self.esc_send_errors = 0
+        self.warned_multiframe = False
         self.log = None
         if a.log:
             self.log = open(a.log, "w")
@@ -211,7 +215,7 @@ class Bridge:
         try:
             self.tx_sock.sendto(mcast_pack(can_id, data), (MCAST_GROUP % bus, MCAST_PORT))
         except OSError:
-            pass
+            self.mcast_send_errors += 1
 
     def send_lk(self, node, data):
         self.send_mcast(self.lk_bus, LK_ID_BASE + node, data)
@@ -264,7 +268,14 @@ class Bridge:
             # 单帧尾字节：高两位均为 1
             if (d[-1] & 0xC0) == 0xC0:
                 self.vesc.armed = (d[0] == 255)
-        elif msg_id == DC_MSG_ACTUATOR_ARRAY and len(d) >= 5 and (d[-1] & 0xC0) == 0xC0:
+        elif msg_id == DC_MSG_ACTUATOR_ARRAY and d:
+            if (d[-1] & 0xC0) != 0xC0:
+                if not self.warned_multiframe:
+                    print("警告：收到多帧 DroneCAN ActuatorArray，后桨指令无法解析", flush=True)
+                    self.warned_multiframe = True
+                return
+            if len(d) < 5:
+                return
             # 单帧 ArrayCommand：每个 Command 4 字节（uint8 id, uint8 type, float16 val）+ 1 字节尾字节
             payload = d[:-1]
             for off in range(0, len(payload) - 3, 4):
@@ -424,7 +435,7 @@ class Bridge:
                             self.esc_can.send(CAN_FRAME.pack(can_id, len(data), bytes(data).ljust(8, b"\0")))
                             self.esc_down += 1
                         except OSError:
-                            pass
+                            self.esc_send_errors += 1
             now = time.time()
             if self.lk_can is not None or self.vesc is not None:
                 self.poll_real(now)
@@ -453,6 +464,10 @@ class Bridge:
             else:
                 parts.append("VESC%d 离线" % self.vesc.id)
         esc = "电调 上%d 下%d" % (self.esc_up, self.esc_down) if self.esc_can is not None else ""
+        if self.mcast_send_errors:
+            esc += " 组播发送失败%d" % self.mcast_send_errors
+        if self.esc_send_errors:
+            esc += " 电调CAN发送失败%d" % self.esc_send_errors
         print("[%6.1fs] %s | %s%s" % (now - self.t0, " | ".join(parts), esc,
                                       " (dry-run，不发给 X25)" if self.a.dry_run else ""), flush=True)
         if self.log:
@@ -484,14 +499,24 @@ def main():
     ap.add_argument("--log", default="", help="真电机跟踪数据写到这个 CSV")
     a = ap.parse_args()
     b = Bridge(a)
-    print("桥接开始：关节 %s（X25 CAN%d），电调 %s，组播网口 %s，X25 %s" % (
-        "关" if a.no_lk else a.lk_if, a.lk_bus, "关" if a.no_esc else a.esc_if,
-        a.iface_ip or "默认", a.x25_ip or "任意"), flush=True)
+    def terminate(signum, _frame):
+        raise SystemExit(128 + signum)
+
     try:
+        signal.signal(signal.SIGTERM, terminate)
+        print("桥接开始：关节 %s（X25 CAN%d），电调 %s，组播网口 %s，X25 %s" % (
+            "关" if a.no_lk else a.lk_if, a.lk_bus, "关" if a.no_esc else a.esc_if,
+            a.iface_ip or "默认", a.x25_ip or "任意"), flush=True)
         b.run()
     except KeyboardInterrupt:
+        pass
+    finally:
+        # Let the zero-current messages finish if the launcher sends another termination signal.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         b.stop_vesc()
-        print("退出：不再转发，VESC 已发 0A 停转，X25 的电调 200 ms 后停转")
+        print("桥接退出，组播发送失败 %d 次，电调 CAN 发送失败 %d 次" %
+              (b.mcast_send_errors, b.esc_send_errors), flush=True)
 
 
 if __name__ == "__main__":

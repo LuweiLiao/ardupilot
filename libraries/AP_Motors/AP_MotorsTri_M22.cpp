@@ -184,6 +184,9 @@ uint32_t AP_MotorsTri_M22::get_motor_mask()
     return mask;
 }
 
+// Measured roll stops are -14.6/+15.6 deg. Use a symmetric limit inside both stops.
+static constexpr float ROLL_JOINT_LIMIT_DEG = 14.0f;
+
 bool AP_MotorsTri_M22::arming_checks(size_t buflen, char *buffer) const
 {
     // 4 路舵机必须都已分配
@@ -201,8 +204,8 @@ bool AP_MotorsTri_M22::arming_checks(size_t buflen, char *buffer) const
     // 角度限幅必须在物理范围内
     const float pit_max = _tp->jnt_pit_max;
     const float rol_max = _tp->jnt_rol_max;
-    if (pit_max < 0.0f || pit_max > AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX ||
-        rol_max < 0.0f || rol_max > AP_MOTORS_TRI_M22_ROLL_ANGLE_MAX) {
+    if (!(pit_max >= 0.0f && pit_max <= AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX &&
+          rol_max >= 0.0f && rol_max <= ROLL_JOINT_LIMIT_DEG)) {
         hal.util->snprintf(buffer, buflen, "TRI_M22: Invalid angle limits");
         return false;
     }
@@ -241,17 +244,18 @@ void AP_MotorsTri_M22::servoOutput(enum TiltIndex servo_index, float svo_out_cd)
     }
     const bool is_roll = (servo_index == R_ROLL || servo_index == L_ROLL);
     const float max_deg = is_roll
-        ? constrain_float(_tp->jnt_rol_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_ROLL_ANGLE_MAX))
+        ? constrain_float(_tp->jnt_rol_max.get(), 0.0f, ROLL_JOINT_LIMIT_DEG)
         : constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX));
-    const float clamped_cd = constrain_float(svo_out_cd, -max_deg * 100.0f, max_deg * 100.0f);
     const float sign = (_tp->svo_rev[servo_index].get() != 0) ? -1.0f : 1.0f;
-    SRV_Channels::set_output_scaled(func, sign * clamped_cd + _tp->svo_off[servo_index].get());
+    const float output_cd = sign * svo_out_cd + _tp->svo_off[servo_index].get();
+    SRV_Channels::set_output_scaled(func, constrain_float(output_cd, -max_deg * 100.0f, max_deg * 100.0f));
 }
 
 // output_to_motors - 发送电机与舵机指令
 // 前 4 个电机指令 0..1；后桨可反转时，_thrust[REAR] 为 -1..1，映射为 0.5 + 0.5*推力，0.5 即 PWM 1500 停转
 void AP_MotorsTri_M22::output_to_motors()
 {
+    _rear_test_pwm = 0;
     if (!initialised_ok()) {
         return;
     }
@@ -314,13 +318,10 @@ void AP_MotorsTri_M22::output_to_motors()
         }
     }
 
-    // 倾转舵机：pitch 和 roll 各按自己的限幅，换成厘度输出
-    const float pit_lim = (_tp != nullptr) ? constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX)) : 0.0f;
-    const float rol_lim = (_tp != nullptr) ? constrain_float(_tp->jnt_rol_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_ROLL_ANGLE_MAX)) : 0.0f;
-    servoOutput(R_PITCH, constrain_float(degrees(_tilt_angle_rad[R_PITCH]), -pit_lim, pit_lim) * 100.0f);
-    servoOutput(R_ROLL,  constrain_float(degrees(_tilt_angle_rad[R_ROLL]),  -rol_lim, rol_lim) * 100.0f);
-    servoOutput(L_PITCH, constrain_float(degrees(_tilt_angle_rad[L_PITCH]), -pit_lim, pit_lim) * 100.0f);
-    servoOutput(L_ROLL,  constrain_float(degrees(_tilt_angle_rad[L_ROLL]),  -rol_lim, rol_lim) * 100.0f);
+    servoOutput(R_PITCH, degrees(_tilt_angle_rad[R_PITCH]) * 100.0f);
+    servoOutput(R_ROLL,  degrees(_tilt_angle_rad[R_ROLL])  * 100.0f);
+    servoOutput(L_PITCH, degrees(_tilt_angle_rad[L_PITCH]) * 100.0f);
+    servoOutput(L_ROLL,  degrees(_tilt_angle_rad[L_ROLL])  * 100.0f);
 }
 
 void AP_MotorsTri_M22::thrust_compensation(void)
@@ -461,10 +462,43 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
 // SECTION 5: _output_test_seq
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// motor_seq 1-5 测电机（5 为后桨，可反转时 PWM 1500 停转）
+// motor_seq 1-5 测电机（5 为后桨，可反转时 PWM 量程中点停转）
 // motor_seq 6-9 测舵机：6 右 pitch、7 右 roll、8 左 pitch、9 左 roll
+void AP_MotorsTri_M22::set_throttle_passthrough_for_esc_calibration(float throttle_input)
+{
+    _rear_test_pwm = 0;
+    output_esc_calibration_passthrough(throttle_input, rear_reversible() ? REAR : AP_MOTORS_MAX_NUM_MOTORS);
+}
+
+bool AP_MotorsTri_M22::rear_motor_test_active(uint16_t pwm) const
+{
+    // Only the PWM written by a recent rear motor test may bypass shutdown.
+    return _rear_test_pwm != 0 && pwm == _rear_test_pwm && AP_HAL::millis() - _rear_test_ms < 250U;
+}
+
 void AP_MotorsTri_M22::_output_test_seq(uint8_t motor_seq, int16_t pwm)
 {
+    _rear_test_pwm = 0;
+    if (rear_reversible() && motor_enabled[REAR]) {
+        const int16_t pwm_min = get_pwm_output_min();
+        const int16_t pwm_max = get_pwm_output_max();
+        const int16_t mid = (int32_t(pwm_min) + pwm_max) / 2;
+        if (motor_seq == REAR + 1) {
+            // Motor test inputs are unidirectional, including raw PWM and pilot throttle.
+            if (pwm_max > pwm_min) {
+                const int32_t throttle = constrain_int16(pwm, pwm_min, pwm_max) - pwm_min;
+                pwm = mid + throttle * (pwm_max - mid) / (pwm_max - pwm_min);
+                _rear_test_pwm = pwm;
+                _rear_test_ms = AP_HAL::millis();
+            } else {
+                pwm = mid;
+            }
+        } else {
+            // Clear a previous rear motor command when the operator selects another output.
+            rc_write(REAR, mid);
+        }
+    }
+
     if (motor_seq >= 1 && motor_seq <= MotorIndex_COUNT) {
         const uint8_t motor_num = motor_seq - 1;
         if (motor_enabled[motor_num]) {

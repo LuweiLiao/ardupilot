@@ -56,7 +56,7 @@ public:
 
     // passes throttle directly to all motors for ESC calibration.
     // throttle_input is in the range of 0 ~ 1 where 0 will send get_pwm_output_min() and 1 will send get_pwm_output_max()
-    void                set_throttle_passthrough_for_esc_calibration(float throttle_input);
+    virtual void        set_throttle_passthrough_for_esc_calibration(float throttle_input);
 
     // returns maximum thrust in the range 0 to 1
     float               get_throttle_thrust_max() const { return _throttle_thrust_max; }
@@ -120,6 +120,7 @@ public:
     static const struct AP_Param::GroupInfo        var_info[];
 
 protected:
+    void output_esc_calibration_passthrough(float throttle_input, uint8_t reversible_motor);
 
     // run spool logic
     // advance the motor spool state machine once per cycle
