@@ -17,3 +17,9 @@ CAN_D2_UC_SRV_BM 16
 CAN_D2_UC_OPTION 16
 # 舵机指令频率（Hz），和电调一致
 CAN_D2_UC_SRV_RT 200
+# 遥控：X25 的 RC IN 口接 SBUS 接收机，X25 经 DroneCAN RCInput 发来（走同一路 vcan1）。
+# 只认 DroneCAN（bit14），免得 MAVProxy 的 rc 覆盖或 SITL 自带 UDP 遥控混进来；
+# 不接遥控器、只用 MAVProxy 时加载 gazebo-m22-hil-norc.parm
+RC_PROTOCOLS 16384
+# 遥控信号丢失按真机处理：油门失控保护（copter.parm 已是 FS_THR_ENABLE 1），DroneCAN 报失控时也触发
+RC_OPTIONS 0

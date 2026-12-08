@@ -413,6 +413,8 @@ public:
     void rcin_update();
     void can_send_RCInput(uint8_t quality, uint16_t *values, uint8_t nvalues, bool in_failsafe, bool quality_valid);
     bool rcin_initialised;
+    bool rcin_from_pulses;          // RC_PORT -2: decoded by hal.rcin from the timer-captured pin
+    uint32_t rcin_last_frame_ms;
     uint32_t rcin_last_sent_RCInput_ms;
     const char *rcin_rc_protocol;  // protocol currently being decoded
     Parameters_RCIN g_rcin;

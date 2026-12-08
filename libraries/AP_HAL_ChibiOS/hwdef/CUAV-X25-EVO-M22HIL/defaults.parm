@@ -33,3 +33,7 @@ ESC_PWM_TYPE 7
 # 200 ms 收不到电调指令就停转；收不到舵机指令后桨回 1500（停转）
 ESC_CMD_TIMO 200
 SRV_CMD_TIME_OUT 200
+# ---- 遥控：RC IN 口定时器捕获（RC_PORT -2），只认 SBUS（反相）和 SBUS_NI，50 Hz 发 DroneCAN RCInput
+RC_PORT -2
+RC_PROTOCOLS 24
+RC_MSGRATE 50

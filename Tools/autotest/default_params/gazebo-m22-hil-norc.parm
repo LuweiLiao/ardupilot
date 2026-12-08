@@ -1,0 +1,2 @@
+# M22 半实物仿真不接遥控器时，在 gazebo-m22-hil.parm 之后加载：遥控照常用 MAVProxy 的 rc 覆盖
+RC_PROTOCOLS 1

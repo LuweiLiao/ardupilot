@@ -52,8 +52,8 @@ const AP_Param::GroupInfo Parameters_RCIN::var_info[] {
 
     // @Param: 1_PORT
     // @DisplayName: RC input port
-    // @Description: This is the serial port number where SERIALx_PROTOCOL will be set to RC input.
-    // @Range: 0 10
+    // @Description: This is the serial port number where SERIALx_PROTOCOL will be set to RC input. -2 decodes the board's timer-captured RC input pin (RCININT/RCIN in hwdef) instead of a UART.
+    // @Range: -2 10
     // @Increment: 1
     // @User: Advanced
     // @RebootRequired: True
@@ -76,6 +76,18 @@ Parameters_RCIN::Parameters_RCIN(void)
 
 void AP_Periph_FW::rcin_init()
 {
+#if HAL_USE_EICU == TRUE || HAL_USE_ICU == TRUE
+    if (g_rcin.rcin1_port == AP_PERIPH_RC1_PORT_PULSE) {
+        // timer-captured RC input pin, decoded the same way as on a flight
+        // controller: hal.rcin feeds pulses to AP::RC() from the rcin thread
+        // hal.rcin->init() already calls AP::RC().init(); calling it twice panics on duplicate SRXL2/CRSF/GHST singletons
+        hal.rcin->init();
+        AP::RC().set_rc_protocols(g_rcin.rcin_protocols);
+        rcin_initialised = true;
+        rcin_from_pulses = true;
+        return;
+    }
+#endif
     if (g_rcin.rcin1_port < 0) {
         return;
     }
@@ -109,6 +121,45 @@ void AP_Periph_FW::rcin_update()
     }
 
     auto &rc = AP::RC();
+    if (rcin_from_pulses) {
+        // the rcin thread already calls AP::RC().new_input(); read the result
+        // through hal.rcin so the two threads never decode at the same time
+        if (!hal.rcin->new_input()) {
+            // no new frame: report failsafe once the receiver has been silent
+            // for 500 ms, so the vehicle side sees it even without new frames
+            const uint32_t now_ms = AP_HAL::millis();
+            if (rcin_last_frame_ms != 0 && now_ms - rcin_last_frame_ms > 500 &&
+                now_ms - rcin_last_sent_RCInput_ms > 100) {
+                rcin_last_sent_RCInput_ms = now_ms;
+                uint16_t channels[MAX_RCIN_CHANNELS] {};
+                const uint8_t n = MIN(hal.rcin->num_channels(), uint8_t(MAX_RCIN_CHANNELS));
+                hal.rcin->read(channels, n);
+                can_send_RCInput(0, channels, n, true, false);
+            }
+            return;
+        }
+        rcin_last_frame_ms = AP_HAL::millis();
+        auto new_rc_protocol = hal.rcin->protocol();
+        if (new_rc_protocol != nullptr && new_rc_protocol != rcin_rc_protocol) {
+            can_printf("Decoding (%s)", new_rc_protocol);
+            rcin_rc_protocol = new_rc_protocol;
+        }
+        const uint8_t rate_hz = g_rcin.rcin_rate_hz;
+        if (rate_hz == 0) {
+            return;
+        }
+        const auto now_ms = AP_HAL::millis();
+        if (now_ms - rcin_last_sent_RCInput_ms < 1000U / rate_hz) {
+            return;
+        }
+        rcin_last_sent_RCInput_ms = now_ms;
+        uint16_t channels[MAX_RCIN_CHANNELS];
+        const uint8_t num_channels = MIN(hal.rcin->num_channels(), uint8_t(MAX_RCIN_CHANNELS));
+        hal.rcin->read(channels, num_channels);
+        const int16_t rssi = hal.rcin->get_rssi();
+        can_send_RCInput((uint8_t)rssi, channels, num_channels, rc.failsafe_active(), rssi > 0 && rssi < 256);
+        return;
+    }
     if (!rc.new_input()) {
         return;
     }

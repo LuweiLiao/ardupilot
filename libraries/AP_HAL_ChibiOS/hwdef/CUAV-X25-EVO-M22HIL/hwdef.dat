@@ -40,6 +40,12 @@ define AP_BOOTLOADER_FLASHING_ENABLED 0
 define AP_PERIPH_RC_OUT_ENABLED 1
 define HAL_SUPPORT_RCOUT_SERIAL 1
 
+# 遥控输入：RC IN 口（PC6 TIM3_CH1，飞行固件同样用定时器捕获）解码后经 DroneCAN RCInput 发给 SITL。
+# 外设固件默认没有 rcin 线程，要打开它才会处理捕获到的脉冲；RC_PORT 设 -2 选这条通路
+define AP_PERIPH_RCIN_ENABLED 1
+define HAL_RCIN_THREAD_ENABLED 1
+define AP_PERIPH_RC1_PORT_DEFAULT -2
+
 # 以太网 + CAN 组播（关节电机桥接、电调指令端点）
 define AP_PERIPH_NETWORKING_ENABLED 1
 define AP_NETWORKING_CAN_MCAST_ENABLED 1

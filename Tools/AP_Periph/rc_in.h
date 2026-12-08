@@ -1,5 +1,8 @@
 #pragma once
 
+// RC_PORT value selecting the timer-captured RC input pin instead of a UART
+#define AP_PERIPH_RC1_PORT_PULSE -2
+
 #if AP_PERIPH_RCIN_ENABLED
 
 class Parameters_RCIN {
