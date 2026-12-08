@@ -70,6 +70,7 @@
 #include <Filter/LowPassFilter.h>
 #include <AP_KDECAN/AP_KDECAN.h>
 #include <AP_LKJoint/AP_LKJoint.h>
+#include <AP_VESC_CAN/AP_VESC_CAN.h>
 #include <Filter/AP_Filter.h>
 #include <AP_Stats/AP_Stats.h>              // statistics library
 #include <AP_DDS/AP_DDS_config.h>
@@ -514,6 +515,10 @@ protected:
 
 #if AP_LKJOINT_ENABLED
     AP_LKJoint lkjoint;
+#endif
+
+#if AP_VESC_CAN_ENABLED
+    AP_VESC_CAN vesc_can;
 #endif
 
 #if AP_FENCE_ENABLED

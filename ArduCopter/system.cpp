@@ -397,6 +397,9 @@ void Copter::allocate_motors(void)
                     m22_motors->set_tilt_params(&_tritilt.m22);
                 }
 #endif
+#if AP_VESC_CAN_ENABLED
+                vesc_can.set_motors(m22_motors);
+#endif
                 motors = m22_motors;
                 motors_var_info = AP_MotorsTri_M22::var_info;
                 AP_Param::set_frame_type_flags(AP_PARAM_FRAME_TRICOPTER);

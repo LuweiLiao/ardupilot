@@ -9,6 +9,7 @@
 #include "AP_Arming_config.h"
 #include "AP_InertialSensor/AP_InertialSensor_config.h"
 #include "AP_Proximity/AP_Proximity_config.h"
+#include <AP_VESC_CAN/AP_VESC_CAN_config.h>
 
 class AP_Arming {
 public:
@@ -272,6 +273,9 @@ protected:
     virtual bool system_checks(bool report);
 
     bool can_checks(bool report);
+#if AP_VESC_CAN_ENABLED
+    bool vesc_checks(bool report);
+#endif
 
     bool fettec_checks(bool display_failure) const;
 

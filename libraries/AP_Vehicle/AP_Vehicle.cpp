@@ -306,6 +306,12 @@ const AP_Param::GroupInfo AP_Vehicle::var_info[] = {
     AP_SUBGROUPINFO(lkjoint, "LKJ_", 34, AP_Vehicle, AP_LKJoint),
 #endif
 
+#if AP_VESC_CAN_ENABLED
+    // @Group: VESC_
+    // @Path: ../AP_VESC_CAN/AP_VESC_CAN.cpp
+    AP_SUBGROUPINFO(vesc_can, "VESC_", 35, AP_Vehicle, AP_VESC_CAN),
+#endif
+
     AP_GROUPEND
 };
 
@@ -539,6 +545,10 @@ void AP_Vehicle::setup()
 
 #if AP_LKJOINT_ENABLED
     lkjoint.init();
+#endif
+
+#if AP_VESC_CAN_ENABLED
+    vesc_can.init(lkjoint.driver());
 #endif
 
 #if AP_AIS_ENABLED

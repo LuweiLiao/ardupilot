@@ -49,24 +49,6 @@ extern const AP_HAL::HAL& hal;
 #define LKJ_ONLINE_MS        300    // 超过这个时间没有回复判为离线
 #define LKJ_ANGLE_LIMIT_DEG  200.0f // 实测角超出 ±这个值说明整圈修正失效（电机重启过）
 
-// 同总线后桨 VESC 扩展帧命令（ID = (pkt << 8) | vesc_id，大端）
-#define LKJ_VESC_PKT_SET_DUTY    0
-#define LKJ_VESC_PKT_SET_CURRENT 1
-#define LKJ_VESC_PKT_STATUS1     9
-#define LKJ_VESC_PKT_STATUS4     16
-#define LKJ_VESC_PKT_STATUS5     27
-#define LKJ_VESC_ONLINE_MS       500
-
-static inline int16_t read_be16s(const uint8_t *p)
-{
-    return (int16_t)((uint16_t(p[0]) << 8) | uint16_t(p[1]));
-}
-
-static inline int32_t read_be32s(const uint8_t *p)
-{
-    return (int32_t)((uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]));
-}
-
 const AP_Param::GroupInfo AP_LKJoint::var_info[] = {
 
     // @Param: ID1
@@ -160,26 +142,71 @@ const AP_Param::GroupInfo AP_LKJoint::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("ERR", 13, AP_LKJoint, _err_max, 5),
 
-    // @Param: VESC_ID
-    // @DisplayName: Rear VESC CAN ID
-    // @Description: 同 CAN 总线上的后桨 VESC 节点 ID，0 不用（M22 为 76）
-    // @Range: 0 255
-    // @User: Advanced
-    AP_GROUPINFO("VESC_ID", 14, AP_LKJoint, _vesc_id, 0),
+    // Indices 14-16 are reserved for retired parameters.
 
-    // @Param: VESC_REV
-    // @DisplayName: Rear VESC reverse
-    // @Description: 后桨 VESC 转向反向（0 正常，1 取反）
-    // @Values: 0:Normal,1:Reversed
+    // @Param: MIN1
+    // @DisplayName: Joint 1 minimum angle
+    // @Description: Joint 1 minimum output angle in the flight controller joint coordinates
+    // @Units: deg
+    // @Range: -180 180
     // @User: Advanced
-    AP_GROUPINFO("VESC_REV", 15, AP_LKJoint, _vesc_rev, 0),
+    AP_GROUPINFO("MIN1", 17, AP_LKJoint, _angle_min[0], -180),
 
-    // @Param: VESC_MAX
-    // @DisplayName: Rear VESC max duty
-    // @Description: 发给 VESC 的最大占空比幅值（0.05..0.95）
-    // @Range: 0.05 0.95
+    // @Param: MAX1
+    // @DisplayName: Joint 1 maximum angle
+    // @Description: Joint 1 maximum output angle in the flight controller joint coordinates
+    // @Units: deg
+    // @Range: -180 180
     // @User: Advanced
-    AP_GROUPINFO("VESC_MAX", 16, AP_LKJoint, _vesc_max, 0.95f),
+    AP_GROUPINFO("MAX1", 18, AP_LKJoint, _angle_max[0], 180),
+
+    // @Param: MIN2
+    // @DisplayName: Joint 2 minimum angle
+    // @Description: Joint 2 minimum output angle in the flight controller joint coordinates
+    // @Units: deg
+    // @Range: -180 180
+    // @User: Advanced
+    AP_GROUPINFO("MIN2", 19, AP_LKJoint, _angle_min[1], -180),
+
+    // @Param: MAX2
+    // @DisplayName: Joint 2 maximum angle
+    // @Description: Joint 2 maximum output angle in the flight controller joint coordinates
+    // @Units: deg
+    // @Range: -180 180
+    // @User: Advanced
+    AP_GROUPINFO("MAX2", 20, AP_LKJoint, _angle_max[1], 180),
+
+    // @Param: MIN3
+    // @DisplayName: Joint 3 minimum angle
+    // @Description: Joint 3 minimum output angle in the flight controller joint coordinates
+    // @Units: deg
+    // @Range: -180 180
+    // @User: Advanced
+    AP_GROUPINFO("MIN3", 21, AP_LKJoint, _angle_min[2], -180),
+
+    // @Param: MAX3
+    // @DisplayName: Joint 3 maximum angle
+    // @Description: Joint 3 maximum output angle in the flight controller joint coordinates
+    // @Units: deg
+    // @Range: -180 180
+    // @User: Advanced
+    AP_GROUPINFO("MAX3", 22, AP_LKJoint, _angle_max[2], 180),
+
+    // @Param: MIN4
+    // @DisplayName: Joint 4 minimum angle
+    // @Description: Joint 4 minimum output angle in the flight controller joint coordinates
+    // @Units: deg
+    // @Range: -180 180
+    // @User: Advanced
+    AP_GROUPINFO("MIN4", 23, AP_LKJoint, _angle_min[3], -180),
+
+    // @Param: MAX4
+    // @DisplayName: Joint 4 maximum angle
+    // @Description: Joint 4 maximum output angle in the flight controller joint coordinates
+    // @Units: deg
+    // @Range: -180 180
+    // @User: Advanced
+    AP_GROUPINFO("MAX4", 24, AP_LKJoint, _angle_max[3], 180),
 
     AP_GROUPEND
 };
@@ -225,8 +252,6 @@ void AP_LKJoint::update()
         uint8_t state;
         uint16_t err;
     } rep[AP_LKJOINT_MAX_JOINTS];
-    uint8_t vesc_id_rep = 0;
-    bool vesc_online_rep = false;
 
     {
         WITH_SEMAPHORE(_driver->sem);
@@ -240,9 +265,12 @@ void AP_LKJoint::update()
                 j.state = AP_LKJoint_Driver::STATE_UNKNOWN;
             }
             const SRV_Channel::Function fn = (SRV_Channel::Function)_func[i].get();
-            j.cmd_valid = node != 0 && SRV_Channel::valid_function(fn);
+            const float min_deg = _angle_min[i].get();
+            const float max_deg = _angle_max[i].get();
+            j.cmd_valid = node != 0 && SRV_Channel::valid_function(fn) &&
+                          min_deg >= -180.0f && max_deg <= 180.0f && min_deg <= max_deg;
             if (j.cmd_valid) {
-                j.cmd_deg = constrain_float(SRV_Channels::get_output_scaled(fn) * 0.01f, -180.0f, 180.0f);
+                j.cmd_deg = constrain_float(SRV_Channels::get_output_scaled(fn) * 0.01f, min_deg, max_deg);
             }
             if (is_positive(_ratio.get())) {
                 j.ratio = _ratio.get();
@@ -256,31 +284,6 @@ void AP_LKJoint::update()
             j.turns_reset = false;
             rep[i].state = j.state;
             rep[i].err = j.err;
-        }
-
-        auto &v = _driver->vesc;
-        const uint8_t vid = (uint8_t)constrain_int16(_vesc_id.get(), 0, 255);
-        if (vid != v.id) {
-            memset(&v, 0, sizeof(v));
-            v.id = vid;
-        }
-        if (vid != 0) {
-            uint16_t pwm = 1500;
-            const bool has_pwm = SRV_Channels::get_output_pwm(SRV_Channel::k_motor5, pwm);
-            if (has_pwm && pwm >= 900 && pwm <= 2100 && abs(int(pwm) - 1500) >= 3) {
-                float d = constrain_float((float(pwm) - 1500.0f) / 500.0f, -1.0f, 1.0f);
-                if (_vesc_rev.get() != 0) {
-                    d = -d;
-                }
-                const float lim = constrain_float(_vesc_max.get(), 0.05f, 0.95f);
-                v.cmd_duty = constrain_float(d, -lim, lim);
-                v.cmd_active = true;
-            } else {
-                v.cmd_duty = 0.0f;
-                v.cmd_active = false;
-            }
-            vesc_id_rep = vid;
-            vesc_online_rep = v.rx_count > 0 && (now_ms - v.last_rx_ms) < LKJ_VESC_ONLINE_MS;
         }
     }
 
@@ -308,13 +311,6 @@ void AP_LKJoint::update()
             GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "LKJ%u: turn count changed, motor rebooted?", unsigned(i + 1));
         }
     }
-    if (vesc_id_rep != 0 && vesc_online_rep != _vesc_online) {
-        _vesc_online = vesc_online_rep;
-        GCS_SEND_TEXT(vesc_online_rep ? MAV_SEVERITY_INFO : MAV_SEVERITY_CRITICAL,
-                      "VESC: id %u %s", unsigned(vesc_id_rep),
-                      vesc_online_rep ? "online" : "lost");
-    }
-
 #if HAL_LOGGING_ENABLED
     // M22J：每路关节 50 Hz
     const uint32_t now_us = AP_HAL::micros();
@@ -358,35 +354,6 @@ void AP_LKJoint::update()
             AP::logger().WriteStreaming("M22J", "TimeUS,I,Id,Cmd,Ang,Spd,Iq,Tmp,St,Err,Age", "QBBfffhbBHH",
                                         AP_HAL::micros64(), i, node, cmd, ang, spd, iq, temp, state, err, age);
         }
-        if (vesc_id_rep != 0) {
-            float vcmd, vduty, vcur, viin, vtfet;
-            int32_t verpm;
-            uint16_t vage;
-            {
-                WITH_SEMAPHORE(_driver->sem);
-                const auto &v = _driver->vesc;
-                vcmd = v.cmd_duty;
-                vduty = v.duty;
-                verpm = v.erpm;
-                vcur = v.cur_a;
-                viin = v.cur_in;
-                vtfet = v.temp_fet;
-                vage = v.rx_count > 0 ? (uint16_t)MIN(now_ms - v.last_rx_ms, 65535U) : 65535U;
-            }
-            // @LoggerMessage: M22V
-            // @Description: 后桨 VESC CAN 状态
-            // @Field: TimeUS: 时间
-            // @Field: Id: VESC CAN ID
-            // @Field: Cmd: 目标占空比
-            // @Field: Duty: 实测占空比
-            // @Field: ERPM: 电转速
-            // @Field: Cur: 电机相电流（A）
-            // @Field: Iin: 母线输入电流（A）
-            // @Field: Tfet: FET 温度（°C）
-            // @Field: Age: 距上次回复的时间（ms）
-            AP::logger().WriteStreaming("M22V", "TimeUS,Id,Cmd,Duty,ERPM,Cur,Iin,Tfet,Age", "QBffifffH",
-                                        AP_HAL::micros64(), vesc_id_rep, vcmd, vduty, verpm, vcur, viin, vtfet, vage);
-        }
     }
 #endif
 }
@@ -417,6 +384,12 @@ bool AP_LKJoint::pre_arm_check(char *fail_msg, uint8_t fail_msg_len) const
             hal.util->snprintf(fail_msg, fail_msg_len, "LKJ%u state %u err 0x%03x", unsigned(i + 1), unsigned(j.state), unsigned(j.err));
             return false;
         }
+        const float min_deg = _angle_min[i].get();
+        const float max_deg = _angle_max[i].get();
+        if (!(min_deg >= -180.0f && max_deg <= 180.0f && min_deg <= max_deg)) {
+            hal.util->snprintf(fail_msg, fail_msg_len, "LKJ%u invalid angle limits", unsigned(i + 1));
+            return false;
+        }
         if (!j.cmd_valid) {
             hal.util->snprintf(fail_msg, fail_msg_len, "LKJ%u servo function %d invalid", unsigned(i + 1), int(_func[i].get()));
             return false;
@@ -430,13 +403,6 @@ bool AP_LKJoint::pre_arm_check(char *fail_msg, uint8_t fail_msg_len) const
     if (!any) {
         hal.util->snprintf(fail_msg, fail_msg_len, "LKJ no node ID set (LKJ_IDn)");
         return false;
-    }
-    if (_driver->vesc.id != 0) {
-        const auto &v = _driver->vesc;
-        if (v.rx_count == 0 || now_ms - v.last_rx_ms >= LKJ_VESC_ONLINE_MS) {
-            hal.util->snprintf(fail_msg, fail_msg_len, "VESC id %u no response", unsigned(v.id));
-            return false;
-        }
     }
     return true;
 }
@@ -476,11 +442,15 @@ bool AP_LKJoint_Driver::send(uint8_t node, const uint8_t data[8])
     return write_frame(frame, 1000);
 }
 
-bool AP_LKJoint_Driver::send_vesc(uint8_t vesc_id, uint8_t pkt_id, const uint8_t *data, uint8_t len)
+bool AP_LKJoint_Driver::register_ext_handler(ExtFrameHandler receive, ExtFrameProvider transmit)
 {
-    const uint32_t id = AP_HAL::CANFrame::FlagEFF | (uint32_t(pkt_id) << 8) | uint32_t(vesc_id);
-    AP_HAL::CANFrame frame(id, data, len, false);
-    return write_frame(frame, 1000);
+    WITH_SEMAPHORE(sem);
+    if (!initialized() || _ext_receive || _ext_transmit || !receive || !transmit) {
+        return false;
+    }
+    _ext_receive = receive;
+    _ext_transmit = transmit;
+    return true;
 }
 
 // 由多圈角度定整圈修正：臂的角度认为在 ±180° 内
@@ -505,25 +475,13 @@ void AP_LKJoint_Driver::handle_frame(AP_HAL::CANFrame &frame)
         return;
     }
     if (frame.isExtended()) {
-        const uint32_t eid = frame.id & AP_HAL::CANFrame::MaskExtID;
-        const uint8_t vid = uint8_t(eid & 0xFFU);
-        const uint8_t pkt = uint8_t((eid >> 8) & 0xFFU);
-        const uint32_t now_ms = AP_HAL::millis();
-        WITH_SEMAPHORE(sem);
-        if (vesc.id == 0 || vid != vesc.id) {
-            return;
+        ExtFrameHandler receive;
+        {
+            WITH_SEMAPHORE(sem);
+            receive = _ext_receive;
         }
-        vesc.last_rx_ms = now_ms;
-        vesc.rx_count++;
-        if (pkt == LKJ_VESC_PKT_STATUS1 && frame.dlc == 8) {
-            vesc.erpm = read_be32s(&frame.data[0]);
-            vesc.cur_a = read_be16s(&frame.data[4]) * 0.1f;
-            vesc.duty = read_be16s(&frame.data[6]) * 0.001f;
-        } else if (pkt == LKJ_VESC_PKT_STATUS4 && frame.dlc == 8) {
-            vesc.temp_fet = read_be16s(&frame.data[0]) * 0.1f;
-            vesc.cur_in = read_be16s(&frame.data[4]) * 0.1f;
-        } else if (pkt == LKJ_VESC_PKT_STATUS5 && frame.dlc >= 6) {
-            vesc.v_in = read_be16s(&frame.data[4]) * 0.1f;
+        if (receive && !(frame.id & AP_HAL::CANFrame::FlagERR)) {
+            receive(frame);
         }
         return;
     }
@@ -629,18 +587,43 @@ void AP_LKJoint_Driver::handle_frame(AP_HAL::CANFrame &frame)
 void AP_LKJoint_Driver::loop()
 {
     uint32_t next_us = AP_HAL::micros();
+    uint32_t ext_next_us = next_us;
     while (true) {
         // 按固定周期发送：下一次的时刻从上一次的计划时刻往后推，不受处理耗时影响
         const uint16_t rate = (uint16_t)constrain_int16(_frontend._rate_hz.get(), 20, 500);
         const uint32_t period_us = 1000000UL / rate;
         next_us += period_us;
-        const int32_t wait_us = int32_t(next_us - AP_HAL::micros());
-        if (wait_us > 0) {
-            hal.scheduler->delay_microseconds(wait_us);
-        } else if (wait_us < -int32_t(period_us)) {
-            // 落后超过一个周期（例如调度卡顿）：不补发，从现在重新计时
-            next_us = AP_HAL::micros();
+        ExtFrameProvider transmit;
+        {
+            WITH_SEMAPHORE(sem);
+            transmit = _ext_transmit;
         }
+        int32_t wait_us;
+        do {
+            const uint32_t now_us = AP_HAL::micros();
+            if (transmit && int32_t(now_us - ext_next_us) >= 0) {
+                AP_HAL::CANFrame frame;
+                uint32_t interval_us = period_us;
+                if (transmit(frame, interval_us)) {
+                    // Do not block joint writes or leave an old command queued on a stalled bus.
+                    write_frame(frame, 0, 1000);
+                }
+                ext_next_us = now_us + interval_us;
+            }
+
+            const uint32_t after_tx_us = AP_HAL::micros();
+            wait_us = int32_t(next_us - after_tx_us);
+            if (wait_us > 0) {
+                const int32_t ext_wait_us = int32_t(ext_next_us - after_tx_us);
+                const int32_t delay_us = transmit ? MIN(wait_us, ext_wait_us) : wait_us;
+                if (delay_us > 0) {
+                    hal.scheduler->delay_microseconds(delay_us);
+                }
+            } else if (wait_us < -int32_t(period_us)) {
+                // 落后超过一个周期（例如调度卡顿）：不补发，从现在重新计时
+                next_us = after_tx_us;
+            }
+        } while (wait_us > 0 && transmit);
 
         const uint32_t now_ms = AP_HAL::millis();
         const bool armed = hal.util->get_soft_armed();
@@ -701,45 +684,6 @@ void AP_LKJoint_Driver::loop()
                 if (!send(node, out[k])) {
                     WITH_SEMAPHORE(sem);
                     joints[i].tx_fail++;
-                }
-            }
-        }
-
-        // 后桨 VESC 指令发送（同 CAN 总线 29 位扩展帧）
-        uint8_t vid = 0;
-        bool v_active = false;
-        float v_duty = 0.0f;
-        bool v_send_zero = false;
-        {
-            WITH_SEMAPHORE(sem);
-            if (vesc.id != 0) {
-                vid = vesc.id;
-                v_active = vesc.cmd_active;
-                v_duty = vesc.cmd_duty;
-                if (!v_active && (now_ms - vesc.last_zero_ms) >= 50U) {
-                    vesc.last_zero_ms = now_ms;
-                    v_send_zero = true;
-                }
-            }
-        }
-        if (vid != 0) {
-            if (v_active) {
-                const int32_t dval = (int32_t)lrintf(v_duty * 100000.0f);
-                const uint8_t payload[4] {
-                    uint8_t((dval >> 24) & 0xFF),
-                    uint8_t((dval >> 16) & 0xFF),
-                    uint8_t((dval >> 8) & 0xFF),
-                    uint8_t(dval & 0xFF),
-                };
-                if (!send_vesc(vid, LKJ_VESC_PKT_SET_DUTY, payload, 4)) {
-                    WITH_SEMAPHORE(sem);
-                    vesc.tx_fail++;
-                }
-            } else if (v_send_zero) {
-                const uint8_t zero[4] {0, 0, 0, 0};
-                if (!send_vesc(vid, LKJ_VESC_PKT_SET_CURRENT, zero, 4)) {
-                    WITH_SEMAPHORE(sem);
-                    vesc.tx_fail++;
                 }
             }
         }

@@ -59,6 +59,7 @@
 #include <AP_Scheduler/AP_Scheduler.h>
 #include <AP_KDECAN/AP_KDECAN.h>
 #include <AP_LKJoint/AP_LKJoint.h>
+#include <AP_VESC_CAN/AP_VESC_CAN.h>
 #include <AP_Vehicle/AP_Vehicle.h>
 #include <AP_ICEngine/AP_ICEngine.h>
 
@@ -1329,6 +1330,19 @@ bool AP_Arming::proximity_checks(bool report) const
 }
 #endif  // HAL_PROXIMITY_ENABLED
 
+#if AP_VESC_CAN_ENABLED
+bool AP_Arming::vesc_checks(bool report)
+{
+    const AP_VESC_CAN *vesc = AP::vesc_can();
+    char fail_msg[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1];
+    if (vesc != nullptr && !vesc->pre_arm_check(fail_msg, sizeof(fail_msg))) {
+        check_failed(report, "%s", fail_msg);
+        return false;
+    }
+    return true;
+}
+#endif
+
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS && HAL_CANMANAGER_ENABLED
 bool AP_Arming::can_checks(bool report)
 {
@@ -1776,6 +1790,9 @@ bool AP_Arming::pre_arm_checks(bool report)
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS && HAL_CANMANAGER_ENABLED
         &  can_checks(report)
 #endif
+#if AP_VESC_CAN_ENABLED
+        &  vesc_checks(report)
+#endif
 #if HAL_GENERATOR_ENABLED
         &  generator_checks(report)
 #endif
@@ -1913,6 +1930,9 @@ bool AP_Arming::crashdump_checks(bool report)
 bool AP_Arming::mandatory_checks(bool report)
 {
     bool ret = true;
+#if AP_VESC_CAN_ENABLED
+    ret &= vesc_checks(report);
+#endif
 #if AP_OPENDRONEID_ENABLED
     ret &= opendroneid_checks(report);
 #endif

@@ -43,7 +43,7 @@ public:
     virtual void handle_frame(AP_HAL::CANFrame &frame) = 0;
 
     // handler for outgoing frames
-    bool write_frame(AP_HAL::CANFrame &out_frame, const uint32_t timeout_us);
+    bool write_frame(AP_HAL::CANFrame &out_frame, uint32_t timeout_us, uint32_t tx_timeout_us = 2000000U);
 
 #if !HAL_CANMANAGER_ENABLED
     static void set_periph(const uint8_t i, const AP_CAN::Protocol protocol, AP_HAL::CANIface* iface) {
