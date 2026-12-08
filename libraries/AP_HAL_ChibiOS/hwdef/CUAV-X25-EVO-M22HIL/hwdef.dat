@@ -1,8 +1,8 @@
 # CUAV-X25-EVO 的 M22 半实物仿真固件（AP_Periph），和飞行固件 CUAV-X25-EVO 用同一块板子。
 #
 # 用途：Gazebo + SITL 正常闭环飞行，X25 当执行机构的中转，让真实的关节电机和电调跟着仿真动。
-#   以太网 <-> CAN1（桥接）：瓴控关节电机的 0xA4 指令和回复，格式同 SITL 组播 CAN（239.65.82.0:57732）
-#   以太网 -> CAN2（本机端点）：SITL 发来的 DroneCAN 电调指令，转成 PWM 输出
+#   以太网 <-> CAN2（桥接）：瓴控关节电机的 0xA4 指令和回复，格式同 SITL 组播 CAN（239.65.82.1:57732）
+#   以太网 -> CAN1（本机端点，DroneCAN）：SITL 发来的 DroneCAN 电调指令，转成 PWM 输出；CAN1 物理口接 DroneCAN 电源计
 #     OUT1~4 前桨 DShot（ESC RawCommand），OUT5 后桨 VESC 普通 PWM（按舵机发的 PWM 原值，1500 停转）
 # 电脑端桥接程序：Tools/m22_sitl/hil_bridge.py，用法见本目录 README.md。
 #
@@ -38,6 +38,7 @@ define AP_BOOTLOADER_FLASHING_ENABLED 0
 
 # PWM/DShot 输出：收 DroneCAN ESC 指令（前桨）和舵机 PWM 指令（后桨 VESC）
 define AP_PERIPH_RC_OUT_ENABLED 1
+define HAL_SUPPORT_RCOUT_SERIAL 1
 
 # 以太网 + CAN 组播（关节电机桥接、电调指令端点）
 define AP_PERIPH_NETWORKING_ENABLED 1

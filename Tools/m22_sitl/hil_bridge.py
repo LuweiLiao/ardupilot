@@ -2,8 +2,9 @@
 """
 M22 半实物仿真桥接：Gazebo + SITL 照常闭环飞行，真实的关节电机和电调经 X25 跟着动。
 
-  SITL --vcan0（瓴控，Gazebo 模拟电机照常回复）--> 本程序 --以太网组播 239.65.82.0--> X25 CAN1 --> 4 个瓴控关节电机
-  SITL <-vcan1（DroneCAN 电调指令）--> 本程序 <--以太网组播 239.65.82.1--> X25 本机（AP_Periph）--> PWM/DShot
+  SITL --vcan0（瓴控，Gazebo 模拟电机照常回复）--> 本程序 --以太网组播 239.65.82.1--> X25 CAN2 --> 4 个瓴控关节电机
+  SITL <-vcan1（DroneCAN 电调指令）--> 本程序 <--以太网组播 239.65.82.0--> X25 本机（AP_Periph）--> PWM/DShot
+  （X25 的 CAN1 跑 DroneCAN，物理口接电源计。关节改回 CAN1 时用 --lk-bus 1，并改 X25 参数，见 README）
 
 X25 刷 CUAV-X25-EVO-M22HIL 固件（AP_Periph），组播包格式和 ArduPilot SITL / AP_Networking_CAN 一样：
   uint16 magic 0x2934, uint16 crc(CCITT, 从 flags 开始), uint16 flags, uint32 id（含 EFF/RTR/ERR 位）, data
@@ -15,10 +16,10 @@ X25 刷 CUAV-X25-EVO-M22HIL 固件（AP_Periph），组播包格式和 ArduPilot
     （臂角在 ±180° 内）定整圈，再把 SITL 的指令换成真电机的目标；整圈没定之前不发位置指令
   - 指令先按 --sign/--offset 换到真机方向和零位，再按 --lim 限幅，速度按 --max-speed 限幅
   - 真电机的回复不送回 SITL（仿真用的仍是 Gazebo 的模拟电机），只用来显示和写 CSV
-电调：vcan1 和组播 .1 双向原样转发（DroneCAN）。程序退出后 X25 收不到指令，200 ms 后电调停转。
+电调：vcan1 和电调那一路组播双向原样转发（DroneCAN）。程序退出后 X25 收不到指令，200 ms 后电调停转。
 
-用法（WSL，先建好 vcan0/vcan1，SITL 加载 gazebo-m22-hil.parm）：
-  python3 Tools/m22_sitl/hil_bridge.py --iface-ip 192.168.144.100 --x25-ip 192.168.144.25 --log hil.csv
+用法（mech 容器，先建好 vcan0/vcan1，SITL 加载 gazebo-m22-hil.parm）：
+  /usr/bin/python3 Tools/m22_sitl/hil_bridge.py --iface-ip 192.168.144.100 --x25-ip 192.168.144.25 --log hil.csv
   不接 X25 时看会发什么：加 --dry-run
 """
 import argparse
@@ -137,7 +138,9 @@ class Bridge:
             self.tx_sock.bind(("0.0.0.0", 0))
         self.tx_port = self.tx_sock.getsockname()[1]
         self.rx = {}
-        for bus in ((0,) if not a.no_lk else ()) + ((1,) if not a.no_esc else ()):
+        self.lk_bus = a.lk_bus - 1          # 组播 239.65.82.N 的 N = X25 的 CAN 口号 - 1
+        self.esc_bus = 1 - self.lk_bus
+        for bus in ((self.lk_bus,) if not a.no_lk else ()) + ((self.esc_bus,) if not a.no_esc else ()):
             self.rx[bus] = self.open_mcast_rx(bus)
         self.esc_up = 0
         self.esc_down = 0
@@ -174,7 +177,7 @@ class Bridge:
         self.tx_sock.sendto(mcast_pack(can_id, data), (MCAST_GROUP % bus, MCAST_PORT))
 
     def send_lk(self, node, data):
-        self.send_mcast(0, LK_ID_BASE + node, data)
+        self.send_mcast(self.lk_bus, LK_ID_BASE + node, data)
 
     # ---------------- 关节 ----------------
     def on_sim_lk(self, can_id, d):
@@ -270,7 +273,7 @@ class Bridge:
                         if s is self.lk_can:
                             self.on_sim_lk(can_id, data)
                         else:
-                            self.send_mcast(1, can_id, data)
+                            self.send_mcast(self.esc_bus, can_id, data)
                             self.esc_up += 1
                     continue
                 bus = [b for b, rs in self.rx.items() if rs is s][0]
@@ -287,7 +290,7 @@ class Bridge:
                     if f is None:
                         continue
                     can_id, data = f
-                    if bus == 0:
+                    if bus == self.lk_bus:
                         self.on_real_lk(can_id, data)
                     elif self.esc_can is not None:
                         self.esc_can.send(CAN_FRAME.pack(can_id, len(data), bytes(data).ljust(8, b"\0")))
@@ -321,9 +324,11 @@ class Bridge:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--iface-ip", default="", help="接 X25 的网口在 WSL 里的 IP（mirrored 网络模式下就是 Windows 网口 IP）")
+    ap.add_argument("--iface-ip", default="", help="接 X25 的 mech 网口 IP（当前 enp3s0 为 192.168.144.100）")
     ap.add_argument("--x25-ip", default="", help="只接收这个地址发来的包（X25 默认 192.168.144.25）")
     ap.add_argument("--lk-if", default="vcan0")
+    ap.add_argument("--lk-bus", type=int, choices=(1, 2), default=2,
+                    help="关节电机接在 X25 的哪个 CAN 口（默认 2；电调指令走另一个口）")
     ap.add_argument("--esc-if", default="vcan1")
     ap.add_argument("--nodes", default="1,2,3,4", help="瓴控节点：1 右 pitch、2 左 pitch、3 右 roll、4 左 roll")
     ap.add_argument("--ratio", type=float, default=10.0, help="关节电机减速比（同 LKJ_RATIO）")
@@ -338,8 +343,8 @@ def main():
     ap.add_argument("--log", default="", help="真电机跟踪数据写到这个 CSV")
     a = ap.parse_args()
     b = Bridge(a)
-    print("桥接开始：关节 %s，电调 %s，组播网口 %s，X25 %s" % (
-        "关" if a.no_lk else a.lk_if, "关" if a.no_esc else a.esc_if,
+    print("桥接开始：关节 %s（X25 CAN%d），电调 %s，组播网口 %s，X25 %s" % (
+        "关" if a.no_lk else a.lk_if, a.lk_bus, "关" if a.no_esc else a.esc_if,
         a.iface_ip or "默认", a.x25_ip or "任意"), flush=True)
     try:
         b.run()

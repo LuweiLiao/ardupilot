@@ -13,13 +13,16 @@
 X25 在这里不跑飞控，只当中转：刷本固件（ArduPilot 的外设固件 AP_Periph）后，它把以太网上的 CAN 指令转到自己的 CAN 口和 PWM 口上。
 
 ```
-WSL：Gazebo + SITL
+mech 容器 mk22_sim：Gazebo + SITL
   vcan0（瓴控指令，Gazebo 模拟电机照常回复）─┐
   vcan1（DroneCAN 电调指令）──────────────────┤ Tools/m22_sitl/hil_bridge.py
-                                                │ 以太网组播 239.65.82.0 / .1，端口 57732
+                                                │ 以太网组播 239.65.82.0（电调）/ .1（关节），端口 57732
 X25（本固件，IP 192.168.144.25）                ▼
-  CAN1：网络 ↔ 物理总线双向桥接 ──→ 4 个瓴控关节电机（1 Mbit/s）
-  CAN2：网络端点，本机收电调指令 ──→ OUT1~4 前桨 DShot600，OUT5 后桨 VESC PWM（1500 停转）
+  CAN2：网络 ↔ 物理总线双向桥接 ──→ 4 个瓴控关节电机（1 Mbit/s）
+  CAN1：DroneCAN，本机收电调指令 ──→ OUT1~4 前桨 DShot600，OUT5 后桨 VESC PWM（1500 停转）；物理口接 DroneCAN 电源计
+
+  参数：CAN_PROTOCOL 1、CAN2_PROTOCOL 0、NET_OPTIONS 22（bit1 CAN1 端点、bit2 CAN2 端点、bit4 CAN2 桥接）。
+  关节要改回 CAN1：CAN_PROTOCOL 0、CAN2_PROTOCOL 1、NET_OPTIONS 14，桥接程序加 --lk-bus 1。
 ```
 
 ## 2. 为什么这样分
@@ -37,8 +40,8 @@ X25（本固件，IP 192.168.144.25）                ▼
 
 ## 4. 第一次准备（只做一次）
 
-1. **WSL 改 mirrored 网络**：`C:\Users\Administrator\.wslconfig` 里已加 `networkingMode=mirrored`。在 Windows 命令行运行 `wsl --shutdown`，再打开 WSL 生效（会关掉所有正在运行的 WSL 程序）。
-2. **电脑网口**：接 X25 的网口设成固定 IP `192.168.144.100`，掩码 `255.255.255.0`。
+1. **mech 仿真环境**：X25 的 USB 和网线接 mech。容器 `mk22_sim` 用 host 网络 + NET_ADMIN；enp3s0 已设 `192.168.144.100/24`、不设网关；vcan/can_raw 由宿主机加载。进入容器：`~/Projects/MK22/mk22_container.sh sh`。
+2. **编译本固件**：容器里 `cd ~/firmare/m22-apm-up && ./waf configure --board CUAV-X25-EVO-M22HIL && ./waf AP_Periph`。Python 3.11 venv 和 ARM 工具链已配置。
 3. **备份飞行参数**：Mission Planner 连 X25 → 全部参数 → 保存成 .param（参数本身不会被覆盖，备份是保险）。
 4. **刷本固件**：`build/CUAV-X25-EVO-M22HIL/bin/AP_Periph.apj`，用 Mission Planner 的"加载自定义固件"或 `Tools/scripts/uploader.py`。
 5. **检查网络**：`ping 192.168.144.25`。
@@ -66,9 +69,9 @@ python3 Tools/m22_sitl/hil_bridge.py --iface-ip 192.168.144.100 --x25-ip 192.168
 
 ## 7. 还没在真机上验证的
 
-- mirrored 网络下组播能否进出 WSL（不通时可能要在 Windows 防火墙放行 UDP 57732）
-- X25 上 CAN1 协议设为 0（不跑 DroneCAN）时，组播桥接是否照常工作
+- mech host 网络下组播能否经 enp3s0 与真实 X25 通信
+- （已解决 2026-12-07）不跑 DroneCAN 的 CAN 口原来没人取接收队列，桥接收不到电机回复。已在 AP_Periph processRx() 里补上取帧；真机上 CAN2 已收到 1 号电机回复
 - 真电机的方向、零位和 Gazebo 是否一致
 - DShot 速率要和真机 `MOT_PWM_TYPE` 一致（本固件默认 DShot600，参数 `ESC_PWM_TYPE`）
 
-离线测试（2026-12-07，用假的 X25 程序代替硬件，带整圈偏移）：关节跟随 0°→-90°→0°，整圈偏移正确扣除；后桨 PWM 1500~1746；DroneCAN 帧约 800 帧/秒；仿真飞行结果不变（高度偏差最大 0.13 m）。
+离线测试（2026-12-07，用假的 X25 程序代替硬件，带整圈偏移）：WSL 和 mech 均通过。关节跟随 0°→-90°→0°，整圈偏移正确扣除；后桨 PWM 1500~1746；仿真飞行结果不变。mech 的隔离回环回归中，4 个关节跟踪误差中位数均为 0°、最大 2.85°，高度偏差最大约 0.15 m。

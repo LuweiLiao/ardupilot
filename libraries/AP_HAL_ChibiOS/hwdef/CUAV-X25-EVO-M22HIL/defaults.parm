@@ -8,14 +8,15 @@ NET_IPADDR1 168
 NET_IPADDR2 144
 NET_IPADDR3 25
 NET_NETMASK 24
-# CAN 组播：bit1 CAN1 端点 + bit3 CAN1 桥接（网络和物理总线双向，接关节电机），bit2 CAN2 端点（电调指令只给本机）
-NET_OPTIONS 14
+# CAN 组播：bit1 CAN1 端点（电调指令只给本机）+ bit2 CAN2 端点 + bit4 CAN2 桥接（网络和物理总线双向，接关节电机）
+NET_OPTIONS 22
 
-# ---- CAN1：瓴控关节电机，1 Mbit/s。本机不在这条线上跑 DroneCAN，只做桥接
+# ---- CAN1：DroneCAN，1 Mbit/s。物理口接 DroneCAN 电源计；网络上收 SITL 的电调指令
 CAN_BAUDRATE 1000000
-CAN_PROTOCOL 0
-# ---- CAN2：DroneCAN，只在网络上（端点），物理口不接设备
-CAN2_PROTOCOL 1
+CAN_PROTOCOL 1
+# ---- CAN2：瓴控关节电机，1 Mbit/s。本机不在这条线上跑 DroneCAN，只做桥接
+CAN2_BAUDRATE 1000000
+CAN2_PROTOCOL 0
 CAN_NODE 25
 
 # ---- 输出：OUT1~4 前桨 DShot（ESC 1~4），OUT5 后桨 VESC 普通 PWM（舵机 5，PWM 原值）
