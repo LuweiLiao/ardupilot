@@ -239,8 +239,13 @@ void AP_MotorsTri_M22::servoOutput(enum TiltIndex servo_index, float svo_out_cd)
         SRV_Channels::set_output_scaled(func, 0);
         return;
     }
+    const bool is_roll = (servo_index == R_ROLL || servo_index == L_ROLL);
+    const float max_deg = is_roll
+        ? constrain_float(_tp->jnt_rol_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_ROLL_ANGLE_MAX))
+        : constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX));
+    const float clamped_cd = constrain_float(svo_out_cd, -max_deg * 100.0f, max_deg * 100.0f);
     const float sign = (_tp->svo_rev[servo_index].get() != 0) ? -1.0f : 1.0f;
-    SRV_Channels::set_output_scaled(func, sign * svo_out_cd + _tp->svo_off[servo_index].get());
+    SRV_Channels::set_output_scaled(func, sign * clamped_cd + _tp->svo_off[servo_index].get());
 }
 
 // output_to_motors - 发送电机与舵机指令

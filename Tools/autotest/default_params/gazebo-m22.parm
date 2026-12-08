@@ -4,6 +4,8 @@ FRAME_CLASS 7
 FRAME_TYPE 24
 TTLT_ENABLE 1
 TTLT_LAT_EN 1
+# 实测滚转机械硬限位约 -14.6°/+15.6°，留余量限制在 ±12°
+TTLT_JNT_ROL_MAX 12
 
 # Outputs: SERVO1-5 are Motor1-5 by default:
 #   1 right-up, 2 right-down, 3 left-up, 4 left-down, 5 rear (3D, 1500 = stopped)
