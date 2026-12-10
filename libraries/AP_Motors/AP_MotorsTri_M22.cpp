@@ -60,6 +60,15 @@ const AP_Param::GroupInfo AP_MotorsTri_M22::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("REAR_REV", 26, AP_MotorsTri_M22, _rear_reversible, 1),
 
+    // 27~36 留给 wrench-alloc 分支的 MOT_ALC_* 参数。
+    // @Param: REAR_FILT
+    // @DisplayName: 后桨推力指令低通滤波截止频率
+    // @Description: 对可正反转后桨的有符号推力指令做低通滤波，设为 0 关闭滤波。
+    // @Units: Hz
+    // @Range: 0 50
+    // @User: Advanced
+    AP_GROUPINFO("REAR_FILT", 37, AP_MotorsTri_M22, _rear_filt_hz, 6.0f),
+
     AP_GROUPEND
 };
 
@@ -111,6 +120,7 @@ void AP_MotorsTri_M22::init(motor_frame_class frame_class, motor_frame_type fram
         && (ok_lr || SRV_Channels::function_assigned(SRV_Channel::k_m22_leftRoll));
 
     setup_motors(frame_class, frame_type);
+    _rear_thrust_lpf.reset(0.0f);
 
     _mav_type = MAV_TYPE_TRICOPTER;
 
@@ -252,7 +262,7 @@ void AP_MotorsTri_M22::servoOutput(enum TiltIndex servo_index, float svo_out_cd)
 }
 
 // output_to_motors - 发送电机与舵机指令
-// 前 4 个电机指令 0..1；后桨可反转时，_thrust[REAR] 为 -1..1，映射为 0.5 + 0.5*推力，0.5 即 PWM 1500 停转
+// 前 4 个电机指令 0..1。可反转后桨以 0.5 为停转点，正负推力分别映射到中点两侧。
 void AP_MotorsTri_M22::output_to_motors()
 {
     _rear_test_pwm = 0;
@@ -269,6 +279,7 @@ void AP_MotorsTri_M22::output_to_motors()
                 _actuator[i] = 0.0f;
             }
         }
+        _rear_thrust_lpf.reset(0.0f);
         _actuator[REAR] = rear_rev ? 0.5f : 0.0f;
         break;
 
@@ -280,7 +291,13 @@ void AP_MotorsTri_M22::output_to_motors()
                 set_actuator_with_slew(_actuator[i], spin_up);
             }
         }
-        set_actuator_with_slew(_actuator[REAR], rear_rev ? 0.5f : spin_up);
+        _rear_thrust_lpf.reset(0.0f);
+        if (rear_rev) {
+            // 进入地面怠速后，后桨直接回中停转，不受 MOT_SLEW_DN_TIME 限制。
+            _actuator[REAR] = 0.5f;
+        } else {
+            set_actuator_with_slew(_actuator[REAR], spin_up);
+        }
         break;
     }
 
@@ -293,7 +310,23 @@ void AP_MotorsTri_M22::output_to_motors()
         const float t = _thrust[REAR];
         float rear_act;
         if (rear_rev) {
-            rear_act = 0.5f + copysignf(0.5f * thr_lin.thrust_to_actuator(fabsf(t)), t);
+            const float filt_hz = constrain_float(_rear_filt_hz.get(), 0.0f, 50.0f);
+            float t_filt = t;
+            if (is_positive(filt_hz)) {
+                _rear_thrust_lpf.set_cutoff_frequency(filt_hz);
+                // Hold the filter state until a valid motor loop interval is available.
+                t_filt = is_positive(_dt_s) && isfinite(_dt_s)
+                    ? _rear_thrust_lpf.apply(t, _dt_s)
+                    : _rear_thrust_lpf.get();
+                t_filt = constrain_float(t_filt, -1.0f, 1.0f);
+            } else {
+                _rear_thrust_lpf.reset(t);
+            }
+            rear_act = 0.5f;
+            if (!is_zero(t_filt)) {
+                const float rear_mag = constrain_float(thr_lin.apply_thrust_curve_and_volt_scaling(fabsf(t_filt)), 0.0f, 1.0f);
+                rear_act += copysignf(0.5f * rear_mag, t_filt);
+            }
         } else {
             rear_act = thr_lin.thrust_to_actuator(t);
         }
@@ -437,6 +470,10 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
     }
     if (_rear_reversible.get() != 0) {
         _thrust[REAR] = constrain_float(_rpy_out[REAR], -1.0f, 1.0f);
+        if (fabsf(_rpy_out[REAR]) >= 1.0f ||
+            thr_lin.apply_thrust_curve_and_volt_scaling(fabsf(_thrust[REAR])) >= 1.0f) {
+            limit.pitch = true;
+        }
     } else {
         _thrust[REAR] = constrain_float(throttle_base + _rpy_out[REAR], 0.0f, 1.0f);
     }

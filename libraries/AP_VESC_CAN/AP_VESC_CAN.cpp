@@ -18,6 +18,11 @@ constexpr uint8_t SET_CURRENT = 1;
 constexpr uint8_t STATUS1 = 9;
 constexpr uint8_t STATUS4 = 16;
 constexpr uint8_t STATUS5 = 27;
+constexpr uint32_t STATUS1_FRESH_MS = 50U; // 2.5 periods at 50 Hz
+constexpr float OUTPUT_FAULT_CMD_DUTY = 0.10f;
+constexpr int16_t OUTPUT_FAULT_MIN_CURRENT_DA = 3;
+constexpr int16_t OUTPUT_FAULT_MIN_DUTY_MILLI = 10;
+constexpr uint32_t OUTPUT_FAULT_MS = 80U;
 
 bool output_allowed()
 {
@@ -47,7 +52,7 @@ const AP_Param::GroupInfo AP_VESC_CAN::var_info[] = {
 
     // @Param: MAX
     // @DisplayName: Rear VESC maximum duty
-    // @Description: Maximum duty cycle magnitude sent to the rear VESC.
+    // @Description: Duty cycle at full-scale rear motor command. A 100% rear thrust command maps to this duty magnitude.
     // @Range: 0.05 0.95
     // @User: Advanced
     AP_GROUPINFO("MAX", 3, AP_VESC_CAN, _max_duty, 0.95f),
@@ -119,33 +124,74 @@ void AP_VESC_CAN::update()
             const float half_range = delta > 0 ? pwm_max - mid : mid - pwm_min;
             const float limit = constrain_float(_max_duty.get(), 0.05f, 0.95f);
             const float direction = _reverse.get() != 0 ? -1.0f : 1.0f;
-            duty = constrain_float(direction * delta / half_range, -limit, limit);
+            const float norm = constrain_float(float(delta) / half_range, -1.0f, 1.0f);
+            duty = constrain_float(direction * limit * norm, -limit, limit);
         }
     }
 
+    uint32_t now_ms;
     bool online;
+    uint32_t status1_ms;
+    int16_t current_da;
+    int16_t duty_milli;
     {
         WITH_SEMAPHORE(_sem);
-        _cmd_update_ms = AP_HAL::millis();
+        now_ms = AP_HAL::millis();
+        _cmd_update_ms = now_ms;
         _cmd_duty = duty;
-        online = status1_fresh(_cmd_update_ms);
+        online = status1_fresh(now_ms);
+        status1_ms = _status1_ms;
+        current_da = _status1_current_da;
+        duty_milli = _status1_duty_milli;
     }
+    const bool sample_fresh = online && (now_ms - status1_ms <= STATUS1_FRESH_MS);
 
     // The rear motor supplies pitch torque. Report telemetry loss without commanding a mode change.
     if (armed && !online && !_reported_loss) {
         _reported_loss = true;
-#if HAL_LOGGING_ENABLED
-        AP::logger().Write_Error(LogErrorSubsystem::THRUST_LOSS_CHECK, LogErrorCode::UNHEALTHY);
-#endif
         GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "VESC: rear ESC %d STATUS1 lost", int(_can_id));
     } else if (_reported_loss && online) {
         _reported_loss = false;
-#if HAL_LOGGING_ENABLED
-        AP::logger().Write_Error(LogErrorSubsystem::THRUST_LOSS_CHECK, LogErrorCode::ERROR_RESOLVED);
-#endif
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "VESC: rear ESC %d STATUS1 restored", int(_can_id));
     } else if (!armed) {
         _reported_loss = false;
+    }
+
+    if (!armed || !sample_fresh || _motors == nullptr ||
+        _motors->get_spool_state() == AP_Motors::SpoolState::SHUT_DOWN ||
+        fabsf(duty) <= OUTPUT_FAULT_CMD_DUTY) {
+        _output_fault_start_ms = 0;
+        if (!armed) {
+            _reported_output_fault = false;
+        }
+    } else if (abs(current_da) >= OUTPUT_FAULT_MIN_CURRENT_DA &&
+               abs(duty_milli) >= OUTPUT_FAULT_MIN_DUTY_MILLI) {
+        _output_fault_start_ms = 0;
+        if (_reported_output_fault) {
+            _reported_output_fault = false;
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "VESC: rear ESC %d output fault cleared", int(_can_id));
+        }
+    } else if (_output_fault_start_ms == 0) {
+        // A coasting motor can still report duty after the ESC has cut motor current.
+        _output_fault_start_ms = now_ms;
+    } else if (!_reported_output_fault && now_ms - _output_fault_start_ms >= OUTPUT_FAULT_MS) {
+        _reported_output_fault = true;
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "VESC: rear ESC %d output fault", int(_can_id));
+    }
+
+    const bool any_fault = _reported_loss || _reported_output_fault;
+    if (armed && any_fault && !_logged_unhealthy) {
+        _logged_unhealthy = true;
+#if HAL_LOGGING_ENABLED
+        AP::logger().Write_Error(LogErrorSubsystem::THRUST_LOSS_CHECK, LogErrorCode::UNHEALTHY);
+#endif
+    } else if (armed && !any_fault && _logged_unhealthy) {
+        _logged_unhealthy = false;
+#if HAL_LOGGING_ENABLED
+        AP::logger().Write_Error(LogErrorSubsystem::THRUST_LOSS_CHECK, LogErrorCode::ERROR_RESOLVED);
+#endif
+    } else if (!armed) {
+        _logged_unhealthy = false;
     }
 }
 
@@ -183,7 +229,7 @@ void AP_VESC_CAN::handle_frame(const AP_HAL::CANFrame &frame)
     uint16_t telemetry_mask = 0;
 #endif
     switch (id >> 8) {
-    case STATUS1:
+    case STATUS1: {
         if (frame.dlc != 8) {
             return;
         }
@@ -191,12 +237,15 @@ void AP_VESC_CAN::handle_frame(const AP_HAL::CANFrame &frame)
             WITH_SEMAPHORE(_sem);
             _status1_ms = AP_HAL::millis();
             _have_status1 = true;
+            _status1_current_da = int16_t(be16toh_ptr(&frame.data[4]));
+            _status1_duty_milli = int16_t(be16toh_ptr(&frame.data[6]));
         }
 #if HAL_WITH_ESC_TELEM
         // The notch filter needs rotational speed in both directions.
         update_rpm(ESC_INDEX, fabsf(float(int32_t(be32toh_ptr(frame.data)))) / MAX(1, _pole_pairs.get()));
 #endif
         return;
+    }
 
     case STATUS4: {
         if (frame.dlc != 8) {

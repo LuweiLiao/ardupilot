@@ -16,12 +16,30 @@ RC8_OPTION,221
 RC8_DZ,50
 RC9_OPTION,222
 
-# SERVO5 is a logical motor output for CAN. Leave the physical port unwired
-# and exclude SERVO5 from the DShot mask.
+# DShot600 switches the entire X25 TIM4 group (SERVO5 through SERVO8) to DShot.
+# Do not connect PWM devices to these physical ports. LK joints use logical
+# outputs and communicate over CAN2. Leave physical SERVO5 unwired and keep
+# it out of SERVO_BLH_MASK and SERVO_BLH_BDMASK. Motor5 commands the VESC over CAN2.
+# Set SERVO_DSHOT_ESC to match the four front ESCs' firmware (e.g. 1 for BLHeli32/AM32).
+# M22 does not support Turtle mode. Never assign Turtle (28) to any FLTMODEx
+# or assign the Turtle function to an RC switch.
+MOT_PWM_TYPE,6
+# 6S LiPo thrust compensation.
+MOT_BAT_VOLT_MAX,25.2
+MOT_BAT_VOLT_MIN,19.8
 MOT_REAR_REV,1
+# Filter the signed rear thrust demand at 6 Hz to reduce heating from rapid reversals.
+MOT_REAR_FILT,6
 VESC_ID,76
 VESC_REV,0
-VESC_MAX,0.95
+# Initial duty scale near the estimated thrust knee for 6S, an 8-inch prop,
+# and VESC limits of 90k ERPM / 0.85. Verify the knee on a thrust stand and
+# tune VESC_MAX and pitch PID from the measured response. Calibrate
+# MOT_REAR_TR from the rear/front thrust ratio when that parameter is available.
+# VESC_MAX scales rear commands to the configured full-scale duty.
+# A 5% rear motor test sends +0.05 * VESC_MAX (+0.025 at VESC_MAX=0.50).
+VESC_MAX,0.50
 VESC_TO_MS,100
 VESC_RATE,100
-# Check VESC_POLES against the actual rear motor's pole-pair count.
+# The measured rear motor has 14 poles (7 pole pairs). Recheck after motor replacement.
+VESC_POLES,7

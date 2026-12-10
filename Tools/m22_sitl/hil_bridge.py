@@ -301,7 +301,8 @@ class Bridge:
                         self.vesc.last_tx = now
                         self.send_vesc(VESC_PKT_SET_CURRENT, struct.pack(">i", 0))
                 else:
-                    duty = max(-self.vesc.lim, min(self.vesc.lim, self.vesc.sign * raw_duty))
+                    norm = max(-1.0, min(1.0, raw_duty))
+                    duty = self.vesc.sign * self.vesc.lim * norm
                     self.vesc.cmd_duty = duty
                     if now - self.vesc.last_tx >= 0.005:    # 最高 200 Hz
                         self.vesc.last_tx = now
@@ -493,11 +494,13 @@ def main():
     ap.add_argument("--no-esc", action="store_true", help="不转电调")
     ap.add_argument("--vesc-id", type=int, default=0, help="后桨 VESC 在 CAN2 上的 ID（0=关闭，M22 为 76）")
     ap.add_argument("--vesc-sign", type=int, choices=(-1, 1), default=1, help="后桨 VESC 转向（1 或 -1）")
-    ap.add_argument("--vesc-lim", type=float, default=0.95, help="后桨 VESC 最大占空比限幅（0~0.95）")
+    ap.add_argument("--vesc-lim", type=float, default=0.50, help="后桨满量程指令对应的 VESC 占空比（0.05~0.95）")
     ap.add_argument("--vesc-act-id", type=int, default=5, help="DroneCAN ArrayCommand 里后桨对应的 actuator_id（默认 5）")
     ap.add_argument("--dry-run", action="store_true", help="不往网络发，只显示")
     ap.add_argument("--log", default="", help="真电机跟踪数据写到这个 CSV")
     a = ap.parse_args()
+    if not 0.05 <= a.vesc_lim <= 0.95:
+        ap.error("--vesc-lim must be between 0.05 and 0.95")
     b = Bridge(a)
     def terminate(signum, _frame):
         raise SystemExit(128 + signum)

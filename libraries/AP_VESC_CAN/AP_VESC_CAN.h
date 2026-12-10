@@ -48,6 +48,9 @@ private:
     int16_t _can_id;
     bool _registered;
     bool _reported_loss;
+    bool _reported_output_fault;
+    bool _logged_unhealthy;
+    uint32_t _output_fault_start_ms;
 
     // The main loop publishes the command, and the CAN transmit thread applies its age limit.
     // The CAN receive thread updates the telemetry used by the arming checks.
@@ -55,6 +58,8 @@ private:
     float _cmd_duty;
     uint32_t _cmd_update_ms;
     uint32_t _status1_ms;
+    int16_t _status1_current_da;
+    int16_t _status1_duty_milli;
     bool _have_status1;
     bool _have_status4;
     bool _have_status5;

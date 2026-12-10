@@ -8,6 +8,7 @@
 
 #include <AP_Common/AP_Common.h>
 #include <AP_Math/AP_Math.h>
+#include <Filter/LowPassFilter.h>
 #include <SRV_Channel/SRV_Channel.h>
 #include "AP_MotorsMatrix.h"
 #include "AP_MotorsTri_M22_TiltParams.h"
@@ -101,6 +102,9 @@ private:
     // MOT_ 参数（电机混控）
     AP_Float _yaw_torque_factor;      // 共轴差速偏航系数
     AP_Int8  _rear_reversible;        // 后桨是否按可正反转输出（1 是，PWM 1500 停转）
+
+    AP_Float _rear_filt_hz;
+    LowPassFilterFloat _rear_thrust_lpf;
 
     // TTLT_ 参数（变姿和关节），见 AP_MotorsTri_M22_TiltParams.h
     const AP_MotorsTri_M22_TiltParams *_tp = nullptr;
