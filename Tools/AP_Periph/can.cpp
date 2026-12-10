@@ -1308,15 +1308,19 @@ void AP_Periph_FW::processRx(void)
 #if HAL_NUM_CAN_IFACES >= 2
         if (can_protocol_cached[instance.index] != AP_CAN::Protocol::DroneCAN) {
 #if AP_NETWORKING_CAN_MCAST_ENABLED
-            // M22: no DroneCAN on this port, but still drain the rx queue.
-            // receive() runs the frame callbacks, which is how the CAN
-            // multicast bridge forwards frames from this bus to the network.
-            // Without this the queue fills up and nothing is forwarded.
-            for (uint8_t i = 0; i < 64; i++) {
-                uint64_t timestamp;
-                AP_HAL::CANIface::CanIOFlags flags = 0;
-                if (instance.iface->receive(rxmsg, timestamp, flags) <= 0) {
-                    break;
+            // M22: no DroneCAN on this port, but still run non-blocking select()
+            // to recover from Bus-Off and discard timed-out TX mailboxes, then
+            // drain the rx queue so frame callbacks forward frames to the bridge.
+            bool read_select = true;
+            bool write_select = false;
+            instance.iface->select(read_select, write_select, nullptr, 0);
+            if (read_select) {
+                for (uint8_t i = 0; i < 64; i++) {
+                    uint64_t timestamp;
+                    AP_HAL::CANIface::CanIOFlags flags = 0;
+                    if (instance.iface->receive(rxmsg, timestamp, flags) <= 0) {
+                        break;
+                    }
                 }
             }
 #endif
