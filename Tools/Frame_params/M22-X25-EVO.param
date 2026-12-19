@@ -15,6 +15,7 @@ TTLT_JNT_ROL_MAX,12
 RC8_OPTION,221
 RC8_DZ,50
 RC9_OPTION,222
+RC10_OPTION,223
 
 # DShot600 switches the entire X25 TIM4 group (SERVO5 through SERVO8) to DShot.
 # Do not connect PWM devices to these physical ports. LK joints use logical
@@ -30,12 +31,22 @@ MOT_BAT_VOLT_MIN,19.8
 MOT_REAR_REV,1
 # Filter the signed rear thrust demand at 6 Hz to reduce heating from rapid reversals.
 MOT_REAR_FILT,6
+# Keep coupled allocation and 3D force input disabled during initial setup.
+# Measure MOT_ARM_X/Y/Z and MOT_REAR_X/Z in body FRD (forward-right-down)
+# relative to the loaded center of gravity. MOT_REAR_X must be negative
+# and MOT_ARM_Y positive. Measure the maximum rear-to-single-front
+# thrust ratio MOT_REAR_TR on the thrust stand with the 6S supply and 8-inch rear prop
+# at the configured VESC_MAX. Calibrate these values before enabling MOT_ALC_EN
+# or MOT_ALC_F3D. MOT_ALC_EN=1 requires MOT_REAR_REV=1.
+MOT_ALC_EN,0
+MOT_ALC_F3D,0
+# If FSTRATE_ENABLE is available, keep it at its default of 0 so the
+# standard 6DoF rate loop updates the thrust direction.
 VESC_ID,76
 VESC_REV,0
 # Initial duty scale near the estimated thrust knee for 6S, an 8-inch prop,
 # and VESC limits of 90k ERPM / 0.85. Verify the knee on a thrust stand and
-# tune VESC_MAX and pitch PID from the measured response. Calibrate
-# MOT_REAR_TR from the rear/front thrust ratio when that parameter is available.
+# tune VESC_MAX and pitch PID from the measured response.
 # VESC_MAX scales rear commands to the configured full-scale duty.
 # A 5% rear motor test sends +0.05 * VESC_MAX (+0.025 at VESC_MAX=0.50).
 VESC_MAX,0.50

@@ -402,6 +402,7 @@ public:
 #endif  // AP_RC_TRANSMITTER_TUNING_ENABLED
         TRITILT_PITCH_CTRL = 221, // M22 tilt pitch rate control input
         TRITILT_RETURN_TO_ZERO = 222, // M22 tilt return-to-zero trigger input
+        TRITILT_6DOF_TRANS = 223, // M22 stick mode: low/mid=attitude angle, high=6DoF arm-tilt translation
 
         // inputs 248-249 are reserved for the Skybrush fork at
         // https://github.com/skybrush-io/ardupilot

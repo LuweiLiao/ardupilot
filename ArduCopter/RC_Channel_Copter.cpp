@@ -152,6 +152,11 @@ void RC_Channel_Copter::init_aux_function(const AUX_FUNC ch_option, const AuxSwi
         run_aux_function(ch_option, ch_flag, AuxFuncTrigger::Source::INIT, ch_in);
         break;
 #endif  // AP_RC_TRANSMITTER_TUNING_ENABLED
+#if AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED && AP_MOTORS_TRI_M22_ENABLED
+    case AUX_FUNC::TRITILT_6DOF_TRANS:
+        run_aux_function(ch_option, ch_flag, AuxFuncTrigger::Source::INIT, ch_in);
+        break;
+#endif
     default:
         RC_Channel::init_aux_function(ch_option, ch_flag);
         break;
@@ -693,6 +698,29 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
         // do nothing, used in tuning.cpp for transmitter based tuning
         break;
 #endif  // AP_RC_TRANSMITTER_TUNING_ENABLED
+#if AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED && AP_MOTORS_TRI_M22_ENABLED
+    case AUX_FUNC::TRITILT_6DOF_TRANS: {
+        AC_AttitudeControl_Multi_6DoF *att6 = AC_AttitudeControl_Multi_6DoF::get_singleton();
+        if (att6 == nullptr) {
+            return false;
+        }
+        const bool enable_trans = (ch_flag == AuxSwitchPos::HIGH);
+        att6->set_forward_enable(enable_trans);
+        att6->set_lateral_enable(enable_trans);
+        if (trigger.source != AuxFuncTrigger::Source::INIT) {
+            if (enable_trans) {
+                if (!copter.motors->get_tilt_enable() || !copter.motors->get_lateral_enable()) {
+                    gcs().send_text(MAV_SEVERITY_WARNING, "M22: 6DoF Trans ON (check TTLT_ENABLE/LAT_EN)");
+                } else {
+                    gcs().send_text(MAV_SEVERITY_INFO, "M22: Stick -> 6DoF Translation");
+                }
+            } else {
+                gcs().send_text(MAV_SEVERITY_INFO, "M22: Stick -> Attitude Angle");
+            }
+        }
+        break;
+    }
+#endif
 
     default:
         return RC_Channel::do_aux_function(trigger);
