@@ -10,3 +10,6 @@
 *.bin binary linguist-generated
 *.elf binary linguist-generated
 *.hex binary linguist-generated
+
+# Keep the LKJoint source file's existing CRLF line endings.
+libraries/AP_LKJoint/AP_LKJoint.cpp whitespace=cr-at-eol

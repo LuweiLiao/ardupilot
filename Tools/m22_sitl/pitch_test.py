@@ -47,8 +47,12 @@ ap.add_argument('--magc-scale', type=float, default=1.0,
                 help='学习成功后把 TTLT_MCn_A/B 乘这个比例（如 0.75 表示真实干扰比学到的大 33%%），用于鲁棒性测试')
 ap.add_argument('--stick', type=int, default=0,
                 help='0° 悬停后切 AltHold 打杆测试：杆量 PWM 偏移（如 150），先推俯仰杆前飞、再打滚转杆右飞，0 表示不做')
+ap.add_argument('--stick-at-target', action='store_true',
+                help='与 --stick 一起用，在变姿目标角再做一次 AltHold 打杆测试')
 ap.add_argument('--param', action='append', default=[], help='额外参数 NAME=VALUE，解锁前设置，可重复')
 args = ap.parse_args()
+if args.stick_at_target and not args.stick:
+    ap.error('--stick-at-target 需要同时指定非零的 --stick')
 
 # ---------------------------------------------------------------------------
 # 四元数工具 (w, x, y, z)，Gazebo 世界系 ENU，机体系 FLU
@@ -145,6 +149,21 @@ def pump(secs):
             break
         time.sleep(0.02)
 
+
+
+def release_rc_overrides():
+    global rc
+    try:
+        m.mav.rc_channels_override_send(m.target_system, m.target_component, *([0] * 18))
+        # MAVLink treats 0 as "ignore" on channels 9–18. Release the ones used by the test.
+        extended = [ch for ch in rc if ch >= 9]
+        if extended:
+            release = [0] * 18
+            for ch in extended:
+                release[ch - 1] = 65534
+            m.mav.rc_channels_override_send(m.target_system, m.target_component, *release)
+    finally:
+        rc = {}
 
 
 def setp(n, v):
@@ -460,19 +479,21 @@ def disturb(tag):
     return None
 
 
-def stick_test():
+def stick_test(suffix=''):
     # AltHold 下打杆 1.5 s：先俯仰杆前推（PWM 减小），再滚转杆右打。AltHold 不刹车，
     # 每次回中后马上切回 Loiter 刹住，停 8 s。看 sp_on/sr_on 段的位移方向和高度
     for name, ch, d in (('sp', 2, -args.stick), ('sr', 1, args.stick)):
         setmode(MODE_ALTHOLD)
         pump(1)
-        rc[ch] = 1500 + d
-        why = run_phase('%s_on' % name, 1.5)
-        rc[ch] = 1500
+        try:
+            rc[ch] = 1500 + d
+            why = run_phase('%s_on%s' % (name, suffix), 1.5)
+        finally:
+            rc[ch] = 1500
         setmode(MODE_LOITER)
         if why:
             return why
-        why = run_phase('%s_off' % name, 8.0)
+        why = run_phase('%s_off%s' % (name, suffix), 8.0)
         if why:
             return why
     return None
@@ -504,6 +525,8 @@ def sequence():
         steps.append(lambda sfx=sfx: run_phase('hold%.0f%s' % (tgt, sfx), args.hold))
         if args.force and c == 1:
             steps.append(lambda: disturb('%.0f' % tgt))
+        if args.stick_at_target:
+            steps.append(lambda sfx=sfx: stick_test('_target' + sfx))
         steps.append(lambda sfx=sfx: tilt_to('down' + sfx, 0.0))
         steps.append(lambda sfx=sfx: run_phase('hover0_end' + sfx, 8.0))
     for s in steps:
@@ -513,26 +536,28 @@ def sequence():
     return None
 
 
-abort = None
 try:
-    abort = sequence()
-except KeyboardInterrupt:
-    abort = '手动中断'
-if abort:
-    print('中止:', abort)
-    cmd_tilt(0.0, 20.0)
-    pump(5)
+    abort = None
+    try:
+        abort = sequence()
+    except KeyboardInterrupt:
+        abort = '手动中断'
+    if abort:
+        print('中止:', abort)
+        cmd_tilt(0.0, 20.0)
+        pump(5)
 
-# 4. 降落
-setmode(MODE_LAND)
-tl = time.time()
-while st['armed'] and time.time() - tl < 60:
-    pump(0.5)
-if st['armed']:
-    m.mav.command_long_send(m.target_system, m.target_component,
-                            mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 0, 21196, 0, 0, 0, 0, 0)
-    pump(2)
-rc = {}
+    # 4. 降落
+    setmode(MODE_LAND)
+    tl = time.time()
+    while st['armed'] and time.time() - tl < 60:
+        pump(0.5)
+    if st['armed']:
+        m.mav.command_long_send(m.target_system, m.target_component,
+                                mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 0, 21196, 0, 0, 0, 0, 0)
+        pump(2)
+finally:
+    release_rc_overrides()
 pump(1)
 
 # 上锁后读回磁力计零偏（TTLT_MAGB_SAVE=1 时固件会在上锁时更新），以及固件发的 Tilt 消息

@@ -267,7 +267,7 @@ public:
     // Directly sets body-frame angular rate targets (radians/s) without shaping.
     // Used when an external controller (e.g. fixed-wing controller) provides VTOL body rates.
     // No smoothing, acceleration limiting, or input shaping is applied.
-    void input_rate_bf_roll_pitch_yaw_no_shaping_rads(float roll_rate_bf_rads, float pitch_rate_bf_rads, float yaw_rate_bf_rads);
+    virtual void input_rate_bf_roll_pitch_yaw_no_shaping_rads(float roll_rate_bf_rads, float pitch_rate_bf_rads, float yaw_rate_bf_rads);
 
     // Applies a one-time angular offset in body-frame roll/pitch/yaw angles (in radians).
     // Used for initiating step responses during autotuning or manual test inputs.

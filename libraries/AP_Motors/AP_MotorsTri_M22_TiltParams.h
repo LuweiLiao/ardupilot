@@ -10,6 +10,9 @@ struct AP_MotorsTri_M22_TiltParams {
     // 关节顺序和 AP_MotorsTri_M22::TiltIndex 一致：0 右 pitch、1 右 roll、2 左 pitch、3 左 roll
     static constexpr uint8_t NUM_JOINTS = 4;
 
+    // Measured roll stops are -14.6/+15.6 deg. Keep a margin in both directions.
+    static constexpr float ROLL_JOINT_LIMIT_DEG = 12.0f;
+
     AP_Int8  enable;                    // TTLT_ENABLE：定点变姿总开关（pitch 补偿 + 前向力）
     AP_Float pit_max;                   // TTLT_PIT_MAX：俯仰偏置最大值（度）
     AP_Float fwd_fact;                  // TTLT_FWD_FACT：前向力系数

@@ -11,6 +11,9 @@ TTLT_JNT_ROL_MAX 12
 #   1 right-up, 2 right-down, 3 left-up, 4 left-down, 5 rear (3D, 1500 = stopped)
 # The Gazebo plugin takes packet channels 0-4 as motors and 5-8 as servos
 MOT_REAR_REV 1
+# Gazebo measured maximum rear thrust relative to one front motor.
+MOT_REAR_TR 0.31
+# MOT_ALC_EN defaults to 0. Set it to 1 for wrench allocation comparisons.
 SERVO6_FUNCTION 190
 SERVO7_FUNCTION 191
 SERVO8_FUNCTION 192

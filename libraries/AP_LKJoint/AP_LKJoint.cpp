@@ -23,6 +23,7 @@
 #include <SRV_Channel/SRV_Channel.h>
 #include <GCS_MAVLink/GCS.h>
 #include <AP_Logger/AP_Logger.h>
+#include <AP_Motors/AP_MotorsTri_M22_TiltParams.h>
 
 extern const AP_HAL::HAL& hal;
 
@@ -267,10 +268,17 @@ void AP_LKJoint::update()
             const SRV_Channel::Function fn = (SRV_Channel::Function)_func[i].get();
             const float min_deg = _angle_min[i].get();
             const float max_deg = _angle_max[i].get();
+            const bool m22_roll = fn == SRV_Channel::k_m22_rightRoll || fn == SRV_Channel::k_m22_leftRoll;
+            constexpr float roll_limit = AP_MotorsTri_M22_TiltParams::ROLL_JOINT_LIMIT_DEG;
             j.cmd_valid = node != 0 && SRV_Channel::valid_function(fn) &&
-                          min_deg >= -180.0f && max_deg <= 180.0f && min_deg <= max_deg;
+                          min_deg >= -180.0f && max_deg <= 180.0f && min_deg <= max_deg &&
+                          (!m22_roll || (min_deg <= roll_limit && max_deg >= -roll_limit));
             if (j.cmd_valid) {
                 j.cmd_deg = constrain_float(SRV_Channels::get_output_scaled(fn) * 0.01f, min_deg, max_deg);
+                if (m22_roll) {
+                    // Keep the CAN command inside the M22 roll travel limit.
+                    j.cmd_deg = constrain_float(j.cmd_deg, -roll_limit, roll_limit);
+                }
             }
             if (is_positive(_ratio.get())) {
                 j.ratio = _ratio.get();
@@ -388,6 +396,13 @@ bool AP_LKJoint::pre_arm_check(char *fail_msg, uint8_t fail_msg_len) const
         const float max_deg = _angle_max[i].get();
         if (!(min_deg >= -180.0f && max_deg <= 180.0f && min_deg <= max_deg)) {
             hal.util->snprintf(fail_msg, fail_msg_len, "LKJ%u invalid angle limits", unsigned(i + 1));
+            return false;
+        }
+        const auto fn = (SRV_Channel::Function)_func[i].get();
+        constexpr float roll_limit = AP_MotorsTri_M22_TiltParams::ROLL_JOINT_LIMIT_DEG;
+        if ((fn == SRV_Channel::k_m22_rightRoll || fn == SRV_Channel::k_m22_leftRoll) &&
+            (min_deg > roll_limit || max_deg < -roll_limit)) {
+            hal.util->snprintf(fail_msg, fail_msg_len, "LKJ%u roll limits outside +/-12", unsigned(i + 1));
             return false;
         }
         if (!j.cmd_valid) {

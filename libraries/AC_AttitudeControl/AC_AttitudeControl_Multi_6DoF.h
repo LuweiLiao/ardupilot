@@ -81,6 +81,9 @@ public:
     // Used for initiating step responses during autotuning or manual test inputs.
     void input_angle_step_bf_roll_pitch_yaw_rad(float roll_angle_step_bf_rad, float pitch_angle_step_bf_rad, float yaw_angle_step_bf_rad) override;
 
+    void input_rate_bf_roll_pitch_yaw_no_shaping_rads(float roll_rate_bf_rads, float pitch_rate_bf_rads, float yaw_rate_bf_rads) override;
+    void input_rate_step_bf_roll_pitch_yaw_rads(float roll_rate_step_bf_rads, float pitch_rate_step_bf_rads, float yaw_rate_step_bf_rads) override;
+
     // run lowest level body-frame rate controller and send outputs to the motors
     void rate_controller_run() override;
 
@@ -106,6 +109,16 @@ public:
 private:
 
     void set_forward_lateral_rad(float &euler_pitch_angle_rad, float &euler_roll_angle_rad);
+
+    // 三维力方式：电机支持（MOT_ALC_EN=1 且 MOT_ALC_F3D=1）且前向、侧向都打开时使用
+    bool use_thrust_dir();
+    // 保存 NED 系期望推力方向（竖直分量 -1，水平分量为期望水平加速度 / g，按 ANGLE_MAX 限幅）
+    void store_thrust_dir_ned(const Vector3f &dir_ned);
+    // 关掉推力矢量，按普通多旋翼工作
+    void zero_thrust_vectoring();
+
+    Vector3f thrust_dir_ned;
+    bool thrust_dir_active = false;
 
     // must be initialised, otherwise random offsets influence attitude
     float roll_offset_deg = 0.0f;

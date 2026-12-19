@@ -76,6 +76,7 @@ public:
     void set_throttle_passthrough_for_esc_calibration(float throttle_input) override;
     void set_tilt_params(const AP_MotorsTri_M22_TiltParams *tp) { _tp = tp; }
     float get_est_body_x_thrust_ratio() const override { return _est_body_x_thrust_ratio; }
+    bool thrust_dir_supported() const override { return _alloc_enable.get() == 1 && _alloc_force3d.get() == 1; }
 
     // 输出一路倾转舵机，svo_out_cd 单位厘度，内部处理反向和零位偏置
     void servoOutput(enum TiltIndex servo_index, float svo_out_cd);
@@ -101,13 +102,50 @@ private:
 
     // MOT_ 参数（电机混控）
     AP_Float _yaw_torque_factor;      // 共轴差速偏航系数
+    AP_Float _coax_downwash;          // 共轴下洗偏航-滚转解耦系数（>0 增大上桨、减小下桨偏航差速）
     AP_Int8  _rear_reversible;        // 后桨是否按可正反转输出（1 是，PWM 1500 停转）
 
     AP_Float _rear_filt_hz;
     LowPassFilterFloat _rear_thrust_lpf;
 
+    // 俯仰前馈：前臂倾转惯性反作用力矩（ARM_JFF）与前飞速度气动/下洗力矩（PITCH_VFF）
+    AP_Float _arm_jff;                // 臂端俯仰角加速度惯性前馈（s^2/rad）
+    AP_Float _pitch_vff;              // 前飞速度俯仰气动/下洗前馈（s/m）
+    float _arm_pitch_lpf1;
+    float _arm_pitch_lpf2;
+    bool  _arm_pitch_ff_init;
+    LowPassFilterFloat _fwd_vel_lpf;
+    bool  _fwd_vel_ff_init;
+
     // TTLT_ 参数（变姿和关节），见 AP_MotorsTri_M22_TiltParams.h
     const AP_MotorsTri_M22_TiltParams *_tp = nullptr;
+
+    // 力和力矩分配（MOT_ALC_EN=1）的参数，位置都相对质心，前右下机体系，单位 m
+    AP_Int8  _alloc_enable;           // 0 用旧混控，1 用力和力矩分配
+    AP_Float _alloc_tangential_w;     // 臂端切向力的权重，越大越少用差动倾转出偏航
+    AP_Float _arm_x;                  // 右臂推力作用点（左臂 y 取反）
+    AP_Float _arm_y;
+    AP_Float _arm_z;
+    AP_Float _rear_x;                 // 后桨推力作用点
+    AP_Float _rear_z;
+    AP_Float _alloc_km;               // 反扭矩和推力之比，m
+    AP_Float _rear_thrust_ratio;      // 后桨最大推力 / 单个前桨最大推力
+    AP_Int8  _alloc_force3d;          // 1 时位置环直接给三维推力方向（6DoF 姿态控制器按当前姿态转到控制系）
+
+    float coax_downwash() const {
+        const float raw = _coax_downwash.get();
+        return isfinite(raw) ? constrain_float(raw, -0.5f, 0.5f) : 0.0f;
+    }
+
+    void reset_pitch_ff_state();
+    float calc_arm_inertia_ff(float alpha_cmd_rad);
+    float calc_pitch_vel_ff();
+
+    struct WrenchAllocParams;
+    WrenchAllocParams wrench_alloc_params() const;
+    bool wrench_alloc_hover_check() const;
+    // 参数非法或分配求解失败时返回 false，由调用方退回旧混控
+    bool output_armed_wrench_alloc();
 
     // 计算结果
     float _thrust[MotorIndex_COUNT];          // 4 个共轴电机 0..1；后桨为 -1..1
