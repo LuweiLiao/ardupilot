@@ -125,6 +125,9 @@ protected:
     AP_Float    _brake_jerk_max_msss;   // Maximum braking jerk (in m/s³) applied during braking transitions after pilot release.
     AP_Float    _brake_delay_s;         // Delay in seconds before braking begins after sticks are centered. Prevents premature deceleration during brief pauses.
     AP_UInt8    _options;               // Loiter options bit mask
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    AP_Float    _m22_drag;              // M22 vector feedforward drag compensation, 1/s
+#endif
 
     // Bitfields of LOITER_OPTIONS
     enum class LoiterOption {

@@ -96,6 +96,17 @@ const AP_Param::GroupInfo AC_Loiter::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("BRK_JRK_M", 11, AC_Loiter, _brake_jerk_max_msss, LOITER_BRAKE_JERK_DEFAULT_MSSS),
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // @Param: M22_DRAG
+    // @DisplayName: M22 vector feedforward drag compensation
+    // @Description: Only with LOIT_OPTIONS bit 1 in M22 6DoF vector translation. Adds this coefficient times the desired horizontal velocity to the planner acceleration feedforward, compensating the vehicle's equivalent horizontal damping (identified c/k). 0 keeps the pure planner feedforward.
+    // @Units: 1/s
+    // @Range: 0 1
+    // @Increment: 0.01
+    // @User: Advanced
+    AP_GROUPINFO("M22_DRAG", 12, AC_Loiter, _m22_drag, 0.0f),
+#endif
+
     AP_GROUPEND
 };
 
@@ -471,11 +482,14 @@ void AC_Loiter::calc_desired_velocity(bool avoidance_on, Translation translation
         const bool speed_limit = desired_vel_ms > gnd_speed_limit_ms;
         uint8_t flags = (vector ? 1U : 0U) | (enabled ? 2U : 0U) | (speed_limit ? 4U : 0U) | (avoided ? 8U : 0U);
         auto &state = _vector_ff;
+        // Equivalent horizontal damping: a_ff = dv_d/dt + c_hat * v_d. Uses the planner velocity, never the EKF one.
+        const float drag = _m22_drag.get();
+        const Vector2f drag_ff = desired_vel_ne_ms * ((isfinite(drag) && is_positive(drag)) ? MIN(drag, 1.0f) : 0.0f);
         if (want || transitioning) {
             // Blend RC mode changes over 0.5 s. Never differentiate an EKF or fence velocity step.
             const float step = dt_s / 0.5f;
             state.blend = constrain_float(state.blend + (want ? step : -step), 0.0f, 1.0f);
-            ff += (planned_accel - ff) * state.blend;
+            ff += (planned_accel + drag_ff - ff) * state.blend;
             // Limit changes to 0.10 m/s/s per nominal 400 Hz tick.
             if (state.valid) {
                 Vector2f delta = ff - state.previous;
@@ -491,8 +505,9 @@ void AC_Loiter::calc_desired_velocity(bool avoidance_on, Translation translation
             if (avoided) {
                 ff.zero();
             } else if (speed_limit) {
+                // No planner acceleration beyond the limit, but keep the damping term that holds the limited speed.
                 const Vector2f dir = desired_vel_ne_ms.normalized();
-                ff -= dir * MAX(0.0f, ff * dir);
+                ff -= dir * MAX(0.0f, ff * dir - state.blend * (drag_ff * dir));
             }
         } else {
             state.blend = 0.0f;
@@ -516,9 +531,10 @@ void AC_Loiter::calc_desired_velocity(bool avoidance_on, Translation translation
             // @Field: FFN: Applied north feedforward
             // @Field: FFE: Applied east feedforward
             // @Field: Err: Magnitude of mismatch with this step's velocity increment divided by dt
-            AP::logger().WriteStreaming("M22F", "TimeUS,Mix,Flags,OldN,OldE,PlanN,PlanE,FFN,FFE,Err", "QfBfffffff",
+            // @Field: Drag: Magnitude of the drag compensation term before blending
+            AP::logger().WriteStreaming("M22F", "TimeUS,Mix,Flags,OldN,OldE,PlanN,PlanE,FFN,FFE,Err,Drag", "QfBffffffff",
                                         AP_HAL::micros64(), state.blend, state.flags, _desired_accel_ne_mss.x,
-                                        _desired_accel_ne_mss.y, planned_accel.x, planned_accel.y, ff.x, ff.y, error.length());
+                                        _desired_accel_ne_mss.y, planned_accel.x, planned_accel.y, ff.x, ff.y, error.length(), drag_ff.length());
             state.flags = 0;
             state.log_ms = now;
         }
