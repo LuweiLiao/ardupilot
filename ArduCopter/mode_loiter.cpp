@@ -139,7 +139,14 @@ void ModeLoiter::run()
         loiter_nav->update();
         break;
 
-    case AltHoldModeState::Flying:
+    case AltHoldModeState::Flying: {
+        auto translation = AC_Loiter::Translation::STANDARD;
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+        auto *att6 = AC_AttitudeControl_Multi_6DoF::get_singleton();
+        if (att6 != nullptr && motors->thrust_dir_supported()) {
+            translation = att6->use_thrust_dir() ? AC_Loiter::Translation::VECTOR : AC_Loiter::Translation::TILT;
+        }
+#endif
 #if AC_PRECLAND_ENABLED
         bool precision_loiter_old_state = _precision_loiter_active;
         if (do_precision_loiter()) {
@@ -154,10 +161,10 @@ void ModeLoiter::run()
         }
         // run loiter controller if we are not doing prec loiter
         if (!_precision_loiter_active) {
-            loiter_nav->update();
+            loiter_nav->update(true, translation);
         }
 #else
-        loiter_nav->update();
+        loiter_nav->update(true, translation);
 #endif
 
 
@@ -172,6 +179,7 @@ void ModeLoiter::run()
         // Send the commanded climb rate to the position controller
         pos_control->D_set_pos_target_from_climb_rate_ms(target_climb_rate_ms);
         break;
+    }
     }
 
     // call attitude controller

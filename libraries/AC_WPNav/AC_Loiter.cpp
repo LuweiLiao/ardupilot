@@ -2,6 +2,9 @@
 #include "AC_Loiter.h"
 #include <AP_Vehicle/AP_Vehicle_Type.h>
 #include <AC_Avoidance/AC_Avoid.h>
+#if HAL_LOGGING_ENABLED
+#include <AP_Logger/AP_Logger.h>
+#endif
 
 extern const AP_HAL::HAL& hal;
 
@@ -53,7 +56,7 @@ const AP_Param::GroupInfo AC_Loiter::var_info[] = {
     // @Param: OPTIONS
     // @DisplayName: Loiter mode options
     // @Description: Enables optional Loiter mode behaviors. Coordinated turns are reduced when the pilot request uses the full lean angle.
-    // @Bitmask: 0: Enable Coordinated turns
+    // @Bitmask: 0:Enable Coordinated turns,1:M22 Loiter vector thrust acceleration feedforward
     // @User: Standard
     AP_GROUPINFO("OPTIONS", 7, AC_Loiter, _options, LOITER_DEFAULT_OPTIONS),
 
@@ -113,6 +116,9 @@ AC_Loiter::AC_Loiter(const AP_AHRS_View& ahrs, AC_PosControl& pos_control, const
 void AC_Loiter::init_target_m(const Vector2p& position_ne_m)
 {
     sanity_check_params();
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    _vector_ff = {};
+#endif
 
     // Configure speed/accel limits in meters using internal parameter (_accel_max_ne_mss)
     _pos_control.NE_set_correction_speed_accel_m(LOITER_VEL_CORRECTION_MAX_MS, _accel_max_ne_mss);
@@ -136,6 +142,9 @@ void AC_Loiter::init_target_m(const Vector2p& position_ne_m)
 void AC_Loiter::init_target()
 {
     sanity_check_params();
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    _vector_ff = {};
+#endif
 
     // Configure correction speed and acceleration limits (in m/s and m/s²)
     _pos_control.NE_set_correction_speed_accel_m(LOITER_VEL_CORRECTION_MAX_MS, _accel_max_ne_mss);
@@ -265,10 +274,10 @@ float AC_Loiter::get_angle_max_rad() const
 
 // Runs the loiter control loop, computing desired acceleration and updating position control.
 // If `avoidance_on` is true, velocity is adjusted using avoidance logic before being applied.
-void AC_Loiter::update(bool avoidance_on)
+void AC_Loiter::update(bool avoidance_on, Translation translation)
 {
     // Calculate desired velocity using pilot inputs, braking, and drag
-    calc_desired_velocity(avoidance_on);
+    calc_desired_velocity(avoidance_on, translation);
 
     // Run position controller to compute desired attitude and thrust
     _pos_control.NE_update_controller();
@@ -338,7 +347,7 @@ bool AC_Loiter::loiter_option_is_set(LoiterOption option) const {
 // - Applies drag and braking forces when sticks are released.
 // - Velocity is adjusted for fence/avoidance if enabled.
 // - Resulting velocity and acceleration are sent to the position controller.
-void AC_Loiter::calc_desired_velocity(bool avoidance_on)
+void AC_Loiter::calc_desired_velocity(bool avoidance_on, Translation translation)
 {
     // the estimator might impose limits on maximum velocity (e.g. due
     // to the sensors being used to supply its estimated velocity):
@@ -353,13 +362,34 @@ void AC_Loiter::calc_desired_velocity(bool avoidance_on)
     // Determine acceleration limit based on maximum allowed lean angle
     float pilot_acceleration_max_mss = (gnd_speed_limit_ms / _speed_max_ne_ms) * angle_rad_to_accel_mss(get_angle_max_rad());
 
-    // Check for invalid dt
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    const bool m22 = translation != Translation::STANDARD;
+    const bool enabled = m22 && loiter_option_is_set(LoiterOption::M22_VECTOR_FF);
+    if (!m22) {
+        _vector_ff = {};
+    }
+    const bool want = enabled && translation == Translation::VECTOR;
+    const bool transitioning = is_positive(_vector_ff.blend);
+    if ((want || transitioning) && (!isfinite(dt_s) || !is_positive(dt_s) || dt_s >= 0.1f)) {
+#if HAL_LOGGING_ENABLED
+        _vector_ff.flags |= 64U;
+#endif
+        return;
+    }
+    Vector2f planned_accel = _predicted_accel_ne_mss;
+#endif
+
     if (is_negative(dt_s)) {
         return;
     }
-
     // Integrate predicted acceleration
     Vector2f desired_vel_ne_ms = _pos_control.get_vel_desired_NED_ms().xy();
+
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+#if HAL_LOGGING_ENABLED
+    const Vector2f initial_vel = desired_vel_ne_ms;
+#endif
+#endif
 
     // update the desired velocity using our predicted acceleration
     desired_vel_ne_ms += _predicted_accel_ne_mss * dt_s;
@@ -383,6 +413,13 @@ void AC_Loiter::calc_desired_velocity(bool avoidance_on)
         _brake_accel_mss += constrain_float(loiter_brake_accel_mss - _brake_accel_mss, -_brake_jerk_max_msss * dt_s, _brake_jerk_max_msss * dt_s);
         loiter_accel_brake_mss = desired_vel_norm * _brake_accel_mss;
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+        // Use the deceleration actually applied by the planner, including its stop at zero.
+        if (m22 && isfinite(dt_s) && is_positive(dt_s)) {
+            const float decel = MIN(drag_decel_mss + _brake_accel_mss, desired_speed_ms / dt_s);
+            planned_accel -= desired_vel_norm * decel;
+        }
+#endif
         // Update desired speed based on braking and drag
         desired_speed_ms = MAX(desired_speed_ms - (drag_decel_mss + _brake_accel_mss) * dt_s, 0.0f);
         desired_vel_ne_ms = desired_vel_norm * desired_speed_ms;
@@ -397,6 +434,9 @@ void AC_Loiter::calc_desired_velocity(bool avoidance_on)
         desired_vel_ne_ms = desired_vel_ne_ms * gnd_speed_limit_ms / desired_vel_ms;
     }
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    bool avoided = false;
+#endif
 #if AP_AVOIDANCE_ENABLED && !APM_BUILD_TYPE(APM_BUILD_ArduPlane)
     if (avoidance_on) {
         // Apply fence/obstacle avoidance adjustments (velocity only)
@@ -404,7 +444,14 @@ void AC_Loiter::calc_desired_velocity(bool avoidance_on)
         AC_Avoid *_avoid = AP::ac_avoid();
         if (_avoid != nullptr) {
             Vector3f avoidance_vel_ned_cms{desired_vel_ne_ms.x * 100.0, desired_vel_ne_ms.y * 100.0, 0.0f};
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+            const Vector2f before_avoid_cms = avoidance_vel_ned_cms.xy();
+#endif
             _avoid->adjust_velocity(avoidance_vel_ned_cms, _pos_control.NE_get_pos_p().kP(), _accel_max_ne_mss * 100.0, _pos_control.D_get_pos_p().kP(), _pos_control.D_get_max_accel_mss() * 100.0, dt_s);
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+            // Compare in cm/s. Ignore roundoff, but retain sub-cm/s avoidance steps at 400 Hz.
+            avoided = (before_avoid_cms - avoidance_vel_ned_cms.xy()).length_squared() > 1.0e-6f;
+#endif
             desired_vel_ne_ms = avoidance_vel_ned_cms.xy() * 0.01;
         }
     }
@@ -417,5 +464,68 @@ void AC_Loiter::calc_desired_velocity(bool avoidance_on)
     desired_pos_ned_m += (desired_vel_ne_ms * dt_s).topostype();
 
     // Send updated position, velocity, and acceleration to the position controller
-    _pos_control.set_pos_vel_accel_NE_m(desired_pos_ned_m, desired_vel_ne_ms, _desired_accel_ne_mss);
+    Vector2f ff = _desired_accel_ne_mss;
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    if (m22) {
+        const bool vector = translation == Translation::VECTOR;
+        const bool speed_limit = desired_vel_ms > gnd_speed_limit_ms;
+        uint8_t flags = (vector ? 1U : 0U) | (enabled ? 2U : 0U) | (speed_limit ? 4U : 0U) | (avoided ? 8U : 0U);
+        auto &state = _vector_ff;
+        if (want || transitioning) {
+            // Blend RC mode changes over 0.5 s. Never differentiate an EKF or fence velocity step.
+            const float step = dt_s / 0.5f;
+            state.blend = constrain_float(state.blend + (want ? step : -step), 0.0f, 1.0f);
+            ff += (planned_accel - ff) * state.blend;
+            // Limit changes to 0.10 m/s/s per nominal 400 Hz tick.
+            if (state.valid) {
+                Vector2f delta = ff - state.previous;
+                if (delta.limit_length(40.0f * dt_s)) {
+                    ff = state.previous + delta;
+                    flags |= 16U;
+                }
+            }
+            if (ff.limit_length(MAX(pilot_acceleration_max_mss, _brake_accel_max_mss.get()))) {
+                flags |= 32U;
+            }
+            // Constraints take precedence over smoothing. Avoidance supplies no individual obstacle normals.
+            if (avoided) {
+                ff.zero();
+            } else if (speed_limit) {
+                const Vector2f dir = desired_vel_ne_ms.normalized();
+                ff -= dir * MAX(0.0f, ff * dir);
+            }
+        } else {
+            state.blend = 0.0f;
+        }
+        state.previous = ff;
+        state.valid = true;
+#if HAL_LOGGING_ENABLED
+        state.flags |= flags;
+        const uint32_t now = AP_HAL::millis();
+        if (now - state.log_ms >= 50U && is_positive(dt_s)) {
+            const Vector2f error = ff - (desired_vel_ne_ms - initial_vel) / dt_s;
+            // @LoggerMessage: M22F
+            // @Description: M22 Loiter horizontal feedforward (m/s/s)
+            // @Field: TimeUS: Time since startup
+            // @Field: Mix: Fraction of planner feedforward
+            // @Field: Flags: Vector, option, speed, avoidance, slew, magnitude, bad dt (bits 0-6, OR over interval)
+            // @Field: OldN: Original north feedforward
+            // @Field: OldE: Original east feedforward
+            // @Field: PlanN: Planned north acceleration
+            // @Field: PlanE: Planned east acceleration
+            // @Field: FFN: Applied north feedforward
+            // @Field: FFE: Applied east feedforward
+            // @Field: Err: Magnitude of mismatch with this step's velocity increment divided by dt
+            AP::logger().WriteStreaming("M22F", "TimeUS,Mix,Flags,OldN,OldE,PlanN,PlanE,FFN,FFE,Err", "QfBfffffff",
+                                        AP_HAL::micros64(), state.blend, state.flags, _desired_accel_ne_mss.x,
+                                        _desired_accel_ne_mss.y, planned_accel.x, planned_accel.y, ff.x, ff.y, error.length());
+            state.flags = 0;
+            state.log_ms = now;
+        }
+#else
+        (void)flags;
+#endif
+    }
+#endif
+    _pos_control.set_pos_vel_accel_NE_m(desired_pos_ned_m, desired_vel_ne_ms, ff);
 }

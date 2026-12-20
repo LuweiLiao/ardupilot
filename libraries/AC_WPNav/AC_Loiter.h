@@ -1,6 +1,7 @@
 #pragma once
 
 #include <AP_Common/AP_Common.h>
+#include <AP_Motors/AP_Motors_config.h>
 #include <AP_Param/AP_Param.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Common/Location.h>
@@ -69,7 +70,8 @@ public:
 
     // Runs the loiter control loop, computing desired acceleration and updating position control.
     // If `avoidance_on` is true, velocity is adjusted using avoidance logic before being applied.
-    void update(bool avoidance_on = true);
+    enum class Translation : uint8_t { STANDARD, TILT, VECTOR };
+    void update(bool avoidance_on = true, Translation translation = Translation::STANDARD);
 
     // Sets the maximum allowed horizontal loiter speed in m/s.
     void set_speed_max_NE_ms(float speed_max_NE_ms);
@@ -105,7 +107,7 @@ protected:
     // - Applies drag and braking forces when sticks are released.
     // - Velocity is adjusted for fence/avoidance if enabled.
     // - Resulting velocity and acceleration are sent to the position controller.
-    void calc_desired_velocity(bool avoidance_on = true);
+    void calc_desired_velocity(bool avoidance_on, Translation translation);
 
     // Returns accel_turn_mss shortened so that |accel_pilot_mss + turn| does not exceed the pilot lean angle limit.
     Vector2f limit_turn_accel(const Vector2f& accel_pilot_mss, const Vector2f& accel_turn_mss) const;
@@ -127,8 +129,21 @@ protected:
     // Bitfields of LOITER_OPTIONS
     enum class LoiterOption {
         COORDINATED_TURN_ENABLED    = (1U << 0),    // Enable Coordinated Turn
+        M22_VECTOR_FF = (1U << 1),
     };
     bool loiter_option_is_set(LoiterOption option) const;
+
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    struct {
+        Vector2f previous;
+        float blend;
+        bool valid;
+#if HAL_LOGGING_ENABLED
+        uint32_t log_ms;
+        uint8_t flags;
+#endif
+    } _vector_ff;
+#endif
 
     // loiter controller internal variables
     Vector2f    _desired_accel_ne_mss;      // Pilot-requested horizontal acceleration in m/s² (after smoothing), in the NE (horizontal) frame.
