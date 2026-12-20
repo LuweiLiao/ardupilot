@@ -266,7 +266,8 @@ bool CANIface::select(bool &read_select, bool &write_select,
         _pollfd.events |= POLLIN;
     }
     const uint64_t now_us = AP_HAL::micros64();
-    if (sem_handle != nullptr && blocking_deadline > now_us) {
+    // A queued virtual CAN frame is already ready. Waiting here can add one loop per frame.
+    if (need_block && sem_handle != nullptr && blocking_deadline > now_us) {
         IGNORE_RETURN(sem_handle->wait(blocking_deadline - now_us));
     }
 
