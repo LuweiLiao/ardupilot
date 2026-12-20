@@ -213,6 +213,7 @@ def main():
     fcu_seen = False
     origin_ack = False
     last_origin_send = 0.0
+    last_time_send = 0.0
     last_fcu_hb = 0.0
     last_boot_ms = None
 
@@ -365,6 +366,13 @@ def main():
                     )
                     last_vel_send = now
                     mav_vel_cnt += 1
+
+        # Periodic Ethernet wall-clock time sync -> ArduPilot RTC (MAVLink SYSTEM_TIME)
+        if fcu_seen and (now - last_time_send >= 2.0):
+            unix_us = int(time.time() * 1e6)
+            if unix_us > 1700000000_000000:
+                mav.mav.system_time_send(unix_us, 0)
+                last_time_send = now
 
         # Periodic rates & status JSON
         if now - rate_t0 >= 1.0:
