@@ -34,6 +34,9 @@
 # include <AP_InertialSensor/AP_InertialSensor.h>
 
 # include "AP_MotorsTri_M22.h"
+#if HAL_LOGGING_ENABLED
+# include <AP_Logger/AP_Logger.h>
+#endif
 
 extern const AP_HAL::HAL& hal;
 
@@ -221,6 +224,9 @@ void AP_MotorsTri_M22::init(motor_frame_class frame_class, motor_frame_type fram
     setup_motors(frame_class, frame_type);
     _rear_thrust_lpf.reset(0.0f);
     reset_pitch_ff_state();
+    _achieved_rpy.zero();
+    _achieved_rpy_sat_mask = 0;
+    _achieved_rpy_valid = false;
 
     _mav_type = MAV_TYPE_TRICOPTER;
 
@@ -292,6 +298,31 @@ uint32_t AP_MotorsTri_M22::get_motor_mask()
     }
 
     return mask;
+}
+
+#if HAL_LOGGING_ENABLED
+void AP_MotorsTri_M22::Log_Write()
+{
+    AP_MotorsMatrix::Log_Write();
+    const uint8_t limits = _log_limits.exchange(0, std::memory_order_relaxed);
+    // @LoggerMessage: M22S
+    // @Description: M22 allocation limits accumulated between motor log samples
+    // @Field: TimeUS: Time since startup
+    // @Field: Axes: Roll, pitch, yaw saturation (bits 0-2)
+    // @Field: Src: Yaw limit, rear clipping, roll/pitch scaling, legacy mixer, wrench mixer (bits 0-4)
+    AP::logger().WriteStreaming("M22S", "TimeUS,Axes,Src", "QBB", AP_HAL::micros64(),
+                                uint8_t(limits & 7U), uint8_t(limits >> 3));
+}
+#endif
+
+bool AP_MotorsTri_M22::get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_mask) const
+{
+    if (!_achieved_rpy_valid) {
+        return false;
+    }
+    rpy_out = _achieved_rpy;
+    sat_mask = _achieved_rpy_sat_mask;
+    return true;
 }
 
 bool AP_MotorsTri_M22::arming_checks(size_t buflen, char *buffer) const
@@ -389,6 +420,9 @@ void AP_MotorsTri_M22::output_to_motors()
         }
         _rear_thrust_lpf.reset(0.0f);
         reset_pitch_ff_state();
+        _achieved_rpy.zero();
+        _achieved_rpy_sat_mask = 0;
+        _achieved_rpy_valid = false;
         _actuator[REAR] = rear_rev ? 0.5f : 0.0f;
         break;
 
@@ -402,6 +436,9 @@ void AP_MotorsTri_M22::output_to_motors()
         }
         _rear_thrust_lpf.reset(0.0f);
         reset_pitch_ff_state();
+        _achieved_rpy.zero();
+        _achieved_rpy_sat_mask = 0;
+        _achieved_rpy_valid = false;
         if (rear_rev) {
             // 进入地面怠速后，后桨直接回中停转，不受 MOT_SLEW_DN_TIME 限制。
             _actuator[REAR] = 0.5f;
@@ -661,6 +698,7 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
     // 油门调整：基座取 -rpy_low，保证最低的电机不小于 0
     const float throttle_best_rpy = -rpy_low;
     float thr_adj = throttle_thrust - throttle_best_rpy;
+    float total_rpy_scale = rpy_scale;
     if (rpy_scale < 1.0f) {
         limit.roll = true;
         limit.pitch = true;
@@ -673,6 +711,7 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
         // 基座高于飞行员油门：缩小 RPY，总推力不超过油门指令
         if (throttle_best_rpy > 1e-6f) {
             const float scale2 = MIN(1.0f, throttle_thrust / throttle_best_rpy);
+            total_rpy_scale *= scale2;
             for (uint8_t i = 0; i < REAR; i++) {
                 _rpy_out[i] *= scale2;
             }
@@ -703,6 +742,28 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
     _tilt_angle_rad[L_PITCH] = alpha_cmd_rad;
     _tilt_angle_rad[R_ROLL]  = lateral;
     _tilt_angle_rad[L_ROLL]  = lateral;
+
+    const float rear_raw = (_rear_reversible.get() != 0) ? _rpy_out[REAR] : (throttle_base + _rpy_out[REAR]);
+    const float rear_clip_delta = _thrust[REAR] - rear_raw;
+    _achieved_rpy.x = total_rpy_scale * (_roll_in + _roll_in_ff);
+    _achieved_rpy.y = (_pitch_in + _pitch_in_ff) - (rear_clip_delta / compensation_gain);
+    _achieved_rpy.z = total_rpy_scale * (yaw_thrust / compensation_gain);
+    uint8_t leg_sat = 0;
+    if (total_rpy_scale < 0.9999f || limit.roll) {
+        leg_sat |= (1U << 0);
+    }
+    if (fabsf(rear_clip_delta) > 1e-4f || limit.pitch) {
+        leg_sat |= (1U << 1);
+    }
+    if (total_rpy_scale < 0.9999f || limit.yaw) {
+        leg_sat |= (1U << 2);
+    }
+    _achieved_rpy_sat_mask = leg_sat;
+#if HAL_LOGGING_ENABLED
+    _log_limits.fetch_or(leg_sat | (limit.yaw ? 8U : 0U) | (fabsf(rear_clip_delta) > 1e-4f ? 16U : 0U) |
+                         (total_rpy_scale < 0.9999f ? 32U : 0U) | 64U, std::memory_order_relaxed);
+#endif
+    _achieved_rpy_valid = !_achieved_rpy.is_nan() && !_achieved_rpy.is_inf();
 
     _est_body_x_thrust_ratio = 0.0f;
 
@@ -1091,6 +1152,37 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc()
         thr_lin.apply_thrust_curve_and_volt_scaling(fabsf(_thrust[REAR])) >= 1.0f) {
         alloc_limit.pitch = true;
     }
+
+    const float u6_clip_delta = _thrust[REAR] - u[6];
+    float yaw_force_resid = 0.0f;
+    if (s_y < 0.9999f && is_positive(k_yaw)) {
+        // s_y < 1 时，未完全抵消的 u_force_noyaw 偏航分量 = -k*(1 - s_y)*(B_yaw · u_force_yaw)
+        float tau_z_fy = 0.0f;
+        for (uint8_t j = 0; j < M22_NU; j++) {
+            tau_z_fy += B[5][j] * u_force_yaw[j];
+        }
+        yaw_force_resid = -k * (1.0f - s_y) * tau_z_fy / k_yaw;
+    }
+    _achieved_rpy.x = s_rp * (_roll_in + _roll_in_ff);
+    _achieved_rpy.y = s_rp * (_pitch_in + _pitch_in_ff) - (u6_clip_delta / compensation_gain);
+    _achieved_rpy.z = (s_y * yaw_thrust + yaw_force_resid) / compensation_gain;
+    uint8_t wa_sat = 0;
+    if (s_rp < 0.9999f || alloc_limit.roll) {
+        wa_sat |= (1U << 0);
+    }
+    if (s_rp < 0.9999f || fabsf(u6_clip_delta) > 1e-4f || alloc_limit.pitch) {
+        wa_sat |= (1U << 1);
+    }
+    if (s_y < 0.9999f || fabsf(u6_clip_delta) > 1e-4f || alloc_limit.yaw) {
+        wa_sat |= (1U << 2);
+    }
+    _achieved_rpy_sat_mask = wa_sat;
+#if HAL_LOGGING_ENABLED
+    _log_limits.fetch_or(wa_sat | ((s_y < 0.9999f || alloc_limit.yaw) ? 8U : 0U) |
+                         (fabsf(u6_clip_delta) > 1e-4f ? 16U : 0U) |
+                         (s_rp < 0.9999f ? 32U : 0U) | 128U, std::memory_order_relaxed);
+#endif
+    _achieved_rpy_valid = !_achieved_rpy.is_nan() && !_achieved_rpy.is_inf();
 
     _est_body_x_thrust_ratio = 0.0f;
     _throttle_out = k / compensation_gain;

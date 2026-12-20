@@ -319,6 +319,10 @@ public:
     //  this can be used to ensure other pwm outputs (i.e. for servos) do not conflict
     virtual uint32_t    get_motor_mask() = 0;
 
+    // Post-allocation, post-saturation effective normalized R/P/Y rate-controller output
+    // (excluding model-based feedforwards) and per-axis saturation mask (bit0=R, bit1=P, bit2=Y).
+    virtual bool        get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_mask) const { return false; }
+
     // pilot input in the -1 ~ +1 range for roll, pitch and yaw. 0~1 range for throttle
     void                set_radio_passthrough(float roll_input, float pitch_input, float throttle_input, float yaw_input);
 

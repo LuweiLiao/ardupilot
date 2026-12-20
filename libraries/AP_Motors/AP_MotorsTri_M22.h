@@ -7,6 +7,9 @@
 #if AP_MOTORS_TRI_M22_ENABLED
 
 #include <AP_Common/AP_Common.h>
+#if HAL_LOGGING_ENABLED
+#include <atomic>
+#endif
 #include <AP_Math/AP_Math.h>
 #include <Filter/LowPassFilter.h>
 #include <SRV_Channel/SRV_Channel.h>
@@ -59,7 +62,11 @@ public:
     void set_frame_class_and_type(motor_frame_class frame_class, motor_frame_type frame_type) override;
     void set_update_rate(uint16_t speed_hz) override;
     void output_to_motors() override;
+#if HAL_LOGGING_ENABLED
+    void Log_Write() override;
+#endif
     uint32_t get_motor_mask() override;
+    bool get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_mask) const override;
     bool arming_checks(size_t buflen, char *buffer) const override;
 
     static const struct AP_Param::GroupInfo var_info[];
@@ -152,6 +159,12 @@ private:
     float _tilt_angle_rad[TiltIndex_COUNT];   // 4 路舵机角度，弧度
     float _rpy_out[MotorIndex_COUNT];         // 混控后的 RPY 输出（不含油门）
 
+#if HAL_LOGGING_ENABLED
+    std::atomic<uint8_t> _log_limits{0};
+#endif
+    Vector3f _achieved_rpy;                   // 分配及限幅后实际实现的归一化 R/P/Y 控制量（不含模型前馈）
+    uint8_t  _achieved_rpy_sat_mask;          // bit0=R, bit1=P, bit2=Y 饱和标志
+    bool     _achieved_rpy_valid;
     float _est_body_x_thrust_ratio;
     bool  _servos_assigned;
 };

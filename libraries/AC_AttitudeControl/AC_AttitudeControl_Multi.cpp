@@ -1,5 +1,6 @@
 #include "AC_AttitudeControl_Multi.h"
 #include <AP_HAL/AP_HAL.h>
+#include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
 #include <AC_PID/AC_PID.h>
 #include <AP_Scheduler/AP_Scheduler.h>
@@ -331,6 +332,18 @@ const AP_Param::GroupInfo AC_AttitudeControl_Multi::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("THR_G_BOOST", 7, AC_AttitudeControl_Multi, _throttle_gain_boost, 0.0f),
 
+    // @Group: ESO_R_
+    // @Path: AC_RateLESO.cpp
+    AP_SUBGROUPINFO(_leso_roll, "ESO_R_", 8, AC_AttitudeControl_Multi, AC_RateLESO),
+
+    // @Group: ESO_P_
+    // @Path: AC_RateLESO.cpp
+    AP_SUBGROUPINFO(_leso_pitch, "ESO_P_", 9, AC_AttitudeControl_Multi, AC_RateLESO),
+
+    // @Group: ESO_Y_
+    // @Path: AC_RateLESO.cpp
+    AP_SUBGROUPINFO(_leso_yaw, "ESO_Y_", 10, AC_AttitudeControl_Multi, AC_RateLESO),
+
     AP_GROUPEND
 };
 
@@ -472,19 +485,123 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
     _rate_gyro_rads = gyro_rads;
     _rate_gyro_time_us = AP_HAL::micros64();
 
-    _motors.set_roll(get_rate_roll_pid().update_all(ang_vel_body.x, gyro_rads.x,  dt, _motors.limit.roll, pd_scale.x, _rate_modifiers.i_scale.x) + _rate_modifiers.actuator_sysid.x);
+    // Atomic reset consumption and airborne/achieved-control gating
+    const bool reset_req = _leso_reset_req.exchange(false, std::memory_order_acq_rel);
+    const bool grounded = _leso_grounded.load(std::memory_order_acquire);
+    Vector3f u_eff_prev;
+    uint8_t sat_mask = 0;
+    const bool has_achieved = _motors.get_achieved_rpy_output(u_eff_prev, sat_mask);
+    const bool leso_active = !reset_req && !grounded && has_achieved && _motors.armed() &&
+                             (_motors.get_spool_state() == AP_Motors::SpoolState::THROTTLE_UNLIMITED);
+
+    float u_eso_r = 0.0f;
+    float u_eso_p = 0.0f;
+    float u_eso_y = 0.0f;
+    if (leso_active && _rate_modifiers.leso_relax) {
+        const float tc = _rate_modifiers.leso_relax_tc;
+        u_eso_r = _leso_roll.relax(gyro_rads.x, u_eff_prev.x, dt, tc);
+        u_eso_p = _leso_pitch.relax(gyro_rads.y, u_eff_prev.y, dt, tc);
+        u_eso_y = _leso_yaw.relax(gyro_rads.z, u_eff_prev.z, dt, tc);
+    } else {
+        u_eso_r = _leso_roll.update(gyro_rads.x, u_eff_prev.x, dt, leso_active, (sat_mask & (1U << 0)) != 0);
+        u_eso_p = _leso_pitch.update(gyro_rads.y, u_eff_prev.y, dt, leso_active, (sat_mask & (1U << 1)) != 0);
+        u_eso_y = _leso_yaw.update(gyro_rads.z, u_eff_prev.z, dt, leso_active, (sat_mask & (1U << 2)) != 0);
+    }
+
+    const float u_pid_r = get_rate_roll_pid().update_all(ang_vel_body.x, gyro_rads.x,  dt, _motors.limit.roll, pd_scale.x, _rate_modifiers.i_scale.x) + _rate_modifiers.actuator_sysid.x;
+    _motors.set_roll(u_pid_r + u_eso_r);
     _motors.set_roll_ff(get_rate_roll_pid().get_ff());
 
-    _motors.set_pitch(get_rate_pitch_pid().update_all(ang_vel_body.y, gyro_rads.y,  dt, _motors.limit.pitch, pd_scale.y, _rate_modifiers.i_scale.y) + _rate_modifiers.actuator_sysid.y);
+    const float u_pid_p = get_rate_pitch_pid().update_all(ang_vel_body.y, gyro_rads.y,  dt, _motors.limit.pitch, pd_scale.y, _rate_modifiers.i_scale.y) + _rate_modifiers.actuator_sysid.y;
+    _motors.set_pitch(u_pid_p + u_eso_p);
     _motors.set_pitch_ff(get_rate_pitch_pid().get_ff());
 
-    _motors.set_yaw(get_rate_yaw_pid().update_all(ang_vel_body.z, gyro_rads.z,  dt, _motors.limit.yaw, pd_scale.z, _rate_modifiers.i_scale.z) + _rate_modifiers.actuator_sysid.z);
+    const float u_pid_y = get_rate_yaw_pid().update_all(ang_vel_body.z, gyro_rads.z,  dt, _motors.limit.yaw, pd_scale.z, _rate_modifiers.i_scale.z) + _rate_modifiers.actuator_sysid.z;
+    _motors.set_yaw(u_pid_y + u_eso_y);
     _motors.set_yaw_ff(get_rate_yaw_pid().get_ff()*_feedforward_scalar);
+
+#if HAL_LOGGING_ENABLED
+    uint8_t en_mask = 0;
+    if (_leso_roll.enabled())  { en_mask |= (1U << 0); }
+    if (_leso_pitch.enabled()) { en_mask |= (1U << 1); }
+    if (_leso_yaw.enabled())   { en_mask |= (1U << 2); }
+    _leso_log.active = leso_active && (en_mask != 0);
+    if (_leso_log.active) {
+        _leso_log.time_us = _rate_gyro_time_us;
+        _leso_log.sat_mask = sat_mask;
+        _leso_log.en_mask = en_mask;
+        const AC_RateLESO *axes[3] = { &_leso_roll, &_leso_pitch, &_leso_yaw };
+        const float gyros[3] = { gyro_rads.x, gyro_rads.y, gyro_rads.z };
+        for (uint8_t ax = 0; ax < 3; ax++) {
+            _leso_log.gyr[ax]  = gyros[ax];
+            _leso_log.est[ax]  = axes[ax]->omega_hat();
+            _leso_log.fhat[ax] = axes[ax]->f_hat();
+            _leso_log.ueff[ax] = axes[ax]->u_eff();
+            _leso_log.ulag[ax] = axes[ax]->u_lag();
+            _leso_log.ueso[ax] = axes[ax]->u_eso();
+        }
+    }
+#endif
 
     _pd_scale_used = pd_scale;
     _i_scale_used = _rate_modifiers.i_scale;
     _angle_P_scale_used = _rate_modifiers.angle_P_scale;
 }
+
+void AC_AttitudeControl_Multi::set_rate_observer_grounded(bool grounded)
+{
+    _leso_grounded.store(grounded, std::memory_order_release);
+}
+
+void AC_AttitudeControl_Multi::reset_rate_observers()
+{
+    _leso_reset_req.store(true, std::memory_order_release);
+}
+
+void AC_AttitudeControl_Multi::relax_rate_observers(float dt, float tc)
+{
+    _leso_relax_tc_next = tc;
+    _leso_relax_next = true;
+}
+
+#if HAL_LOGGING_ENABLED
+void AC_AttitudeControl_Multi::Write_LESO()
+{
+    if (!_leso_log.active || _leso_log.en_mask == 0) {
+        return;
+    }
+    const uint64_t now_us = _leso_log.time_us;
+    if (now_us <= _last_leso_log_us || (now_us - _last_leso_log_us) < 20000U) {
+        return;
+    }
+    _last_leso_log_us = now_us;
+    AP_Logger *logger = AP_Logger::get_singleton();
+    if (logger == nullptr || !logger->logging_enabled()) {
+        return;
+    }
+    for (uint8_t ax = 0; ax < 3; ax++) {
+        if ((_leso_log.en_mask & (1U << ax)) == 0) {
+            continue;
+        }
+        const uint8_t sat = (_leso_log.sat_mask & (1U << ax)) ? 1U : 0U;
+        // @LoggerMessage: LESO
+        // @Description: Rate-loop 2nd-order lag-synchronized LESO telemetry
+        // @Field: TimeUS: Time since system startup
+        // @Field: Ax: Axis index (0=Roll, 1=Pitch, 2=Yaw)
+        // @Field: Sat: Axis saturation freeze flag (0=normal, 1=saturated)
+        // @Field: Gyr: Measured body angular rate (rad/s)
+        // @Field: Est: Estimated body angular rate (rad/s)
+        // @Field: Fhat: Estimated total disturbance acceleration (rad/s^2)
+        // @Field: Ueff: Post-allocation effective control input
+        // @Field: Ulag: Lag-synchronized control input
+        // @Field: Ueso: Applied disturbance compensation output
+        logger->WriteStreaming("LESO", "TimeUS,Ax,Sat,Gyr,Est,Fhat,Ueff,Ulag,Ueso", "QBBffffff",
+                               now_us, ax, sat,
+                               _leso_log.gyr[ax], _leso_log.est[ax], _leso_log.fhat[ax],
+                               _leso_log.ueff[ax], _leso_log.ulag[ax], _leso_log.ueso[ax]);
+    }
+}
+#endif
 
 void AC_AttitudeControl_Multi::record_rate_modifiers()
 {
@@ -493,6 +610,8 @@ void AC_AttitudeControl_Multi::record_rate_modifiers()
     _rate_modifiers.pd_scale = _pd_scale;
     _rate_modifiers.i_scale = _i_scale;
     _rate_modifiers.angle_P_scale = _angle_P_scale;
+    _rate_modifiers.leso_relax = _leso_relax_next;
+    _rate_modifiers.leso_relax_tc = _leso_relax_tc_next;
 }
 
 // reset the rate controller target loop updates and apply the angle P boost for the next angle controller run
@@ -500,6 +619,7 @@ void AC_AttitudeControl_Multi::record_rate_modifiers()
 void AC_AttitudeControl_Multi::rate_controller_target_reset()
 {
     record_rate_modifiers();
+    _leso_relax_next = false;
     AC_AttitudeControl::rate_controller_target_reset();
 
     const float angle_p_boost = sq(get_throttle_pd_boost());

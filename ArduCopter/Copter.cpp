@@ -652,6 +652,7 @@ void Copter::loop_rate_logging()
     }
 
     motors->Log_Write_SPOL();
+    attitude_control->Write_LESO();
 }
 
 // ten_hz_logging_loop

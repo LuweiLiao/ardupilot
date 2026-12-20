@@ -312,6 +312,7 @@ void AC_AttitudeControl::reset_rate_controller_I_terms()
     get_rate_roll_pid().reset_I();
     get_rate_pitch_pid().reset_I();
     get_rate_yaw_pid().reset_I();
+    reset_rate_observers();
 }
 
 // reset rate controller I terms smoothly to zero in 0.5 seconds
@@ -320,6 +321,7 @@ void AC_AttitudeControl::reset_rate_controller_I_terms_smoothly()
     get_rate_roll_pid().relax_integrator(0.0, _dt_s, AC_ATTITUDE_RATE_RELAX_TC);
     get_rate_pitch_pid().relax_integrator(0.0, _dt_s, AC_ATTITUDE_RATE_RELAX_TC);
     get_rate_yaw_pid().relax_integrator(0.0, _dt_s, AC_ATTITUDE_RATE_RELAX_TC);
+    relax_rate_observers(_dt_s, AC_ATTITUDE_RATE_RELAX_TC);
 }
 
 // reset the rate controller target loop updates

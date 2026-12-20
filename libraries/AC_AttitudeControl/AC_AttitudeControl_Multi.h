@@ -3,7 +3,9 @@
 /// @file    AC_AttitudeControl_Multi.h
 /// @brief   ArduCopter attitude control library
 
+#include <atomic>
 #include "AC_AttitudeControl.h"
+#include "AC_RateLESO.h"
 #include <AP_Motors/AP_MotorsMulticopter.h>
 
 // default rate controller PID gains
@@ -53,6 +55,11 @@ public:
     const AC_PID& get_rate_roll_pid() const override { return _pid_rate_roll; }
     const AC_PID& get_rate_pitch_pid() const override { return _pid_rate_pitch; }
     const AC_PID& get_rate_yaw_pid() const override { return _pid_rate_yaw; }
+
+    void set_rate_observer_grounded(bool grounded) override;
+#if HAL_LOGGING_ENABLED
+    void Write_LESO() override;
+#endif
 
     // Update Alt_Hold angle maximum
     void update_althold_lean_angle_max(float throttle_in) override;
@@ -156,6 +163,34 @@ protected:
     // angle_p/pd boost multiplier
     AP_Float              _throttle_gain_boost;
 
+    // 3-axis rate-loop lag-synchronized LESO (ATC_ESO_R_*, ATC_ESO_P_*, ATC_ESO_Y_*)
+    AC_RateLESO           _leso_roll;
+    AC_RateLESO           _leso_pitch;
+    AC_RateLESO           _leso_yaw;
+    std::atomic<bool>     _leso_grounded{true};
+    std::atomic<bool>     _leso_reset_req{false};
+    bool                  _leso_relax_next;
+    float                 _leso_relax_tc_next{AC_ATTITUDE_RATE_RELAX_TC};
+
+#if HAL_LOGGING_ENABLED
+    struct LesoLogSnapshot {
+        uint64_t time_us;
+        float gyr[3];
+        float est[3];
+        float fhat[3];
+        float ueff[3];
+        float ulag[3];
+        float ueso[3];
+        uint8_t sat_mask;
+        uint8_t en_mask;
+        bool active;
+    } _leso_log;
+    uint64_t              _last_leso_log_us;
+#endif
+
+    void reset_rate_observers() override;
+    void relax_rate_observers(float dt, float tc) override;
+
     // per-loop sysid and gain scale modifiers recorded for the rate controller, which may run several times per main loop on the rate thread
     struct {
         Vector3f sysid_ang_vel_body_rads;
@@ -164,5 +199,7 @@ protected:
         Vector3f i_scale{1,1,1};
         // the angle P scale the angle controller ran with, reported by get_last_angle_P_scale()
         Vector3f angle_P_scale{1,1,1};
+        bool leso_relax;
+        float leso_relax_tc{AC_ATTITUDE_RATE_RELAX_TC};
     } _rate_modifiers;
 };

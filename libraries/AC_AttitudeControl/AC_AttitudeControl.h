@@ -157,6 +157,14 @@ public:
     // Reduce attitude control gains while landed to stop ground resonance
     void landed_gain_reduction(bool landed);
 
+    // Latch vehicle grounded state for rate-loop disturbance observers (true = grounded/inhibited)
+    virtual void set_rate_observer_grounded(bool grounded) {}
+
+#if HAL_LOGGING_ENABLED
+    // Post-motor-output logging hook for rate-loop disturbance observers (e.g. LESO)
+    virtual void Write_LESO() {}
+#endif
+
     // Sets the attitude and angular rate targets to the current vehicle state.
     // If reset_rate is false, only the attitude target is reset and current rate targets are preserved.
     void reset_target_and_rate(bool reset_rate = true);
@@ -714,6 +722,10 @@ protected:
 
     // Ratio of normal to reduced rate controller gain when landed to suppress ground resonance
     float               _landed_gain_ratio;
+
+    // Optional hooks for rate-loop disturbance observers (e.g. LESO in AC_AttitudeControl_Multi)
+    virtual void reset_rate_observers() {}
+    virtual void relax_rate_observers(float dt, float tc) {}
 
     // References to external libraries
     const AP_AHRS_View&  _ahrs;
