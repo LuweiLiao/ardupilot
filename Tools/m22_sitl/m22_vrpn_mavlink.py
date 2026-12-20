@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Lightweight pure-Python VRPN (Motive ENU m) -> ArduPilot MAVLink2 bridge.
+
+Reads vrpn_Tracker Pos_Quat and Velocity for a named rigid body over VRPN 07.x TCP,
+converts ENU/FLU -> NED/FRD (matching vrpn_mavros + MAVROS conventions),
+and streams VISION_POSITION_ESTIMATE + VISION_SPEED_ESTIMATE (+ SET_GPS_GLOBAL_ORIGIN)
+to ArduPilot over dedicated Ethernet MAVLink2 UDP port (default 14552).
+"""
+import argparse
+import json
+import math
+import os
+import select
+import signal
+import socket
+import struct
+import sys
+import time
+import numpy as np
+from pymavlink import mavutil
+
+# Force MAVLink2
+os.environ["MAVLINK20"] = "1"
+
+T_NED_ENU = np.array([[0.0, 1.0, 0.0],
+                      [1.0, 0.0, 0.0],
+                      [0.0, 0.0, -1.0]], dtype=np.float64)
+T_FLU_FRD = np.array([[1.0, 0.0, 0.0],
+                      [0.0, -1.0, 0.0],
+                      [0.0, 0.0, -1.0]], dtype=np.float64)
+
+COV21_NAN = [float("nan")] + [0.0] * 20
+COV9_NAN  = [float("nan")] + [0.0] * 8
+
+RUNNING = True
+
+def _on_sig(signum, frame):
+    global RUNNING
+    RUNNING = False
+
+signal.signal(signal.SIGTERM, _on_sig)
+signal.signal(signal.SIGINT, _on_sig)
+
+def vrpn_align8(n: int) -> int:
+    return (n + 7) & ~7
+
+def recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        c = sock.recv(n - len(buf))
+        if not c:
+            raise EOFError("VRPN TCP closed")
+        buf.extend(c)
+    return bytes(buf)
+
+def enu_flu_quat_to_ned_frd_euler(qx: float, qy: float, qz: float, qw: float):
+    norm = math.sqrt(qx*qx + qy*qy + qz*qz + qw*qw)
+    if not math.isfinite(norm) or norm < 0.5:
+        return None
+    qx /= norm; qy /= norm; qz /= norm; qw /= norm
+    xx, yy, zz = qx*qx, qy*qy, qz*qz
+    xy, xz, yz = qx*qy, qx*qz, qy*qz
+    wx, wy, wz = qw*qx, qw*qy, qw*qz
+    R_ef = np.array([
+        [1.0 - 2.0*(yy + zz), 2.0*(xy - wz),       2.0*(xz + wy)],
+        [2.0*(xy + wz),       1.0 - 2.0*(xx + zz), 2.0*(yz - wx)],
+        [2.0*(xz - wy),       2.0*(yz + wx),       1.0 - 2.0*(xx + yy)],
+    ], dtype=np.float64)
+    R_nf = T_NED_ENU @ R_ef @ T_FLU_FRD
+    roll  = math.atan2(R_nf[2, 1], R_nf[2, 2])
+    pitch = math.asin(max(-1.0, min(1.0, -R_nf[2, 0])))
+    yaw   = math.atan2(R_nf[1, 0], R_nf[0, 0])
+    if not (math.isfinite(roll) and math.isfinite(pitch) and math.isfinite(yaw)):
+        return None
+    return roll, pitch, yaw
+
+class VrpnClient:
+    def __init__(self, host: str, port: int, tracker: str):
+        self.host = host
+        self.port = port
+        self.tracker = tracker
+        self.sock = None
+        self.buf = bytearray()
+        self.senders = {}
+        self.types = {}
+        self.tracker_sid = None
+        self.pos_tid = None
+        self.vel_tid = None
+
+    def close(self):
+        if self.sock:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+            self.sock = None
+        self.buf.clear()
+        self.senders.clear()
+        self.types.clear()
+        self.tracker_sid = None
+        self.pos_tid = None
+        self.vel_tid = None
+
+    def connect(self):
+        self.close()
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        s.settimeout(3.0)
+        s.connect((self.host, self.port))
+        cookie = recv_exact(s, 24)
+        if not cookie.startswith(b"vrpn:"):
+            s.close()
+            raise RuntimeError(f"Bad VRPN cookie: {cookie!r}")
+        s.sendall(cookie)
+        s.setblocking(False)
+        self.sock = s
+        print(f"[VRPN] Connected {self.host}:{self.port} ({cookie[:16].decode('ascii','ignore')})", flush=True)
+
+    def poll(self):
+        """Non-blocking read & parse all pending VRPN messages. Returns (latest_pos, latest_vel)."""
+        latest_pos = None
+        latest_vel = None
+        if self.sock is None:
+            return None, None
+        while True:
+            try:
+                chunk = self.sock.recv(65536)
+            except BlockingIOError:
+                break
+            if not chunk:
+                raise EOFError("VRPN peer disconnected")
+            self.buf.extend(chunk)
+
+        while len(self.buf) >= 24:
+            tot = struct.unpack("!i", self.buf[:4])[0]
+            if tot < 24 or tot > 1024 * 1024:
+                raise RuntimeError(f"Corrupt VRPN packet length: {tot}")
+            need = vrpn_align8(tot)
+            if len(self.buf) < need:
+                break
+            raw = bytes(self.buf[:tot])
+            del self.buf[:need]
+
+            _, sec, usec, sid, tid, _seq = struct.unpack("!iiiiii", raw[:24])
+            body = raw[24:]
+            if tid == -1 and len(body) >= 4:
+                slen = struct.unpack("!i", body[:4])[0]
+                name = body[4:4+slen].rstrip(b"\x00").decode("ascii", "ignore")
+                self.senders[sid] = name
+                if name == self.tracker:
+                    self.tracker_sid = sid
+                    print(f"[VRPN] Found tracker '{name}' -> sid={sid}", flush=True)
+            elif tid == -2 and len(body) >= 4:
+                slen = struct.unpack("!i", body[:4])[0]
+                name = body[4:4+slen].rstrip(b"\x00").decode("ascii", "ignore")
+                self.types[sid] = name
+                if "Pos_Quat" in name:
+                    self.pos_tid = sid
+                elif "Velocity" in name:
+                    self.vel_tid = sid
+            elif self.tracker_sid is not None and sid == self.tracker_sid:
+                if tid == self.pos_tid and len(body) >= 64:
+                    sensor, _ = struct.unpack("!ii", body[:8])
+                    if sensor == 0:
+                        vals = struct.unpack("!7d", body[8:64])
+                        latest_pos = (sec + usec * 1e-6, vals[:3], vals[3:])
+                elif tid == self.vel_tid and len(body) >= 72:
+                    sensor, _ = struct.unpack("!ii", body[:8])
+                    if sensor == 0:
+                        vals = struct.unpack("!8d", body[8:72])
+                        latest_vel = (sec + usec * 1e-6, vals[:3])
+        return latest_pos, latest_vel
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--vrpn-host", default="192.168.3.167")
+    ap.add_argument("--vrpn-port", type=int, default=3883)
+    ap.add_argument("--tracker", default="m22")
+    ap.add_argument("--mav-url", default="udpin:0.0.0.0:14552")
+    ap.add_argument("--rate-hz", type=float, default=50.0)
+    ap.add_argument("--scale", type=float, default=1.0)
+    ap.add_argument("--enable-vel", type=int, default=1)
+    ap.add_argument("--origin-lat", type=int, default=312304000)
+    ap.add_argument("--origin-lon", type=int, default=1214737000)
+    ap.add_argument("--origin-alt", type=int, default=0)
+    ap.add_argument("--status-file", default="/tmp/m22_vrpn_status.json")
+    args = ap.parse_args()
+
+    mav = mavutil.mavlink_connection(args.mav_url, source_system=253, source_component=197)
+    vrpn = VrpnClient(args.vrpn_host, args.vrpn_port, args.tracker)
+
+    fcu_seen = False
+    origin_ack = False
+    last_origin_send = 0.0
+    last_fcu_hb = 0.0
+    last_boot_ms = None
+
+    send_period = 1.0 / max(1.0, args.rate_hz)
+    last_pos_send = 0.0
+    last_vel_send = 0.0
+
+    last_raw_pose = None
+    frozen_since = None
+    stale_dropped = False
+    reset_counter = 0
+
+    vrpn_pos_cnt = 0
+    mav_pos_cnt = 0
+    mav_vel_cnt = 0
+    rate_t0 = time.monotonic()
+    vrpn_hz = 0.0
+    mav_pos_hz = 0.0
+    mav_vel_hz = 0.0
+
+    latest_enu = None
+    latest_ned = None
+    latest_euler_deg = None
+    latest_vel_ned = None
+    fcu_att_deg = None
+    fcu_lpos = None
+    fcu_ekf_flags = None
+    last_status_write = 0.0
+
+    print(f"[BRIDGE] Starting VRPN {args.vrpn_host}:{args.vrpn_port}/{args.tracker} -> MAVLink2 {args.mav_url} @ {args.rate_hz:.0f} Hz", flush=True)
+
+    while RUNNING:
+        now = time.monotonic()
+        if vrpn.sock is None:
+            try:
+                vrpn.connect()
+            except Exception as e:
+                print(f"[VRPN] Connect error: {e}; retrying in 1s...", flush=True)
+                time.sleep(1.0)
+                continue
+
+        # Poll MAVLink socket non-blocking
+        while True:
+            msg = mav.recv_match(blocking=False)
+            if msg is None:
+                break
+            if msg.get_srcSystem() != 1:
+                continue
+            mt = msg.get_type()
+            if mt == "HEARTBEAT" and msg.get_srcComponent() == 1:
+                if not fcu_seen or (now - last_fcu_hb > 3.0):
+                    origin_ack = False
+                fcu_seen = True
+                last_fcu_hb = now
+            elif mt == "GPS_GLOBAL_ORIGIN":
+                origin_ack = True
+            elif mt == "ATTITUDE":
+                if last_boot_ms is not None and msg.time_boot_ms + 5000 < last_boot_ms:
+                    origin_ack = False
+                last_boot_ms = msg.time_boot_ms
+                fcu_att_deg = (
+                    round(math.degrees(msg.roll), 2),
+                    round(math.degrees(msg.pitch), 2),
+                    round(math.degrees(msg.yaw), 2),
+                )
+            elif mt == "LOCAL_POSITION_NED":
+                fcu_lpos = (
+                    round(msg.x, 4), round(msg.y, 4), round(msg.z, 4),
+                    round(msg.vx, 3), round(msg.vy, 3), round(msg.vz, 3),
+                )
+            elif mt == "EKF_STATUS_REPORT":
+                fcu_ekf_flags = {
+                    "flags": int(msg.flags),
+                    "vel_var": round(msg.velocity_variance, 4),
+                    "pos_h_var": round(msg.pos_horiz_variance, 4),
+                    "pos_v_var": round(msg.pos_vert_variance, 4),
+                    "comp_var": round(msg.compass_variance, 4),
+                }
+
+        # Send EKF origin if FCU seen and not yet acked
+        if fcu_seen and not origin_ack and (now - last_origin_send > 1.5):
+            mav.mav.set_gps_global_origin_send(
+                1, args.origin_lat, args.origin_lon, args.origin_alt, int(time.time() * 1e6)
+            )
+            last_origin_send = now
+
+        # Poll VRPN socket with short select
+        try:
+            rlist, _, _ = select.select([vrpn.sock], [], [], 0.005)
+            pos_pkt, vel_pkt = (vrpn.poll() if rlist else (None, None))
+        except Exception as e:
+            print(f"[VRPN] Read error: {e}; reconnecting...", flush=True)
+            vrpn.close()
+            stale_dropped = True
+            time.sleep(0.5)
+            continue
+
+        if pos_pkt is not None:
+            vrpn_pos_cnt += 1
+            _, (ex, ey, ez), (qx, qy, qz, qw) = pos_pkt
+            raw_tuple = (ex, ey, ez, qx, qy, qz, qw)
+            if all(math.isfinite(v) for v in raw_tuple):
+                if last_raw_pose == raw_tuple:
+                    if frozen_since is None:
+                        frozen_since = now
+                    is_frozen = (now - frozen_since) > 0.15
+                else:
+                    last_raw_pose = raw_tuple
+                    frozen_since = None
+                    is_frozen = False
+
+                if is_frozen:
+                    stale_dropped = True
+                else:
+                    euler = enu_flu_quat_to_ned_frd_euler(qx, qy, qz, qw)
+                    if euler is not None:
+                        roll, pitch, yaw = euler
+                        xn = ey * args.scale
+                        yn = ex * args.scale
+                        zn = -ez * args.scale
+                        latest_enu = (round(ex, 4), round(ey, 4), round(ez, 4))
+                        latest_ned = (round(xn, 4), round(yn, 4), round(zn, 4))
+                        latest_euler_deg = (
+                            round(math.degrees(roll), 2),
+                            round(math.degrees(pitch), 2),
+                            round(math.degrees(yaw), 2),
+                        )
+                        if stale_dropped:
+                            reset_counter = (reset_counter + 1) & 0xFF
+                            stale_dropped = False
+                        if fcu_seen and (now - last_pos_send >= send_period):
+                            usec = int(time.monotonic() * 1e6)
+                            mav.mav.vision_position_estimate_send(
+                                usec, xn, yn, zn, roll, pitch, yaw, COV21_NAN, reset_counter
+                            )
+                            last_pos_send = now
+                            mav_pos_cnt += 1
+
+        if args.enable_vel and vel_pkt is not None and not stale_dropped:
+            _, (vx_e, vy_e, vz_e) = vel_pkt
+            if all(math.isfinite(v) for v in (vx_e, vy_e, vz_e)):
+                vx_n = vy_e * args.scale
+                vy_n = vx_e * args.scale
+                vz_n = -vz_e * args.scale
+                latest_vel_ned = (round(vx_n, 4), round(vy_n, 4), round(vz_n, 4))
+                if fcu_seen and (now - last_vel_send >= send_period):
+                    usec = int(time.monotonic() * 1e6)
+                    mav.mav.vision_speed_estimate_send(
+                        usec, vx_n, vy_n, vz_n, COV9_NAN, reset_counter
+                    )
+                    last_vel_send = now
+                    mav_vel_cnt += 1
+
+        # Periodic rates & status JSON
+        if now - rate_t0 >= 1.0:
+            dt = now - rate_t0
+            vrpn_hz = round(vrpn_pos_cnt / dt, 1)
+            mav_pos_hz = round(mav_pos_cnt / dt, 1)
+            mav_vel_hz = round(mav_vel_cnt / dt, 1)
+            vrpn_pos_cnt = mav_pos_cnt = mav_vel_cnt = 0
+            rate_t0 = now
+
+        if now - last_status_write >= 0.5:
+            st = {
+                "ts": round(time.time(), 2),
+                "vrpn_connected": vrpn.sock is not None,
+                "tracker": args.tracker,
+                "tracker_sid": vrpn.tracker_sid,
+                "fcu_seen": fcu_seen,
+                "origin_ack": origin_ack,
+                "stale_dropped": stale_dropped,
+                "reset_counter": reset_counter,
+                "vrpn_hz": vrpn_hz,
+                "mav_pos_hz": mav_pos_hz,
+                "mav_vel_hz": mav_vel_hz,
+                "mocap_enu_m": latest_enu,
+                "mocap_ned_m": latest_ned,
+                "mocap_euler_deg": latest_euler_deg,
+                "mocap_vel_ned_mps": latest_vel_ned,
+                "fcu_att_deg": fcu_att_deg,
+                "fcu_lpos_ned": fcu_lpos,
+                "fcu_ekf": fcu_ekf_flags,
+            }
+            tmp = args.status_file + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(st, f, indent=2)
+            os.replace(tmp, args.status_file)
+            last_status_write = now
+
+    vrpn.close()
+    mav.close()
+    print("[BRIDGE] Clean exit.", flush=True)
+
+if __name__ == "__main__":
+    main()
