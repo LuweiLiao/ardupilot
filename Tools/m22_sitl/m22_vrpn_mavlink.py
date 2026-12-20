@@ -53,7 +53,16 @@ def recv_exact(sock: socket.socket, n: int) -> bytes:
         buf.extend(c)
     return bytes(buf)
 
-def enu_flu_quat_to_ned_frd_euler(qx: float, qy: float, qz: float, qw: float):
+def enu_flu_quat_to_ned_frd_pose(qx: float, qy: float, qz: float, qw: float):
+    """Convert VRPN ENU/FLU quaternion to Scheme-A virtual-frame horizontal yaw (singularity-free at ±90 deg pitch).
+
+    Under M22 Scheme A pitch morphing, R_nf = R_ned_virt @ Ry(theta_morph).
+    Because body +Y (right wing / pitch axis) is invariant under Ry(theta_morph),
+    extracting heading from column 1 (y_ned = R_nf[:, 1]) gives exact virtual-frame yaw
+    with zero gimbal lock across theta_morph in [-180, +180] deg.
+    We send (roll=0, pitch=0, yaw=yaw_virt) to VISION_POSITION_ESTIMATE so ArduPilot
+    NavEKF3_core::writeExtNavData()'s internal quat.to_euler() also never hits gimbal lock.
+    """
     norm = math.sqrt(qx*qx + qy*qy + qz*qz + qw*qw)
     if not math.isfinite(norm) or norm < 0.5:
         return None
@@ -67,12 +76,24 @@ def enu_flu_quat_to_ned_frd_euler(qx: float, qy: float, qz: float, qw: float):
         [2.0*(xz - wy),       2.0*(yz + wx),       1.0 - 2.0*(xx + yy)],
     ], dtype=np.float64)
     R_nf = T_NED_ENU @ R_ef @ T_FLU_FRD
-    roll  = math.atan2(R_nf[2, 1], R_nf[2, 2])
-    pitch = math.asin(max(-1.0, min(1.0, -R_nf[2, 0])))
-    yaw   = math.atan2(R_nf[1, 0], R_nf[0, 0])
-    if not (math.isfinite(roll) and math.isfinite(pitch) and math.isfinite(yaw)):
+
+    # Singularity-free virtual-frame yaw from body +Y axis (column 1)
+    y_horiz = math.hypot(R_nf[0, 1], R_nf[1, 1])
+    if y_horiz > 0.25:
+        yaw = math.atan2(-R_nf[0, 1], R_nf[1, 1])
+    else:
+        # Only reachable if aircraft rolls ~90 deg onto wingtip
+        yaw = math.atan2(R_nf[1, 0], R_nf[0, 0])
+
+    # Unwrapped physical pitch (-180..+180 deg) around +Y and virtual roll for diagnostics
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    x_fwd_horiz = R_nf[0, 0] * cy + R_nf[1, 0] * sy
+    phys_pitch = math.atan2(-R_nf[2, 0], x_fwd_horiz)
+    virt_roll  = math.atan2(R_nf[2, 1], y_horiz)
+
+    if not (math.isfinite(yaw) and math.isfinite(phys_pitch) and math.isfinite(virt_roll)):
         return None
-    return roll, pitch, yaw
+    return 0.0, 0.0, yaw, virt_roll, phys_pitch
 
 class VrpnClient:
     def __init__(self, host: str, port: int, tracker: str):
@@ -306,17 +327,17 @@ def main():
                 if is_frozen:
                     stale_dropped = True
                 else:
-                    euler = enu_flu_quat_to_ned_frd_euler(qx, qy, qz, qw)
-                    if euler is not None:
-                        roll, pitch, yaw = euler
+                    pose = enu_flu_quat_to_ned_frd_pose(qx, qy, qz, qw)
+                    if pose is not None:
+                        roll, pitch, yaw, virt_roll, phys_pitch = pose
                         xn = ey * args.scale
                         yn = ex * args.scale
                         zn = -ez * args.scale
                         latest_enu = (round(ex, 4), round(ey, 4), round(ez, 4))
                         latest_ned = (round(xn, 4), round(yn, 4), round(zn, 4))
                         latest_euler_deg = (
-                            round(math.degrees(roll), 2),
-                            round(math.degrees(pitch), 2),
+                            round(math.degrees(virt_roll), 2),
+                            round(math.degrees(phys_pitch), 2),
                             round(math.degrees(yaw), 2),
                         )
                         if stale_dropped:
