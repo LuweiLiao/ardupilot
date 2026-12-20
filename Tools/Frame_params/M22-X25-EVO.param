@@ -12,6 +12,14 @@ TTLT_SVO_LP_REV,1
 TTLT_SVO_RR_REV,1
 TTLT_SVO_LR_REV,1
 TTLT_JNT_ROL_MAX,12
+# Front-arm pitch joints are LK joint motors with no mechanical stop (user, 2026-12-20).
+# At 90 deg body pitch the joints already sit near 90 deg, so +-95 left only ~5 deg for
+# translation and braking (sim: full stick saturated). Keep driver and allocator limits equal.
+LKJ_MIN1,-150
+LKJ_MAX1,150
+LKJ_MIN2,-150
+LKJ_MAX2,150
+TTLT_JNT_PIT_MAX,150
 RC8_OPTION,221
 RC8_DZ,50
 RC9_OPTION,222
