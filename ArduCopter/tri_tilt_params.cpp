@@ -36,6 +36,15 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("BF_HMIN", 31, TriTiltState, bf_hmin, 0.6f),
 
+    // @Param: BF_JERK
+    // @DisplayName: Body-frame translation jerk limit
+    // @Description: Jerk limit of the body-frame translation planner. The velocity vector settles with a time constant of about min(LOIT_ACC_MAX_M, PILOT_ACC_Z) / BF_JERK after a stick change, so larger values stop sooner but demand faster changes from the position controller.
+    // @Units: m/s/s/s
+    // @Range: 1 20
+    // @Increment: 0.5
+    // @User: Advanced
+    AP_GROUPINFO("BF_JERK", 32, TriTiltState, bf_jerk, 5.0f),
+
     // @Param: ENABLE
     // @DisplayName: M22 tilt enable
     // @Description: Enable fixed-point tilting: the pitch joints compensate the pitch offset and the attitude controller's forward thrust is applied. When 0 the pitch offset state machine does not run. Was MOT_TILT_EN.

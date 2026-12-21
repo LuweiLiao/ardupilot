@@ -230,10 +230,12 @@ bool ModeLoiter::m22_body_frame_update(AC_Loiter::Translation translation, float
         return false;
     }
 
-    // T -> NED rotation: yaw (heading frame) then pitch offset about the body y axis
+    // T -> NED rotation: yaw (heading frame) then pitch offset about the body y axis.
+    // Use the commanded attitude (pitch offset and attitude-target yaw), not the measured one:
+    // a yaw disturbance then cannot turn the commanded path; only stick yaw rotates the frame.
     const float th = radians(copter._tritilt.pitch_off_deg);
     const float cth = cosf(th), sth = sinf(th);
-    const float psi = ahrs.get_yaw_rad();
+    const float psi = attitude_control->get_att_target_euler_rad().z;
     const float cpsi = cosf(psi), spsi = sinf(psi);
     const Vector3f fwd {cpsi, spsi, 0.0f};
     const Vector3f right {-spsi, cpsi, 0.0f};
@@ -269,15 +271,25 @@ bool ModeLoiter::m22_body_frame_update(AC_Loiter::Translation translation, float
     }
     vel_cmd *= k;
 
-    // jerk-limited shaping per T axis (same limits as Loiter in-plane, pilot vertical accel normal to it)
-    const float acc_xy = MAX(loiter_nav->get_accel_max_NE_mss(), 0.1f);
-    const float acc_z = MAX(get_pilot_accel_D_mss(), 0.1f);
-    const float jerk = MAX(loiter_nav->get_brake_jerk_max_msss(), 0.5f);
-    for (uint8_t i = 0; i < 3; i++) {
-        const float a_lim = (i < 2) ? acc_xy : acc_z;
-        shape_vel_accel(vel_cmd[i], 0.0f, _m22_bf.vel_t_ms[i], _m22_bf.accel_t_mss[i], -a_lim, a_lim, jerk, dt, true);
-        update_vel_accel(_m22_bf.vel_t_ms[i], _m22_bf.accel_t_mss[i], dt, 0.0f, 0.0f);
+    // Jerk-limited shaping of the 3D velocity vector in T. The acceleration always points along the
+    // velocity error and one limit applies to its length, so a straight command stays straight on
+    // start, cruise and braking for any stick combination (per-axis shaping would bend it).
+    const float acc = MAX(MIN(loiter_nav->get_accel_max_NE_mss(), get_pilot_accel_D_mss()), 0.1f);
+    const float jerk = MAX(copter._tritilt.bf_jerk.get(), 0.5f);
+    const Vector3f vel_err = vel_cmd - _m22_bf.vel_t_ms;
+    const float err_len = vel_err.length();
+    Vector3f accel_target;
+    if (is_positive(err_len)) {
+        const float a = MIN(sqrt_controller(err_len, jerk / acc, jerk, dt), acc);
+        accel_target = vel_err * (a / err_len);
     }
+    Vector3f accel_step = accel_target - _m22_bf.accel_t_mss;
+    const float step_len = accel_step.length();
+    if (step_len > jerk * dt) {
+        accel_step *= (jerk * dt) / step_len;
+    }
+    _m22_bf.accel_t_mss += accel_step;
+    _m22_bf.vel_t_ms += _m22_bf.accel_t_mss * dt;
 
     // minimum height: remove the descending part of the motion, keep the rest
     bool clamped = false;
@@ -307,7 +319,12 @@ bool ModeLoiter::m22_body_frame_update(AC_Loiter::Translation translation, float
     }
 
     const Vector3f vel_ned = R * _m22_bf.vel_t_ms;
-    const Vector3f accel_ned = R * _m22_bf.accel_t_mss;
+    Vector3f accel_ned = R * _m22_bf.accel_t_mss;
+    // Horizontal damping feedforward (LOIT_M22_DRAG, same as the Loiter vector feedforward):
+    // without it the horizontal part lags the vertical part and diagonal paths bow.
+    const float drag = loiter_nav->get_m22_drag();
+    accel_ned.x += vel_ned.x * drag;
+    accel_ned.y += vel_ned.y * drag;
     _m22_bf.pos_ned_m += (vel_ned * dt).topostype();
     pos_control->set_pos_vel_accel_NED_m(_m22_bf.pos_ned_m, vel_ned, accel_ned);
     pos_control->NE_update_controller();

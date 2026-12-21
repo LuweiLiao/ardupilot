@@ -96,6 +96,10 @@ public:
     float get_speed_max_NE_ms() const { return _speed_max_ne_ms; }
     float get_accel_max_NE_mss() const { return _accel_max_ne_mss; }
     float get_brake_jerk_max_msss() const { return _brake_jerk_max_msss; }
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // LOIT_M22_DRAG (1/s): equivalent horizontal damping used for the M22 velocity feedforward
+    float get_m22_drag() const { const float d = _m22_drag.get(); return (isfinite(d) && is_positive(d)) ? MIN(d, 1.0f) : 0.0f; }
+#endif
 
     // perform any required parameter conversions
     void convert_parameters();

@@ -13,6 +13,7 @@ struct TriTiltState {
     AP_Float rtz_rate;      // TTLT_RTZ_RATE: return-to-zero pitch rate (deg/s)
     AP_Int8  bias_rot;      // TTLT_BIAS_ROT: rotate EKF3 IMU bias states with the virtual frame
     AP_Float bf_hmin;       // TTLT_BF_HMIN: body-frame translation minimum target height above home (m), 0 = off
+    AP_Float bf_jerk;       // TTLT_BF_JERK: body-frame translation jerk limit (m/s^3)
 
     // M22 tilt and joint parameters, read by AP_MotorsTri_M22 (TTLT_ENABLE, TTLT_PIT_MAX, ...)
     AP_MotorsTri_M22_TiltParams m22;
