@@ -27,6 +27,15 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("BIAS_ROT", 30, TriTiltState, bias_rot, 1),
 
+    // @Param: BF_HMIN
+    // @DisplayName: Body-frame translation minimum height
+    // @Description: In Loiter with 6DoF translation and the TriTilt body-frame switch high, the position target is not allowed to descend below this height above home. Motion along the stick direction continues only in its non-descending part. 0 disables the limit. Include the tail drop below the CG at large tilt angles.
+    // @Units: m
+    // @Range: 0 5
+    // @Increment: 0.05
+    // @User: Standard
+    AP_GROUPINFO("BF_HMIN", 31, TriTiltState, bf_hmin, 0.6f),
+
     // @Param: ENABLE
     // @DisplayName: M22 tilt enable
     // @Description: Enable fixed-point tilting: the pitch joints compensate the pitch offset and the attitude controller's forward thrust is applied. When 0 the pitch offset state machine does not run. Was MOT_TILT_EN.
@@ -141,6 +150,7 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
 TriTiltState::TriTiltState()
     : state(State::IDLE),
       pitch_off_deg(0.0f),
+      body_frame_req(false),
       bias_rot_prev_deg(0.0f),
       cmd_pending(false),
       cmd_value(0.0f),

@@ -789,6 +789,7 @@ void RC_Channel::init_aux_function(const AUX_FUNC ch_option, const AuxSwitchPos 
     case AUX_FUNC::TRITILT_PITCH_CTRL:
     case AUX_FUNC::TRITILT_RETURN_TO_ZERO:
     case AUX_FUNC::TRITILT_6DOF_TRANS:
+    case AUX_FUNC::TRITILT_BODY_FRAME:
         break;
 
     // these functions require explicit initialization
@@ -954,6 +955,7 @@ const RC_Channel::LookupTable RC_Channel::lookuptable[] = {
     { AUX_FUNC::TRITILT_PITCH_CTRL, "TriTilt Pitch Control"},
     { AUX_FUNC::TRITILT_RETURN_TO_ZERO, "TriTilt Return To Zero"},
     { AUX_FUNC::TRITILT_6DOF_TRANS, "TriTilt 6DoF Translation"},
+    { AUX_FUNC::TRITILT_BODY_FRAME, "TriTilt Body Frame Translation"},
 #if HAL_MOUNT_ENABLED
     { AUX_FUNC::MOUNT_YAW_LOCK, "Mount Yaw Lock"},
     { AUX_FUNC::MOUNT_RP_LOCK, "Mount Roll/Pitch Lock"},
@@ -2044,6 +2046,7 @@ bool RC_Channel::do_aux_function(const AuxFuncTrigger &trigger)
         // read directly by ArduCopter/tri_tilt.cpp
         break;
     case AUX_FUNC::TRITILT_6DOF_TRANS:
+    case AUX_FUNC::TRITILT_BODY_FRAME:
         break;
 
 #if HAL_GENERATOR_ENABLED

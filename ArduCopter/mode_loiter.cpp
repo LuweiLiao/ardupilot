@@ -103,6 +103,12 @@ void ModeLoiter::run()
     // Loiter State Machine Determination
     AltHoldModeState loiter_state = get_alt_hold_state_D_ms(target_climb_rate_ms);
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    if (loiter_state != AltHoldModeState::Flying) {
+        m22_body_frame_stop();
+    }
+#endif
+
     // Loiter State Machine
     switch (loiter_state) {
 
@@ -146,6 +152,9 @@ void ModeLoiter::run()
         if (att6 != nullptr && motors->thrust_dir_supported()) {
             translation = att6->use_thrust_dir() ? AC_Loiter::Translation::VECTOR : AC_Loiter::Translation::TILT;
         }
+        if (m22_body_frame_update(translation, target_climb_rate_ms)) {
+            break;
+        }
 #endif
 #if AC_PRECLAND_ENABLED
         bool precision_loiter_old_state = _precision_loiter_active;
@@ -187,6 +196,148 @@ void ModeLoiter::run()
     // run the vertical position controller and set output throttle
     pos_control->D_update_controller();
 }
+
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+#include <AP_Math/control.h>
+#include <AP_Logger/AP_Logger.h>
+
+// Leave body-frame translation; Loiter resumes from the current position controller targets.
+void ModeLoiter::m22_body_frame_stop()
+{
+    if (_m22_bf.active) {
+        _m22_bf.active = false;
+        loiter_nav->init_target();
+    }
+}
+
+// M22 body-frame translation (RC aux TRITILT_BODY_FRAME high, Loiter, 6DoF vector translation).
+// Sticks give a velocity in the tilted body frame T: forward along the nose tilted by the
+// pitch offset, right, and up perpendicular to the nose. One jerk-limited planner per T axis
+// keeps start, cruise and braking on a straight line in T; the result is rotated to NED and
+// handed to the position controller as position, velocity and acceleration targets.
+// Returns true while active (the caller then skips the normal Loiter horizontal update).
+bool ModeLoiter::m22_body_frame_update(AC_Loiter::Translation translation, float climb_rate_ms)
+{
+    const float dt = pos_control->get_dt_s();
+    const bool want = copter._tritilt.body_frame_req &&
+                      translation == AC_Loiter::Translation::VECTOR &&
+                      isfinite(dt) && is_positive(dt) && dt < 0.1f;
+    if (!want) {
+        if (_m22_bf.active) {
+            m22_body_frame_stop();
+            gcs().send_text(MAV_SEVERITY_INFO, "M22: Translation frame LEVEL (Loiter)");
+        }
+        return false;
+    }
+
+    // T -> NED rotation: yaw (heading frame) then pitch offset about the body y axis
+    const float th = radians(copter._tritilt.pitch_off_deg);
+    const float cth = cosf(th), sth = sinf(th);
+    const float psi = ahrs.get_yaw_rad();
+    const float cpsi = cosf(psi), spsi = sinf(psi);
+    const Vector3f fwd {cpsi, spsi, 0.0f};
+    const Vector3f right {-spsi, cpsi, 0.0f};
+    const Vector3f down {0.0f, 0.0f, 1.0f};
+    const Vector3f xT = fwd * cth - down * sth;     // tilted nose
+    const Vector3f zT = -(fwd * sth + down * cth);  // up, perpendicular to the nose
+    const Matrix3f R {Vector3f{xT.x, right.x, zT.x},
+                      Vector3f{xT.y, right.y, zT.y},
+                      Vector3f{xT.z, right.z, zT.z}};
+    const Matrix3f Rt = R.transposed();
+
+    if (!_m22_bf.active) {
+        _m22_bf.active = true;
+        _m22_bf.pos_ned_m = pos_control->get_pos_desired_NED_m();
+        _m22_bf.vel_t_ms = Rt * pos_control->get_vel_desired_NED_ms();
+        _m22_bf.accel_t_mss = Rt * pos_control->get_accel_target_NED_mss();
+        _m22_bf.clamp_reported = false;
+        gcs().send_text(MAV_SEVERITY_INFO, "M22: Translation frame BODY (pitch %.0f)", (double)copter._tritilt.pitch_off_deg);
+    }
+
+    // pilot command in T: Loiter speed in the nose/right plane, pilot climb rate perpendicular
+    const float speed = MAX(loiter_nav->get_speed_max_NE_ms(), 0.1f);
+    Vector3f vel_cmd {-channel_pitch->norm_input_dz() * speed,
+                      channel_roll->norm_input_dz() * speed,
+                      climb_rate_ms};
+    // keep the vertical (NED) part inside the pilot climb/descent limits, preserving direction
+    const float up_ms = -(R * vel_cmd).z;
+    float k = 1.0f;
+    if (up_ms > get_pilot_speed_up_ms() && is_positive(up_ms)) {
+        k = get_pilot_speed_up_ms() / up_ms;
+    } else if (-up_ms > get_pilot_speed_dn_ms() && is_positive(-up_ms)) {
+        k = get_pilot_speed_dn_ms() / -up_ms;
+    }
+    vel_cmd *= k;
+
+    // jerk-limited shaping per T axis (same limits as Loiter in-plane, pilot vertical accel normal to it)
+    const float acc_xy = MAX(loiter_nav->get_accel_max_NE_mss(), 0.1f);
+    const float acc_z = MAX(get_pilot_accel_D_mss(), 0.1f);
+    const float jerk = MAX(loiter_nav->get_brake_jerk_max_msss(), 0.5f);
+    for (uint8_t i = 0; i < 3; i++) {
+        const float a_lim = (i < 2) ? acc_xy : acc_z;
+        shape_vel_accel(vel_cmd[i], 0.0f, _m22_bf.vel_t_ms[i], _m22_bf.accel_t_mss[i], -a_lim, a_lim, jerk, dt, true);
+        update_vel_accel(_m22_bf.vel_t_ms[i], _m22_bf.accel_t_mss[i], dt, 0.0f, 0.0f);
+    }
+
+    // minimum height: remove the descending part of the motion, keep the rest
+    bool clamped = false;
+    const float hmin = copter._tritilt.bf_hmin;
+    float h_target = 0.0f;
+    if (is_positive(hmin)) {
+        float est_d_home;
+        ahrs.get_relative_position_D_home(est_d_home);
+        const float origin_to_home_d = pos_control->get_pos_estimate_NED_m().z - est_d_home;
+        h_target = -(float)(_m22_bf.pos_ned_m.z - origin_to_home_d);
+        const Vector3f down_t = Rt * down;
+        const float v_down = _m22_bf.vel_t_ms * down_t;
+        if (h_target <= hmin && is_positive(v_down)) {
+            _m22_bf.vel_t_ms -= down_t * v_down;
+            const float a_down = _m22_bf.accel_t_mss * down_t;
+            if (is_positive(a_down)) {
+                _m22_bf.accel_t_mss -= down_t * a_down;
+            }
+            clamped = true;
+            if (!_m22_bf.clamp_reported) {
+                _m22_bf.clamp_reported = true;
+                gcs().send_text(MAV_SEVERITY_WARNING, "M22: body frame at TTLT_BF_HMIN %.2fm", (double)hmin);
+            }
+        } else if (h_target > hmin + 0.1f) {
+            _m22_bf.clamp_reported = false;
+        }
+    }
+
+    const Vector3f vel_ned = R * _m22_bf.vel_t_ms;
+    const Vector3f accel_ned = R * _m22_bf.accel_t_mss;
+    _m22_bf.pos_ned_m += (vel_ned * dt).topostype();
+    pos_control->set_pos_vel_accel_NED_m(_m22_bf.pos_ned_m, vel_ned, accel_ned);
+    pos_control->NE_update_controller();
+
+#if HAL_LOGGING_ENABLED
+    const uint32_t now_ms = AP_HAL::millis();
+    if (now_ms - _m22_bf.log_ms >= 40U) {
+        _m22_bf.log_ms = now_ms;
+        // @LoggerMessage: M22B
+        // @Description: M22 body-frame translation planner
+        // @Field: TimeUS: Time since system startup
+        // @Field: Th: pitch offset used for the frame (deg)
+        // @Field: CX: commanded velocity along the tilted nose (m/s)
+        // @Field: CY: commanded velocity to the right (m/s)
+        // @Field: CZ: commanded velocity perpendicular to the nose, up positive (m/s)
+        // @Field: VX: planner velocity along the tilted nose (m/s)
+        // @Field: VY: planner velocity to the right (m/s)
+        // @Field: VZ: planner velocity perpendicular to the nose, up positive (m/s)
+        // @Field: H: planner target height above home (m), 0 when the height limit is off
+        // @Field: Clmp: 1 while the minimum height removes the descending part
+        AP::logger().WriteStreaming("M22B", "TimeUS,Th,CX,CY,CZ,VX,VY,VZ,H,Clmp", "QffffffffB",
+                                    AP_HAL::micros64(), copter._tritilt.pitch_off_deg,
+                                    vel_cmd.x, vel_cmd.y, vel_cmd.z,
+                                    _m22_bf.vel_t_ms.x, _m22_bf.vel_t_ms.y, _m22_bf.vel_t_ms.z,
+                                    h_target, (uint8_t)clamped);
+    }
+#endif
+    return true;
+}
+#endif
 
 float ModeLoiter::wp_distance_m() const
 {

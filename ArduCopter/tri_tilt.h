@@ -12,6 +12,7 @@ struct TriTiltState {
     AP_Float rate_max;      // TTLT_RATE_MAX: max manual pitch rate (deg/s)
     AP_Float rtz_rate;      // TTLT_RTZ_RATE: return-to-zero pitch rate (deg/s)
     AP_Int8  bias_rot;      // TTLT_BIAS_ROT: rotate EKF3 IMU bias states with the virtual frame
+    AP_Float bf_hmin;       // TTLT_BF_HMIN: body-frame translation minimum target height above home (m), 0 = off
 
     // M22 tilt and joint parameters, read by AP_MotorsTri_M22 (TTLT_ENABLE, TTLT_PIT_MAX, ...)
     AP_MotorsTri_M22_TiltParams m22;
@@ -26,6 +27,9 @@ struct TriTiltState {
     } state;
 
     float    pitch_off_deg;
+
+    // RC aux TRITILT_BODY_FRAME high: Loiter 6DoF translation uses the tilted body frame
+    bool     body_frame_req;
     float    bias_rot_prev_deg;  // pitch offset the EKF bias states were last rotated to
 
     // MAVLink command fields

@@ -1423,6 +1423,20 @@ private:
     bool _precision_loiter_active; // true if user has switched on prec loiter
 #endif
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // M22 body-frame translation: sticks command velocity in the tilted body frame
+    // (x along the tilted nose, y right, z perpendicular to the nose, up positive).
+    bool m22_body_frame_update(AC_Loiter::Translation translation, float climb_rate_ms);
+    void m22_body_frame_stop();
+    struct {
+        bool active;
+        Vector3p pos_ned_m;     // planner position target
+        Vector3f vel_t_ms;      // planner velocity in the body frame
+        Vector3f accel_t_mss;   // planner acceleration in the body frame
+        bool clamp_reported;
+        uint32_t log_ms;
+    } _m22_bf;
+#endif
 };
 
 

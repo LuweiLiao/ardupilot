@@ -92,6 +92,11 @@ public:
     // Directional only; magnitude is handled by the attitude controller.
     Vector3f get_thrust_vector() const { return _pos_control.get_thrust_vector(); }
 
+    // Limits used by external planners that share the Loiter tuning (M22 body-frame translation).
+    float get_speed_max_NE_ms() const { return _speed_max_ne_ms; }
+    float get_accel_max_NE_mss() const { return _accel_max_ne_mss; }
+    float get_brake_jerk_max_msss() const { return _brake_jerk_max_msss; }
+
     // perform any required parameter conversions
     void convert_parameters();
 

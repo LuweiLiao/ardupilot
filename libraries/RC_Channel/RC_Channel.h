@@ -403,6 +403,7 @@ public:
         TRITILT_PITCH_CTRL = 221, // M22 tilt pitch rate control input
         TRITILT_RETURN_TO_ZERO = 222, // M22 tilt return-to-zero trigger input
         TRITILT_6DOF_TRANS = 223, // M22 stick mode: low/mid=attitude angle, high=6DoF arm-tilt translation
+        TRITILT_BODY_FRAME = 224, // M22 6DoF translation frame: low/mid=level heading frame, high=tilted body frame
 
         // inputs 248-249 are reserved for the Skybrush fork at
         // https://github.com/skybrush-io/ardupilot
