@@ -1432,6 +1432,8 @@ private:
         bool active;
         Vector3f vel_t_ms;      // planner velocity in the body frame
         Vector3f accel_t_mss;   // planner acceleration in the body frame
+        float th_rad;           // frame pitch and heading of the previous update
+        float psi_rad;
         bool clamp_reported;
         uint32_t log_ms;
     } _m22_bf;

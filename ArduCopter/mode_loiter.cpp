@@ -256,6 +256,8 @@ bool ModeLoiter::m22_body_frame_update(AC_Loiter::Translation translation, float
         _m22_bf.active = true;
         _m22_bf.vel_t_ms = Rt * pos_control->get_vel_desired_NED_ms();
         _m22_bf.accel_t_mss = Rt * pos_control->get_accel_target_NED_mss();
+        _m22_bf.th_rad = th;
+        _m22_bf.psi_rad = psi;
         _m22_bf.clamp_reported = false;
         gcs().send_text(MAV_SEVERITY_INFO, "M22: Translation frame BODY (pitch %.0f)", (double)copter._tritilt.pitch_off_deg);
     }
@@ -337,6 +339,15 @@ bool ModeLoiter::m22_body_frame_update(AC_Loiter::Translation translation, float
     const float drag = loiter_nav->get_m22_drag();
     accel_ned.x += vel_ned.x * drag;
     accel_ned.y += vel_ned.y * drag;
+    // Rotating frame (yaw stick or tilting while moving): a velocity fixed in T turns in NED, which
+    // needs omega x v. Steps such as a heading reset are not real rotation and are ignored.
+    const float psi_rate = wrap_PI(psi - _m22_bf.psi_rad) / dt;
+    const float th_rate = (th - _m22_bf.th_rad) / dt;
+    _m22_bf.psi_rad = psi;
+    _m22_bf.th_rad = th;
+    if (fabsf(psi_rate) < radians(360.0f) && fabsf(th_rate) < radians(90.0f)) {
+        accel_ned += (down * psi_rate + right * th_rate) % vel_ned;
+    }
     pos_ned_m += (vel_ned * dt).topostype();
     pos_control->set_pos_vel_accel_NED_m(pos_ned_m, vel_ned, accel_ned);
     pos_control->NE_update_controller();
