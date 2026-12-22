@@ -18,6 +18,11 @@ bool ModeLoiter::init(bool ignore_checks)
 
     loiter_nav->init_target();
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // discard planner state left over from before a mode change
+    _m22_bf.active = false;
+#endif
+
     // initialise the vertical position controller
     if (!pos_control->D_is_active()) {
         pos_control->D_init_controller();
@@ -212,9 +217,9 @@ void ModeLoiter::m22_body_frame_stop()
 
 // M22 body-frame translation (RC aux TRITILT_BODY_FRAME high, Loiter, 6DoF vector translation).
 // Sticks give a velocity in the tilted body frame T: forward along the nose tilted by the
-// pitch offset, right, and up perpendicular to the nose. One jerk-limited planner per T axis
-// keeps start, cruise and braking on a straight line in T; the result is rotated to NED and
-// handed to the position controller as position, velocity and acceleration targets.
+// pitch offset, right, and up perpendicular to the nose. One jerk-limited planner for the
+// 3D velocity vector keeps start, cruise and braking on a straight line in T; the result is
+// rotated to NED and handed to the position controller as position, velocity and acceleration targets.
 // Returns true while active (the caller then skips the normal Loiter horizontal update).
 bool ModeLoiter::m22_body_frame_update(AC_Loiter::Translation translation, float climb_rate_ms)
 {
@@ -249,7 +254,6 @@ bool ModeLoiter::m22_body_frame_update(AC_Loiter::Translation translation, float
 
     if (!_m22_bf.active) {
         _m22_bf.active = true;
-        _m22_bf.pos_ned_m = pos_control->get_pos_desired_NED_m();
         _m22_bf.vel_t_ms = Rt * pos_control->get_vel_desired_NED_ms();
         _m22_bf.accel_t_mss = Rt * pos_control->get_accel_target_NED_mss();
         _m22_bf.clamp_reported = false;
@@ -291,6 +295,10 @@ bool ModeLoiter::m22_body_frame_update(AC_Loiter::Translation translation, float
     _m22_bf.accel_t_mss += accel_step;
     _m22_bf.vel_t_ms += _m22_bf.accel_t_mss * dt;
 
+    // Continue from the position controller's own target, not a private copy: it has already been
+    // shifted by any EKF reset and limited to a bounded distance from the vehicle when blocked.
+    Vector3p pos_ned_m = pos_control->get_pos_desired_NED_m();
+
     // minimum height: remove the descending part of the motion, keep the rest
     bool clamped = false;
     const float hmin = copter._tritilt.bf_hmin;
@@ -299,21 +307,25 @@ bool ModeLoiter::m22_body_frame_update(AC_Loiter::Translation translation, float
         float est_d_home;
         ahrs.get_relative_position_D_home(est_d_home);
         const float origin_to_home_d = pos_control->get_pos_estimate_NED_m().z - est_d_home;
-        h_target = -(float)(_m22_bf.pos_ned_m.z - origin_to_home_d);
+        h_target = -(float)(pos_ned_m.z - origin_to_home_d);
         const Vector3f down_t = Rt * down;
         const float v_down = _m22_bf.vel_t_ms * down_t;
-        if (h_target <= hmin && is_positive(v_down)) {
-            _m22_bf.vel_t_ms -= down_t * v_down;
+        // brake ahead of the limit instead of stopping on it, so the vehicle does not sink through
+        const float kp = 2.0f;
+        const float v_down_max = sqrt_controller(MAX(h_target - hmin, 0.0f), kp, acc, 0.0f);
+        if (v_down > v_down_max) {
+            _m22_bf.vel_t_ms -= down_t * (v_down - v_down_max);
             const float a_down = _m22_bf.accel_t_mss * down_t;
-            if (is_positive(a_down)) {
-                _m22_bf.accel_t_mss -= down_t * a_down;
+            const float a_down_max = -MIN(kp * v_down_max, acc);
+            if (a_down > a_down_max) {
+                _m22_bf.accel_t_mss -= down_t * (a_down - a_down_max);
             }
             clamped = true;
-            if (!_m22_bf.clamp_reported) {
+            if (!_m22_bf.clamp_reported && h_target < hmin + 0.1f) {
                 _m22_bf.clamp_reported = true;
                 gcs().send_text(MAV_SEVERITY_WARNING, "M22: body frame at TTLT_BF_HMIN %.2fm", (double)hmin);
             }
-        } else if (h_target > hmin + 0.1f) {
+        } else if (h_target > hmin + 0.3f) {
             _m22_bf.clamp_reported = false;
         }
     }
@@ -325,8 +337,8 @@ bool ModeLoiter::m22_body_frame_update(AC_Loiter::Translation translation, float
     const float drag = loiter_nav->get_m22_drag();
     accel_ned.x += vel_ned.x * drag;
     accel_ned.y += vel_ned.y * drag;
-    _m22_bf.pos_ned_m += (vel_ned * dt).topostype();
-    pos_control->set_pos_vel_accel_NED_m(_m22_bf.pos_ned_m, vel_ned, accel_ned);
+    pos_ned_m += (vel_ned * dt).topostype();
+    pos_control->set_pos_vel_accel_NED_m(pos_ned_m, vel_ned, accel_ned);
     pos_control->NE_update_controller();
 
 #if HAL_LOGGING_ENABLED

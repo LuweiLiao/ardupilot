@@ -1430,7 +1430,6 @@ private:
     void m22_body_frame_stop();
     struct {
         bool active;
-        Vector3p pos_ned_m;     // planner position target
         Vector3f vel_t_ms;      // planner velocity in the body frame
         Vector3f accel_t_mss;   // planner acceleration in the body frame
         bool clamp_reported;
