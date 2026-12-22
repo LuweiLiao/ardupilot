@@ -225,6 +225,7 @@ public:
     friend class ModeZigZag;
     friend class ModeAutorotate;
     friend class ModeTurtle;
+    friend class ModeTiltPos;
 
     friend class _AutoTakeoff;
 
@@ -1133,6 +1134,9 @@ private:
 #endif
 #if MODE_TURTLE_ENABLED
     ModeTurtle mode_turtle;
+#endif
+#if MODE_TILTPOS_ENABLED
+    ModeTiltPos mode_tiltpos;
 #endif
 
     // mode.cpp

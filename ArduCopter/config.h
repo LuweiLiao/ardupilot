@@ -257,6 +257,12 @@
 #endif
 
 //////////////////////////////////////////////////////////////////////////////
+// TiltPos - M22 position hold with translation along the tilted body axes
+#ifndef MODE_TILTPOS_ENABLED
+# define MODE_TILTPOS_ENABLED (AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED)
+#endif
+
+//////////////////////////////////////////////////////////////////////////////
 // Flowhold - use optical flow to hover in place
 #ifndef MODE_FLOWHOLD_ENABLED
 # define MODE_FLOWHOLD_ENABLED AP_OPTICALFLOW_ENABLED

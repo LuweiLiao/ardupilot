@@ -102,6 +102,7 @@ public:
         AUTOROTATE =   26,  // Autonomous autorotation
         AUTO_RTL =     27,  // Auto RTL, this is not a true mode, AUTO will report as this mode if entered to perform a DO_LAND_START Landing sequence
         TURTLE =       28,  // Flip over after crash
+        TILTPOS =      29,  // M22: position hold with stick translation along the tilted body axes
 
         // Mode number 30 reserved for "offboard" for external/lua control.
 
@@ -1423,21 +1424,6 @@ private:
     bool _precision_loiter_active; // true if user has switched on prec loiter
 #endif
 
-#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
-    // M22 body-frame translation: sticks command velocity in the tilted body frame
-    // (x along the tilted nose, y right, z perpendicular to the nose, up positive).
-    bool m22_body_frame_update(AC_Loiter::Translation translation, float climb_rate_ms);
-    void m22_body_frame_stop();
-    struct {
-        bool active;
-        Vector3f vel_t_ms;      // planner velocity in the body frame
-        Vector3f accel_t_mss;   // planner acceleration in the body frame
-        float th_rad;           // frame pitch and heading of the previous update
-        float psi_rad;
-        bool clamp_reported;
-        uint32_t log_ms;
-    } _m22_bf;
-#endif
 };
 
 
@@ -1955,6 +1941,52 @@ private:
     uint32_t free_fall_start_ms;    // system time free fall was detected
     float free_fall_start_vel_u_ms;     // vertical velocity when free fall was detected
 };
+
+#if MODE_TILTPOS_ENABLED
+// M22 only: like Loiter, but the sticks move the vehicle along its tilted body axes
+class ModeTiltPos : public Mode {
+
+public:
+    // inherit constructor
+    using Mode::Mode;
+    Number mode_number() const override { return Number::TILTPOS; }
+
+    bool init(bool ignore_checks) override;
+    void run() override;
+
+    bool requires_position() const override { return true; }
+    bool has_manual_throttle() const override { return false; }
+    bool allows_arming(AP_Arming::Method method) const override { return true; };
+    bool is_autopilot() const override { return false; }
+    bool has_user_takeoff(bool must_navigate) const override { return true; }
+
+protected:
+
+    const char *name() const override { return "TiltPos"; }
+    const char *name4() const override { return "TPOS"; }
+
+    float wp_distance_m() const override;
+    float wp_bearing_deg() const override;
+    float crosstrack_error_m() const override { return pos_control->crosstrack_error_m();}
+
+private:
+
+    const char *unavailable_reason() const;
+
+    // Planner frame T: x along the tilted nose, y right, z perpendicular to the nose (up positive)
+    void update_plan(float climb_rate_ms);
+    void stop_plan();
+    struct {
+        bool active;
+        Vector3f vel_t_ms;      // planner velocity in T
+        Vector3f accel_t_mss;   // planner acceleration in T
+        float th_rad;           // pitch and heading of T in the previous update
+        float psi_rad;
+        bool clamp_reported;
+        uint32_t log_ms;
+    } _plan;
+};
+#endif
 
 #if MODE_TURTLE_ENABLED
 class ModeTurtle : public Mode {

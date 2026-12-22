@@ -24,6 +24,23 @@ void Copter::tritilt_update()
         return;
     }
 
+#if MODE_TILTPOS_ENABLED
+    // TiltPos needs 6DoF translation whatever the switch position. When it is left at a large tilt
+    // (also by a failsafe) keep translating the same way, and give control back to the switch near level.
+    AC_AttitudeControl_Multi_6DoF *att6 = AC_AttitudeControl_Multi_6DoF::get_singleton();
+    if (att6 != nullptr) {
+        if (flightmode == &mode_tiltpos) {
+            _tritilt.trans_forced = true;
+            att6->set_forward_enable(true);
+            att6->set_lateral_enable(true);
+        } else if (_tritilt.trans_forced && (_tritilt.trans_req || fabsf(_tritilt.pitch_off_deg) < 5.0f)) {
+            _tritilt.trans_forced = false;
+            att6->set_forward_enable(_tritilt.trans_req);
+            att6->set_lateral_enable(_tritilt.trans_req);
+        }
+    }
+#endif
+
     // Read RC inputs
     RC_Channel *pitch_ctrl_ch  = rc().find_channel_for_option(RC_Channel::AUX_FUNC::TRITILT_PITCH_CTRL);
     RC_Channel *return_zero_ch = rc().find_channel_for_option(RC_Channel::AUX_FUNC::TRITILT_RETURN_TO_ZERO);

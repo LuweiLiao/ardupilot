@@ -28,8 +28,8 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     AP_GROUPINFO("BIAS_ROT", 30, TriTiltState, bias_rot, 1),
 
     // @Param: BF_HMIN
-    // @DisplayName: Body-frame translation minimum height
-    // @Description: In Loiter with 6DoF translation and the TriTilt body-frame switch high, the position target is not allowed to descend below this height above home. Motion along the stick direction continues only in its non-descending part. 0 disables the limit. Include the tail drop below the CG at large tilt angles.
+    // @DisplayName: TiltPos minimum height
+    // @Description: In TiltPos mode the position target is not allowed to descend below this height above home. Motion along the stick direction continues only in its non-descending part. The limit applies while the pitch offset is above 5 degrees, so landing in TiltPos is possible when level. 0 disables the limit. Include the tail drop below the CG at large tilt angles.
     // @Units: m
     // @Range: 0 5
     // @Increment: 0.05
@@ -37,8 +37,8 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     AP_GROUPINFO("BF_HMIN", 31, TriTiltState, bf_hmin, 0.6f),
 
     // @Param: BF_JERK
-    // @DisplayName: Body-frame translation jerk limit
-    // @Description: Jerk limit of the body-frame translation planner. The velocity vector settles with a time constant of about min(LOIT_ACC_MAX_M, PILOT_ACC_Z) / BF_JERK after a stick change, so larger values stop sooner but demand faster changes from the position controller.
+    // @DisplayName: TiltPos jerk limit
+    // @Description: Jerk limit of the TiltPos planner. The velocity vector settles with a time constant of about min(LOIT_ACC_MAX_M, PILOT_ACC_Z) / BF_JERK after a stick change, so larger values stop sooner but demand faster changes from the position controller.
     // @Units: m/s/s/s
     // @Range: 1 20
     // @Increment: 0.5
@@ -159,7 +159,8 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
 TriTiltState::TriTiltState()
     : state(State::IDLE),
       pitch_off_deg(0.0f),
-      body_frame_req(false),
+      trans_req(true),
+      trans_forced(false),
       bias_rot_prev_deg(0.0f),
       cmd_pending(false),
       cmd_value(0.0f),
