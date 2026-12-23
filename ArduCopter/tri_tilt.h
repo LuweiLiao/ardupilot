@@ -21,6 +21,10 @@ struct TriTiltState {
     AP_Float bf_jerk;       // TTLT_BF_JERK: TiltPos jerk limit (m/s^3)
     AP_Float bf_zff;        // TTLT_BF_ZFF: TiltPos vertical acceleration feedforward, 0 = off, 1 = full
     AP_Float bf_zlead;      // TTLT_BF_ZLEAD: lead time of the vertical feedforward (s)
+    AP_Float bf_vp;         // TTLT_BF_VP: horizontal velocity P in TiltPos, 0 = PSC_NE_VEL_P
+    AP_Float bf_vi;         // TTLT_BF_VI: horizontal velocity I in TiltPos, 0 = PSC_NE_VEL_I
+    AP_Float bf_dwo;        // TTLT_BF_DWO: horizontal disturbance observer bandwidth (rad/s), 0 = off
+    AP_Float bf_dlam;       // TTLT_BF_DLAM: compensated fraction of the observed disturbance, 0 = only log
 
     // M22 tilt and joint parameters, read by AP_MotorsTri_M22 (TTLT_ENABLE, TTLT_PIT_MAX, ...)
     AP_MotorsTri_M22_TiltParams m22;

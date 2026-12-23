@@ -248,8 +248,8 @@ void ModeTiltPos::update_plan(float climb_rate_ms)
     // Horizontal damping feedforward (LOIT_M22_DRAG, same as the Loiter vector feedforward):
     // without it the horizontal part lags the vertical part and diagonal paths bow.
     const float drag = loiter_nav->get_m22_drag();
-    accel_ned.x += vel_ned.x * drag;
-    accel_ned.y += vel_ned.y * drag;
+    const Vector2f accel_drag_ne = vel_ned.xy() * drag;
+    accel_ned.xy() += accel_drag_ne;
     // Rotating frame (yaw stick or tilting while moving): a velocity fixed in T turns in NED, which
     // needs omega x v. Steps such as a heading reset are not real rotation and are ignored.
     const float psi_rate = wrap_PI(psi - _plan.psi_rad) / dt;
@@ -272,6 +272,12 @@ void ModeTiltPos::update_plan(float climb_rate_ms)
 
     pos_ned_m += (vel_ned * dt).topostype();
     pos_control->set_pos_vel_accel_NED_m(pos_ned_m, vel_ned, accel_ned);
+    // Hold position harder than the other modes and compensate the observed disturbance. Not when we might be
+    // landed: ground friction would be taken for a disturbance. The position controller hands over without a step.
+    if (!copter.ap.land_complete_maybe) {
+        pos_control->NE_set_disturbance_rejection(copter._tritilt.bf_vp, copter._tritilt.bf_vi,
+                                                  copter._tritilt.bf_dwo, copter._tritilt.bf_dlam, accel_drag_ne);
+    }
     pos_control->NE_update_controller();
 
 #if HAL_LOGGING_ENABLED
@@ -296,6 +302,17 @@ void ModeTiltPos::update_plan(float climb_rate_ms)
                                     vel_cmd.x, vel_cmd.y, vel_cmd.z,
                                     _plan.vel_t_ms.x, _plan.vel_t_ms.y, _plan.vel_t_ms.z,
                                     h_target, ff_d_mss, (uint8_t)clamped);
+        const Vector2f &dist = pos_control->NE_get_disturbance_mss();
+        const Vector2f &comp = pos_control->NE_get_disturbance_comp_mss();
+        // @LoggerMessage: M22D
+        // @Description: M22 TiltPos horizontal disturbance observer
+        // @Field: TimeUS: Time since system startup
+        // @Field: DN: observed disturbance acceleration, north (m/s/s)
+        // @Field: DE: observed disturbance acceleration, east (m/s/s)
+        // @Field: CN: compensation applied, north (m/s/s)
+        // @Field: CE: compensation applied, east (m/s/s)
+        AP::logger().WriteStreaming("M22D", "TimeUS,DN,DE,CN,CE", "Qffff",
+                                    AP_HAL::micros64(), dist.x, dist.y, comp.x, comp.y);
     }
 #endif
 }

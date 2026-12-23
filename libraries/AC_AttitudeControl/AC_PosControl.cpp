@@ -83,6 +83,12 @@ extern const AP_HAL::HAL& hal;
 #define POSCONTROL_VIBE_COMP_P_GAIN 0.250f
 #define POSCONTROL_VIBE_COMP_I_GAIN 0.125f
 
+// horizontal disturbance observer
+#define POSCONTROL_NE_DOB_WO_MAX        12.0f   // highest bandwidth in rad/s
+#define POSCONTROL_NE_DOB_TAU_S         0.015f  // lag from acceleration command to acceleration with thrust vectoring
+#define POSCONTROL_NE_DOB_DIST_MAX_MSS  3.0f    // largest disturbance the observer can hold
+#define POSCONTROL_NE_DOB_COMP_MAX_MSS  1.5f    // largest compensation, also bounds the extra push when blocked
+
 // velocity offset targets timeout if not updated within 3 seconds
 #define POSCONTROL_POSVELACCEL_OFFSET_TARGET_TIMEOUT_MS 3000
 
@@ -572,6 +578,11 @@ void AC_PosControl::NE_init_controller()
     const float accel_max_mss = angle_rad_to_accel_mss(angle_max_rad);
     _accel_target_ned_mss.xy().limit_length(accel_max_mss);
 
+    // the compensation is part of _accel_target_ned_mss and goes into the I term below
+    _ne_dr.active = false;
+    _ne_dr.active_last = false;
+    _ne_dr.comp_mss.zero();
+
     // initialise I terms from lean angles
     _pid_vel_ne_m.reset_filter();
     // initialise the I term to the acceleration not explained by feedforward:
@@ -684,6 +695,9 @@ void AC_PosControl::NE_stop_vel_stabilisation()
     // reset I terms
     _pid_vel_ne_m.reset_filter();
     _pid_vel_ne_m.reset_I();
+    _ne_dr.active = false;
+    _ne_dr.active_last = false;
+    _ne_dr.comp_mss.zero();
 }
 
 // Returns true if the NE position controller has run in the last 5 control loop cycles.
@@ -691,6 +705,98 @@ bool AC_PosControl::NE_is_active() const
 {
     const uint32_t dt_ticks = AP::scheduler().ticks32() - _last_update_ne_ticks;
     return dt_ticks <= 1;
+}
+
+// Requests stronger horizontal disturbance rejection for the next NE_update_controller() output.
+void AC_PosControl::NE_set_disturbance_rejection(float vel_p, float vel_i, float wo, float lam, const Vector2f& accel_ff_ne_mss)
+{
+    _ne_dr.requested = true;
+    _ne_dr.vel_p = isfinite(vel_p) ? constrain_float(vel_p, 0.0f, 6.0f) : 0.0f;
+    _ne_dr.vel_i = isfinite(vel_i) ? constrain_float(vel_i, 0.0f, 6.0f) : 0.0f;
+    _ne_dr.wo = isfinite(wo) ? constrain_float(wo, 0.0f, POSCONTROL_NE_DOB_WO_MAX) : 0.0f;
+    _ne_dr.lam = isfinite(lam) ? constrain_float(lam, 0.0f, 1.0f) : 0.0f;
+    _ne_dr.accel_ff_mss = accel_ff_ne_mss;
+}
+
+// Returns the acceleration to add to the velocity controller output in m/s²: additional P action and the
+// compensation of the observed disturbance. Called once per NE_update_controller(), after the velocity PID.
+//
+// Observer (same structure as AC_RateLESO):  d(vel)/dt = accel_command + dist,  d(dist)/dt = 0
+//
+// Switching on or off does not step the output: the I term already holds the steady disturbance, so the
+// compensated fraction is taken from it at the start and returned to it at the end. The PID output of this
+// cycle was calculated before the I term changes here, hence the compensation is added one cycle later/longer.
+Vector2f AC_PosControl::NE_update_disturbance_rejection()
+{
+    const bool requested = _ne_dr.requested;
+    _ne_dr.requested = false;
+    Vector2f accel;
+
+    if (!requested) {
+        _ne_dr.accel_ff_mss.zero();
+    }
+
+    if (!requested || !is_positive(_ne_dr.wo) || !is_positive(_dt_s) || _dt_s > 0.1f) {
+        if (_ne_dr.active) {
+            _ne_dr.active = false;
+            _pid_vel_ne_m.set_integrator(_pid_vel_ne_m.get_i() + _ne_dr.comp_mss);
+            accel = _ne_dr.comp_mss;
+        }
+        _ne_dr.comp_mss.zero();
+        _ne_dr.dist_mss.zero();
+    } else {
+        const Vector2f vel_ne_ms = _vel_estimate_ned_ms.xy();
+        if (!_ne_dr.active) {
+            _ne_dr.active = true;
+            _ne_dr.vel_ms = vel_ne_ms;
+            _ne_dr.dist_mss = -_pid_vel_ne_m.get_i();
+            _ne_dr.dist_mss.limit_length(POSCONTROL_NE_DOB_DIST_MAX_MSS);
+            _ne_dr.accel_lag_mss = _ne_dr.accel_in_mss;
+            _ne_dr.comp_mss.zero();
+            Vector2f comp = _ne_dr.dist_mss * -_ne_dr.lam;
+            comp.limit_length(POSCONTROL_NE_DOB_COMP_MAX_MSS);
+            _pid_vel_ne_m.set_integrator(_pid_vel_ne_m.get_i() - comp);
+        } else {
+            _ne_dr.accel_lag_mss += (_ne_dr.accel_in_mss - _ne_dr.accel_lag_mss) * (_dt_s / (_dt_s + POSCONTROL_NE_DOB_TAU_S));
+            // both observer poles at exp(-wo * dt)
+            const float p = expf(-_ne_dr.wo * _dt_s);
+            const Vector2f vel_pred = _ne_dr.vel_ms + (_ne_dr.accel_lag_mss + _ne_dr.dist_mss) * _dt_s;
+            const Vector2f innov = vel_ne_ms - vel_pred;
+            _ne_dr.vel_ms = vel_pred + innov * (1.0f - p * p);
+            _ne_dr.dist_mss += innov * (sq(1.0f - p) / _dt_s);
+            _ne_dr.dist_mss.limit_length(POSCONTROL_NE_DOB_DIST_MAX_MSS);
+        }
+        const bool started = _ne_dr.active_last;
+        _ne_dr.comp_mss = _ne_dr.dist_mss * -_ne_dr.lam;
+        _ne_dr.comp_mss.limit_length(POSCONTROL_NE_DOB_COMP_MAX_MSS);
+        if (_ne_dr.comp_mss.is_nan() || _ne_dr.comp_mss.is_inf() || _ne_dr.vel_ms.is_nan()) {
+            // start again from the current state in the next update
+            _ne_dr.active = false;
+            _ne_dr.dist_mss.zero();
+            _ne_dr.comp_mss.zero();
+        }
+        if (started) {
+            accel = _ne_dr.comp_mss;
+        }
+    }
+    _ne_dr.active_last = _ne_dr.active;
+
+    if (!requested) {
+        return accel;
+    }
+
+    // gains different from the parameters: the difference in I goes into the shared I term, so it stays when the request ends
+    const Vector2f error = _pid_vel_ne_m.get_error();
+    if (is_positive(_ne_dr.vel_i)) {
+        const Vector2f delta_i = error * ((_ne_dr.vel_i - _pid_vel_ne_m.kI().get()) * _dt_s);
+        if (!is_positive(delta_i * _limit_vector_ned.xy())) {
+            _pid_vel_ne_m.set_integrator(_pid_vel_ne_m.get_i() + delta_i);
+        }
+    }
+    if (is_positive(_ne_dr.vel_p)) {
+        accel += error * (_ne_dr.vel_p - _pid_vel_ne_m.kP().get());
+    }
+    return accel;
 }
 
 // Uses P and PID controllers to generate corrections which are added to feedforward velocity/acceleration.
@@ -749,6 +855,7 @@ void AC_PosControl::NE_update_controller()
 
     // Run velocity PID controller and scale result for control authority
     Vector2f accel_target_ne_mss = _pid_vel_ne_m.update_all(_vel_target_ned_ms.xy(), comb_vel_ne_ms, _dt_s, _limit_vector_ned.xy());
+    accel_target_ne_mss += NE_update_disturbance_rejection();
 
     // Acceleration Controller
     
@@ -776,6 +883,9 @@ void AC_PosControl::NE_update_controller()
         // _accel_target_ned_mss was not limited so we can zero the xy limit vector
         _limit_vector_ned.xy().zero();
     }
+
+    // acceleration really asked for, after the limit, for the disturbance observer
+    _ne_dr.accel_in_mss = _accel_target_ned_mss.xy() - _ne_dr.accel_ff_mss;
 
     // Convert acceleration to roll/pitch angle targets (used by attitude controller)
     accel_NE_mss_to_lean_angles_rad(_accel_target_ned_mss.x, _accel_target_ned_mss.y, _roll_target_rad, _pitch_target_rad);
@@ -1730,6 +1840,9 @@ void AC_PosControl::NE_handle_ekf_reset()
             _vel_offset_ned_ms.xy() += delta_vel_estimate_ne_ms;
             break;
         }
+        // a step of the velocity estimate is not a disturbance
+        _ne_dr.vel_ms = _vel_estimate_ned_ms.xy();
+
         _ahrs_position_NE_reset_count = reset_count;
     }
 }

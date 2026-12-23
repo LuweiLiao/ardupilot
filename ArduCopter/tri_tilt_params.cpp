@@ -62,6 +62,39 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("BF_ZLEAD", 34, TriTiltState, bf_zlead, 0.15f),
 
+    // @Param: BF_VP
+    // @DisplayName: TiltPos horizontal velocity P gain
+    // @Description: Used instead of PSC_NE_VEL_P in TiltPos mode only. Other modes keep PSC_NE_VEL_P. 0 uses PSC_NE_VEL_P in TiltPos as well.
+    // @Range: 0 6
+    // @Increment: 0.1
+    // @User: Advanced
+    AP_GROUPINFO("BF_VP", 35, TriTiltState, bf_vp, 0.0f),
+
+    // @Param: BF_VI
+    // @DisplayName: TiltPos horizontal velocity I gain
+    // @Description: Used instead of PSC_NE_VEL_I in TiltPos mode only. Other modes keep PSC_NE_VEL_I. 0 uses PSC_NE_VEL_I in TiltPos as well.
+    // @Range: 0 6
+    // @Increment: 0.1
+    // @User: Advanced
+    AP_GROUPINFO("BF_VI", 36, TriTiltState, bf_vi, 0.0f),
+
+    // @Param: BF_DWO
+    // @DisplayName: TiltPos disturbance observer bandwidth
+    // @Description: Bandwidth of the horizontal disturbance observer in TiltPos mode. It estimates wind, cable pull and similar forces from the difference between the commanded and the achieved acceleration. The estimate is logged in M22D. 0 disables the observer.
+    // @Units: rad/s
+    // @Range: 0 12
+    // @Increment: 0.5
+    // @User: Advanced
+    AP_GROUPINFO("BF_DWO", 37, TriTiltState, bf_dwo, 0.0f),
+
+    // @Param: BF_DLAM
+    // @DisplayName: TiltPos disturbance compensation
+    // @Description: Fraction of the observed horizontal disturbance that TiltPos compensates. 0 only estimates and logs it, for a first flight.
+    // @Range: 0 1
+    // @Increment: 0.1
+    // @User: Advanced
+    AP_GROUPINFO("BF_DLAM", 38, TriTiltState, bf_dlam, 0.0f),
+
     // @Param: ENABLE
     // @DisplayName: M22 tilt enable
     // @Description: Enable fixed-point tilting: the pitch joints compensate the pitch offset and the attitude controller's forward thrust is applied. When 0 the pitch offset state machine does not run. Was MOT_TILT_EN.

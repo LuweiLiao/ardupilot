@@ -618,6 +618,18 @@ public:
     // acceleration target, so it leaves the loop gain and stability margins unchanged.
     void set_planned_accel_ff_D_mss(float accel_d_mss) { _planned_accel_ff_d_mss = accel_d_mss; }
 
+    // Stronger horizontal disturbance rejection for the next NE_update_controller() output only, so it has
+    // to be requested every cycle and cannot act in a mode that does not ask for it.
+    // vel_p, vel_i: velocity gains to use instead of PSC_NE_VEL_P/I, 0 keeps the parameter.
+    // wo: disturbance observer bandwidth in rad/s, 0 disables it. lam: compensated fraction (0..1), 0 only estimates.
+    // accel_ff_ne_mss: the part of the desired acceleration that already cancels a modelled force (drag). The
+    // observer must know it, otherwise it finds the same force again and compensates it twice.
+    void NE_set_disturbance_rejection(float vel_p, float vel_i, float wo, float lam, const Vector2f& accel_ff_ne_mss);
+
+    // Disturbance acceleration found by the observer and the acceleration applied against it, NE in m/s²
+    const Vector2f& NE_get_disturbance_mss() const { return _ne_dr.dist_mss; }
+    const Vector2f& NE_get_disturbance_comp_mss() const { return _ne_dr.comp_mss; }
+
     // Sets artificial NE position disturbance in meters.
     void set_disturb_pos_NE_m(const Vector2f& disturb_pos_m) { _disturb_pos_ne_m = disturb_pos_m; }
 
@@ -763,6 +775,25 @@ protected:
     Vector3f    _accel_desired_ned_mss;     // desired acceleration in NED m/s² (feed forward)
     Vector3f    _accel_target_ned_mss;      // acceleration target in NED m/s²
     float       _planned_accel_ff_d_mss;    // one-shot planned vertical acceleration feedforward in m/s²
+
+    // horizontal disturbance rejection, see NE_set_disturbance_rejection()
+    Vector2f NE_update_disturbance_rejection();
+    struct {
+        bool     requested;     // request for the next update
+        float    vel_p;
+        float    vel_i;
+        float    wo;
+        float    lam;
+        Vector2f accel_ff_mss;
+        bool     active;        // observer is running
+        bool     active_last;   // observer was already running in the previous update
+        Vector2f vel_ms;        // observer velocity
+        Vector2f dist_mss;      // observer disturbance acceleration
+        Vector2f comp_mss;      // applied compensation
+        Vector2f accel_in_mss;  // acceleration command of the previous update without accel_ff_mss
+        Vector2f accel_lag_mss; // same, after the thrust vectoring lag
+    } _ne_dr;
+
     // todo: seperate the limit vector into ne and u. ne is based on acceleration while u is set +-1 based on throttle saturation. Together they don't form a direction vector because the units are different.
     Vector3f    _limit_vector_ned;          // the direction that the position controller is limited, zero when not limited
 
