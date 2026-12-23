@@ -107,6 +107,8 @@ class VrpnClient:
         self.tracker_sid = None
         self.pos_tid = None
         self.vel_tid = None
+        self.last_rx = 0.0      # monotonic time of the last bytes received
+        self.last_pose = 0.0    # monotonic time of the last pose of the tracker
 
     def close(self):
         if self.sock:
@@ -126,7 +128,7 @@ class VrpnClient:
         self.close()
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        s.settimeout(3.0)
+        s.settimeout(1.5)
         s.connect((self.host, self.port))
         cookie = recv_exact(s, 24)
         if not cookie.startswith(b"vrpn:"):
@@ -135,6 +137,7 @@ class VrpnClient:
         s.sendall(cookie)
         s.setblocking(False)
         self.sock = s
+        self.last_rx = self.last_pose = time.monotonic()
         print(f"[VRPN] Connected {self.host}:{self.port} ({cookie[:16].decode('ascii','ignore')})", flush=True)
 
     def poll(self):
@@ -151,6 +154,7 @@ class VrpnClient:
             if not chunk:
                 raise EOFError("VRPN peer disconnected")
             self.buf.extend(chunk)
+            self.last_rx = time.monotonic()
 
         while len(self.buf) >= 24:
             tot = struct.unpack("!i", self.buf[:4])[0]
@@ -185,12 +189,22 @@ class VrpnClient:
                     if sensor == 0:
                         vals = struct.unpack("!7d", body[8:64])
                         latest_pos = (sec + usec * 1e-6, vals[:3], vals[3:])
+                        self.last_pose = time.monotonic()
                 elif tid == self.vel_tid and len(body) >= 72:
                     sensor, _ = struct.unpack("!ii", body[:8])
                     if sensor == 0:
                         vals = struct.unpack("!8d", body[8:72])
                         latest_vel = (sec + usec * 1e-6, vals[:3])
         return latest_pos, latest_vel
+
+    def dead_reason(self, silent_s, no_pose_s):
+        """A half-open TCP connection gives no error, it only goes quiet. Return why to reconnect, or None."""
+        now = time.monotonic()
+        if now - self.last_rx > silent_s:
+            return f"no data for {now - self.last_rx:.1f}s"
+        if now - self.last_pose > no_pose_s:
+            return f"no '{self.tracker}' pose for {now - self.last_pose:.1f}s"
+        return None
 
 def main():
     ap = argparse.ArgumentParser()
@@ -199,6 +213,8 @@ def main():
     ap.add_argument("--tracker", default="m22")
     ap.add_argument("--mav-url", default="udpin:0.0.0.0:14552")
     ap.add_argument("--rate-hz", type=float, default=50.0)
+    ap.add_argument("--silent-s", type=float, default=1.0, help="reconnect after this long without any VRPN data")
+    ap.add_argument("--no-pose-s", type=float, default=5.0, help="reconnect after this long without a pose of the tracker")
     ap.add_argument("--scale", type=float, default=1.0)
     ap.add_argument("--enable-vel", type=int, default=1)
     ap.add_argument("--origin-lat", type=int, default=312304000)
@@ -225,6 +241,9 @@ def main():
     frozen_since = None
     stale_dropped = False
     reset_counter = 0
+    next_connect = 0.0
+    connect_err = None
+    reconnects = 0
 
     vrpn_pos_cnt = 0
     mav_pos_cnt = 0
@@ -247,13 +266,17 @@ def main():
 
     while RUNNING:
         now = time.monotonic()
-        if vrpn.sock is None:
+        if vrpn.sock is None and now >= next_connect:
             try:
                 vrpn.connect()
+                connect_err = None
             except Exception as e:
-                print(f"[VRPN] Connect error: {e}; retrying in 1s...", flush=True)
-                time.sleep(1.0)
-                continue
+                vrpn.close()
+                if str(e) != connect_err:   # one line per cause, not one per second
+                    connect_err = str(e)
+                    print(f"[VRPN] Connect error: {e}; retrying every 1s...", flush=True)
+                next_connect = time.monotonic() + 1.0
+            now = time.monotonic()
 
         # Poll MAVLink socket non-blocking
         while True:
@@ -301,15 +324,24 @@ def main():
             last_origin_send = now
 
         # Poll VRPN socket with short select
-        try:
-            rlist, _, _ = select.select([vrpn.sock], [], [], 0.005)
-            pos_pkt, vel_pkt = (vrpn.poll() if rlist else (None, None))
-        except Exception as e:
-            print(f"[VRPN] Read error: {e}; reconnecting...", flush=True)
-            vrpn.close()
-            stale_dropped = True
-            time.sleep(0.5)
-            continue
+        pos_pkt = vel_pkt = None
+        if vrpn.sock is None:
+            time.sleep(0.02)
+        else:
+            try:
+                rlist, _, _ = select.select([vrpn.sock], [], [], 0.005)
+                if rlist:
+                    pos_pkt, vel_pkt = vrpn.poll()
+                err = vrpn.dead_reason(args.silent_s, args.no_pose_s)
+            except Exception as e:
+                err = f"read error: {e}"
+            if err is not None:
+                print(f"[VRPN] {time.strftime('%F %T')} {err}; reconnecting...", flush=True)
+                vrpn.close()
+                stale_dropped = True
+                reconnects += 1
+                next_connect = time.monotonic() + 0.2
+                pos_pkt = vel_pkt = None
 
         if pos_pkt is not None:
             vrpn_pos_cnt += 1
@@ -393,6 +425,7 @@ def main():
                 "origin_ack": origin_ack,
                 "stale_dropped": stale_dropped,
                 "reset_counter": reset_counter,
+                "reconnects": reconnects,
                 "vrpn_hz": vrpn_hz,
                 "mav_pos_hz": mav_pos_hz,
                 "mav_vel_hz": mav_vel_hz,
