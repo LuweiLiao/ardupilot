@@ -240,6 +240,8 @@ public:
     virtual int8_t      get_tilt_enable() { return 0; }
     virtual int8_t      get_lateral_enable() { return 0; }
     virtual float       get_tilt_max_deg() { return 0; }
+    // 可反转后桨的推力，占满推力的比例，负为反转；没有后桨的机型为 0
+    virtual float       get_rear_thrust_ratio() const { return 0; }
     virtual float       get_est_body_x_thrust_ratio() const { return 0.0f; }
 
     // desired spool states

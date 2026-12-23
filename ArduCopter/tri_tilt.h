@@ -3,6 +3,11 @@
 #include <AP_Param/AP_Param.h>
 #include <AP_Motors/AP_MotorsTri_M22_TiltParams.h>
 
+// Hard limit of the pitch offset. The pitch joints were checked to +-150 deg, translation adds up to about 15.
+#define TRITILT_PITCH_LIMIT_DEG   120.0f
+// Rear thrust (fraction of full) above which the tilt does not go further beyond 90 deg
+#define TRITILT_REAR_THRUST_MAX   0.6f
+
 // TriTilt tilt-servo pitch control state and tunable parameters.
 // Lifetime is owned by Copter::_tritilt; registered in ParametersG2 as TTLT_.
 struct TriTiltState {
@@ -35,6 +40,9 @@ struct TriTiltState {
     // TiltPos forces it on, and it stays on after leaving TiltPos until the airframe is near level.
     bool     trans_req;
     bool     trans_forced;
+
+    uint32_t level_start_ms;     // non-zero while returning to level for a landing
+    float    rear_thrust_lpf;    // filtered rear propeller thrust, fraction of full, negative = reverse
     float    bias_rot_prev_deg;  // pitch offset the EKF bias states were last rotated to
 
     // MAVLink command fields
@@ -54,6 +62,7 @@ struct TriTiltState {
     uint32_t warn_stick_not_armed_ms;
     uint32_t warn_center_stick_ms;
     uint32_t warn_switch_low_ms;
+    uint32_t warn_rear_ms;
     uint32_t named_float_send_ms;
 
     // Boundary notification flags (fire once on entry)

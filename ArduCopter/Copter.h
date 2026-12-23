@@ -1038,6 +1038,7 @@ private:
 #if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
     // tri_tilt.cpp: M22 pitch offset (virtual frame) state machine
     void tritilt_update();
+    bool tritilt_level_before_landing() const;
     TriTiltState _tritilt;
 #endif
 

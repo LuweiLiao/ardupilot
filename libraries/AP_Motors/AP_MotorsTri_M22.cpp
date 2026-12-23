@@ -1135,7 +1135,8 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc()
     // 推力方向 d = (-cosβ sinα, sinβ, -cosβ cosα)，推力很小时方向不可信，改用期望总推力方向
     auto arm_angles = [&](const Vector3f &f, float &pitch_rad, float &roll_rad) {
         const Vector3f &dir = (f.length() > 0.02f) ? f : d_b;
-        pitch_rad = atan2f(-dir.x, -dir.z);
+        // 以 -theta 为中心取角，机体俯仰接近 180 度时关节指令不会跳一整圈
+        pitch_rad = -theta + wrap_PI(atan2f(-dir.x, -dir.z) + theta);
         roll_rad = atan2f(dir.y, norm(dir.x, dir.z));
     };
     arm_angles(f_r_b, _tilt_angle_rad[R_PITCH], _tilt_angle_rad[R_ROLL]);

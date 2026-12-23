@@ -71,9 +71,9 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
 
     // @Param: PIT_MAX
     // @DisplayName: M22 max pitch offset
-    // @Description: Largest pitch offset (virtual frame angle) the stick or MAV_CMD_USER_1 can command, both directions. Values above 90 are treated as 90. Was MOT_PIT_OFF_MAX.
+    // @Description: Largest pitch offset (virtual frame angle) the stick or MAV_CMD_USER_1 can command, both directions. Values above 120 are treated as 120. Beyond 90 the rear propeller works in reverse; increase in small steps. Was MOT_PIT_OFF_MAX.
     // @Units: deg
-    // @Range: 0 90
+    // @Range: 0 120
     // @User: Standard
     AP_GROUPINFO("PIT_MAX", 4, TriTiltState, m22.pit_max, 20.0f),
 
@@ -178,6 +178,8 @@ TriTiltState::TriTiltState()
       pitch_off_deg(0.0f),
       trans_req(true),
       trans_forced(false),
+      level_start_ms(0),
+      rear_thrust_lpf(0.0f),
       bias_rot_prev_deg(0.0f),
       cmd_pending(false),
       cmd_value(0.0f),
@@ -187,6 +189,7 @@ TriTiltState::TriTiltState()
       warn_stick_not_armed_ms(0),
       warn_center_stick_ms(0),
       warn_switch_low_ms(0),
+      warn_rear_ms(0),
       named_float_send_ms(0),
       upper_limit_reported(false),
       lower_limit_reported(false),

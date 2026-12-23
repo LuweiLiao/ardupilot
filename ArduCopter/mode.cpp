@@ -712,6 +712,9 @@ void Mode::land_run_vertical_control(bool pause_descent)
 {
     float climb_rate_ms = 0;
     bool ignore_descent_limit = false;
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    pause_descent |= copter.tritilt_level_before_landing();
+#endif
     if (!pause_descent) {
 
         // do not ignore limits until we have slowed down for landing

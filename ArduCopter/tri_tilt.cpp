@@ -69,7 +69,7 @@ void Copter::tritilt_update()
     }
 
     // Angle limits
-    const float max_pitch_off = MIN(MAX(0.0f, motors->get_tilt_max_deg()), 90.0f);
+    const float max_pitch_off = MIN(MAX(0.0f, motors->get_tilt_max_deg()), TRITILT_PITCH_LIMIT_DEG);
     const float min_pitch_off = -max_pitch_off;
 
     float& pitch_off_deg = _tritilt.pitch_off_deg;
@@ -107,6 +107,21 @@ void Copter::tritilt_update()
         if (_tritilt.state == State::GOTO_TARGET) {
             _tritilt.state = State::MANUAL;
         }
+    }
+
+    // Land, RTL and landings in other modes touch down on the gear, so return to level first. The descent is
+    // paused meanwhile, see tritilt_level_before_landing(). Overrides the stick, the switch and commands.
+    const bool auto_level = motors->armed() && !ap.land_complete && !is_zero(pitch_off_deg) &&
+                            (flightmode->is_landing() || flightmode->mode_number() == Mode::Number::LAND ||
+                             flightmode->mode_number() == Mode::Number::RTL || flightmode->mode_number() == Mode::Number::SMART_RTL);
+    if (auto_level) {
+        if (_tritilt.level_start_ms == 0) {
+            _tritilt.level_start_ms = MAX(now_ms, 1U);
+            gcs().send_text(MAV_SEVERITY_WARNING, "M22: levelling before landing");
+        }
+        _tritilt.state = State::RTZ_ACTIVE;
+    } else {
+        _tritilt.level_start_ms = 0;
     }
 
     // -----------------------------------------------------------------------
@@ -170,7 +185,7 @@ void Copter::tritilt_update()
         break;
 
     case State::RTZ_ACTIVE:
-        if (rtz_reset) {
+        if (rtz_reset && !auto_level) {
             _tritilt.state = State::HOLD;
             gcs().send_text(MAV_SEVERITY_NOTICE, "Tilt servo return to zero cancelled");
         } else if (is_zero(pitch_off_deg)) {
@@ -179,7 +194,8 @@ void Copter::tritilt_update()
             _tritilt.zero_position_reported = true;
             gcs().send_text(MAV_SEVERITY_NOTICE, "Tilt servo pitch at zero");
         } else {
-            pitch_rate = (pitch_off_deg > 0.0f) ? -_tritilt.rtz_rate.get() : _tritilt.rtz_rate.get();
+            const float rate = auto_level ? MAX(_tritilt.rtz_rate.get(), MAX(_tritilt.rate_max.get(), 5.0f)) : _tritilt.rtz_rate.get();
+            pitch_rate = (pitch_off_deg > 0.0f) ? -rate : rate;
         }
         break;
 
@@ -198,6 +214,18 @@ void Copter::tritilt_update()
         }
         break;
     }
+    }
+
+    // Beyond 90 deg the rear propeller has to push in reverse, where it is weak. Stop tilting further when it
+    // is close to its limit: once it saturates the allocation gives up lift to keep the pitch attitude.
+    const float rear = motors->get_rear_thrust_ratio();
+    _tritilt.rear_thrust_lpf += (rear - _tritilt.rear_thrust_lpf) * calc_lowpass_alpha_dt(dt, 1.0f);
+    if (fabsf(pitch_off_deg) > 90.0f && pitch_rate * pitch_off_deg > 0.0f && fabsf(_tritilt.rear_thrust_lpf) > TRITILT_REAR_THRUST_MAX) {
+        pitch_rate = 0.0f;
+        if (_tritilt.state == State::GOTO_TARGET) {
+            _tritilt.state = State::HOLD;
+        }
+        throttled_warn(_tritilt.warn_rear_ms, "M22: rear propeller near limit, tilt stopped");
     }
 
     // -----------------------------------------------------------------------
@@ -293,6 +321,13 @@ void Copter::tritilt_update()
     } else if (!at_zero) {
         _tritilt.zero_position_reported = false;
     }
+}
+
+// True while a landing should hold its height because the airframe is still returning to level.
+bool Copter::tritilt_level_before_landing() const
+{
+    return _tritilt.level_start_ms != 0 && fabsf(_tritilt.pitch_off_deg) > 1.0f &&
+           !ap.land_complete_maybe && AP_HAL::millis() - _tritilt.level_start_ms < 40000U;
 }
 
 #endif  // AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED

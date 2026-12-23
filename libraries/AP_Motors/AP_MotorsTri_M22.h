@@ -75,6 +75,7 @@ public:
     void set_roll_pitch(float roll_deg, float pitch_deg) override;
     virtual int8_t get_tilt_enable() override { return (_tp != nullptr) ? _tp->enable.get() : 0; }
     virtual int8_t get_lateral_enable() override { return (_tp != nullptr) ? _tp->lat_en.get() : 0; }
+    float get_rear_thrust_ratio() const override { return _thrust[REAR]; }
     virtual float get_tilt_max_deg() override { return (_tp != nullptr) ? _tp->pit_max.get() : 0.0f; }
 
     // 变姿和关节参数（TTLT_ 组，归 Copter 所有）。分配电机后马上设置；没设置时不允许解锁
