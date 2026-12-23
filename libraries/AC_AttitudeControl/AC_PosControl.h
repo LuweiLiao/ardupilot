@@ -618,6 +618,10 @@ public:
     // acceleration target, so it leaves the loop gain and stability margins unchanged.
     void set_planned_accel_ff_D_mss(float accel_d_mss) { _planned_accel_ff_d_mss = accel_d_mss; }
 
+    // Vertical acceleration PI gains to use instead of PSC_D_ACC_P/I in the next D_update_controller() only,
+    // 0 keeps the parameter. Has to be requested every cycle, so it cannot act in a mode that does not ask for it.
+    void D_set_accel_gains(float accel_p, float accel_i);
+
     // Stronger horizontal disturbance rejection for the next NE_update_controller() output only, so it has
     // to be requested every cycle and cannot act in a mode that does not ask for it.
     // vel_p, vel_i: velocity gains to use instead of PSC_NE_VEL_P/I, 0 keeps the parameter.
@@ -775,6 +779,8 @@ protected:
     Vector3f    _accel_desired_ned_mss;     // desired acceleration in NED m/s² (feed forward)
     Vector3f    _accel_target_ned_mss;      // acceleration target in NED m/s²
     float       _planned_accel_ff_d_mss;    // one-shot planned vertical acceleration feedforward in m/s²
+    float       _accel_d_p_request;         // one-shot vertical acceleration gains, 0 = use the parameters
+    float       _accel_d_i_request;
 
     // horizontal disturbance rejection, see NE_set_disturbance_rejection()
     Vector2f NE_update_disturbance_rejection();

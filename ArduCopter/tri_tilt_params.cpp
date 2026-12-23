@@ -95,6 +95,22 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("BF_DLAM", 38, TriTiltState, bf_dlam, 0.0f),
 
+    // @Param: BF_ZP
+    // @DisplayName: TiltPos vertical acceleration P gain
+    // @Description: Used instead of PSC_D_ACC_P in TiltPos mode only. Other modes keep PSC_D_ACC_P. 0 uses PSC_D_ACC_P in TiltPos as well.
+    // @Range: 0 0.2
+    // @Increment: 0.01
+    // @User: Advanced
+    AP_GROUPINFO("BF_ZP", 39, TriTiltState, bf_zp, 0.0f),
+
+    // @Param: BF_ZI
+    // @DisplayName: TiltPos vertical acceleration I gain
+    // @Description: Used instead of PSC_D_ACC_I in TiltPos mode only. Other modes keep PSC_D_ACC_I. 0 uses PSC_D_ACC_I in TiltPos as well.
+    // @Range: 0 0.5
+    // @Increment: 0.01
+    // @User: Advanced
+    AP_GROUPINFO("BF_ZI", 40, TriTiltState, bf_zi, 0.0f),
+
     // @Param: ENABLE
     // @DisplayName: M22 tilt enable
     // @Description: Enable fixed-point tilting: the pitch joints compensate the pitch offset and the attitude controller's forward thrust is applied. When 0 the pitch offset state machine does not run. Was MOT_TILT_EN.

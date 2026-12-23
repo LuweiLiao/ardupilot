@@ -707,6 +707,13 @@ bool AC_PosControl::NE_is_active() const
     return dt_ticks <= 1;
 }
 
+// Requests vertical acceleration PI gains for the next D_update_controller().
+void AC_PosControl::D_set_accel_gains(float accel_p, float accel_i)
+{
+    _accel_d_p_request = isfinite(accel_p) ? constrain_float(accel_p, 0.0f, 0.2f) : 0.0f;
+    _accel_d_i_request = isfinite(accel_i) ? constrain_float(accel_i, 0.0f, 0.5f) : 0.0f;
+}
+
 // Requests stronger horizontal disturbance rejection for the next NE_update_controller() output.
 void AC_PosControl::NE_set_disturbance_rejection(float vel_p, float vel_i, float wo, float lam, const Vector2f& accel_ff_ne_mss)
 {
@@ -1252,10 +1259,20 @@ void AC_PosControl::D_update_controller()
         thrust_d_norm = _pid_accel_d_m.update_all(_accel_target_ned_mss.z, estimated_accel_d_mss, _dt_s, (_motors.limit.throttle_lower || _motors.limit.throttle_upper));
         // Include FF contribution to reduce delay
         thrust_d_norm += _pid_accel_d_m.get_ff();
+        // Gains different from the parameters. The difference in I goes into the shared I term, so it stays when the request ends
+        const float accel_error_d_mss = _pid_accel_d_m.get_pid_info().error;
+        if (is_positive(_accel_d_i_request) && !_motors.limit.throttle_lower && !_motors.limit.throttle_upper) {
+            _pid_accel_d_m.set_integrator(_pid_accel_d_m.get_i() + accel_error_d_mss * (_accel_d_i_request - _pid_accel_d_m.kI().get()) * _dt_s);
+        }
+        if (is_positive(_accel_d_p_request)) {
+            thrust_d_norm += accel_error_d_mss * (_accel_d_p_request - _pid_accel_d_m.kP().get());
+        }
         // Planned acceleration feedforward, scaled by the hover throttle (thrust that gives 1 g)
         thrust_d_norm += _planned_accel_ff_d_mss * _motors.get_throttle_hover() / GRAVITY_MSS;
     }
     _planned_accel_ff_d_mss = 0.0f;
+    _accel_d_p_request = 0.0f;
+    _accel_d_i_request = 0.0f;
     thrust_d_norm -= _motors.get_throttle_hover();
 
     // Actuator commands

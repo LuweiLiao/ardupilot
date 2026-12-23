@@ -277,6 +277,7 @@ void ModeTiltPos::update_plan(float climb_rate_ms)
     if (!copter.ap.land_complete_maybe) {
         pos_control->NE_set_disturbance_rejection(copter._tritilt.bf_vp, copter._tritilt.bf_vi,
                                                   copter._tritilt.bf_dwo, copter._tritilt.bf_dlam, accel_drag_ne);
+        pos_control->D_set_accel_gains(copter._tritilt.bf_zp, copter._tritilt.bf_zi);
     }
     pos_control->NE_update_controller();
 

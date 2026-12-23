@@ -25,6 +25,8 @@ struct TriTiltState {
     AP_Float bf_vi;         // TTLT_BF_VI: horizontal velocity I in TiltPos, 0 = PSC_NE_VEL_I
     AP_Float bf_dwo;        // TTLT_BF_DWO: horizontal disturbance observer bandwidth (rad/s), 0 = off
     AP_Float bf_dlam;       // TTLT_BF_DLAM: compensated fraction of the observed disturbance, 0 = only log
+    AP_Float bf_zp;         // TTLT_BF_ZP: vertical acceleration P in TiltPos, 0 = PSC_D_ACC_P
+    AP_Float bf_zi;         // TTLT_BF_ZI: vertical acceleration I in TiltPos, 0 = PSC_D_ACC_I
 
     // M22 tilt and joint parameters, read by AP_MotorsTri_M22 (TTLT_ENABLE, TTLT_PIT_MAX, ...)
     AP_MotorsTri_M22_TiltParams m22;
