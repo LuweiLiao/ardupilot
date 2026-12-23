@@ -1142,7 +1142,10 @@ void AC_PosControl::D_update_controller()
         thrust_d_norm = _pid_accel_d_m.update_all(_accel_target_ned_mss.z, estimated_accel_d_mss, _dt_s, (_motors.limit.throttle_lower || _motors.limit.throttle_upper));
         // Include FF contribution to reduce delay
         thrust_d_norm += _pid_accel_d_m.get_ff();
+        // Planned acceleration feedforward, scaled by the hover throttle (thrust that gives 1 g)
+        thrust_d_norm += _planned_accel_ff_d_mss * _motors.get_throttle_hover() / GRAVITY_MSS;
     }
+    _planned_accel_ff_d_mss = 0.0f;
     thrust_d_norm -= _motors.get_throttle_hover();
 
     // Actuator commands

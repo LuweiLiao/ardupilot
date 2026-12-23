@@ -45,6 +45,23 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("BF_JERK", 32, TriTiltState, bf_jerk, 5.0f),
 
+    // @Param: BF_ZFF
+    // @DisplayName: TiltPos vertical acceleration feedforward
+    // @Description: Fraction of the throttle needed for the planned vertical acceleration that TiltPos applies directly, based on the hover throttle. Without it the vertical motion trails the horizontal motion and overshoots after the stick is released. It acts on the planned motion only and does not change the stability of the altitude controller. 0 disables it.
+    // @Range: 0 1.5
+    // @Increment: 0.1
+    // @User: Advanced
+    AP_GROUPINFO("BF_ZFF", 33, TriTiltState, bf_zff, 1.0f),
+
+    // @Param: BF_ZLEAD
+    // @DisplayName: TiltPos vertical feedforward lead time
+    // @Description: Time by which the vertical feedforward (TTLT_BF_ZFF) runs ahead of the planned acceleration, to make up for the throttle filter and motor lag.
+    // @Units: s
+    // @Range: 0 0.3
+    // @Increment: 0.01
+    // @User: Advanced
+    AP_GROUPINFO("BF_ZLEAD", 34, TriTiltState, bf_zlead, 0.15f),
+
     // @Param: ENABLE
     // @DisplayName: M22 tilt enable
     // @Description: Enable fixed-point tilting: the pitch joints compensate the pitch offset and the attitude controller's forward thrust is applied. When 0 the pitch offset state machine does not run. Was MOT_TILT_EN.

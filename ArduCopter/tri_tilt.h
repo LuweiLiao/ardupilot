@@ -14,6 +14,8 @@ struct TriTiltState {
     AP_Int8  bias_rot;      // TTLT_BIAS_ROT: rotate EKF3 IMU bias states with the virtual frame
     AP_Float bf_hmin;       // TTLT_BF_HMIN: TiltPos minimum target height above home (m), 0 = off
     AP_Float bf_jerk;       // TTLT_BF_JERK: TiltPos jerk limit (m/s^3)
+    AP_Float bf_zff;        // TTLT_BF_ZFF: TiltPos vertical acceleration feedforward, 0 = off, 1 = full
+    AP_Float bf_zlead;      // TTLT_BF_ZLEAD: lead time of the vertical feedforward (s)
 
     // M22 tilt and joint parameters, read by AP_MotorsTri_M22 (TTLT_ENABLE, TTLT_PIT_MAX, ...)
     AP_MotorsTri_M22_TiltParams m22;

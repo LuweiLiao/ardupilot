@@ -168,6 +168,8 @@ void ModeTiltPos::update_plan(float climb_rate_ms)
         _plan.th_rad = th;
         _plan.psi_rad = psi;
         _plan.clamp_reported = false;
+        _plan.accel_d_mss = (R * _plan.accel_t_mss).z;
+        _plan.jerk_d_msss = 0.0f;
     }
 
     // pilot command in T: Loiter speed in the nose/right plane, pilot climb rate perpendicular
@@ -257,6 +259,17 @@ void ModeTiltPos::update_plan(float climb_rate_ms)
     if (fabsf(psi_rate) < radians(360.0f) && fabsf(th_rate) < radians(90.0f)) {
         accel_ned += (down * psi_rate + right * th_rate) % vel_ned;
     }
+    // Vertical feedforward: the horizontal thrust follows the plan directly through the arm joints, but the
+    // throttle only follows it through the acceleration error, a filter and the motors. Give the throttle for
+    // the planned acceleration now, a little ahead of time, so both parts of a diagonal path stay together.
+    const float jerk_d = constrain_float((accel_ned.z - _plan.accel_d_mss) / dt, -jerk, jerk);
+    _plan.accel_d_mss = accel_ned.z;
+    _plan.jerk_d_msss += (jerk_d - _plan.jerk_d_msss) * calc_lowpass_alpha_dt(dt, 5.0f);
+    const float zff = constrain_float(copter._tritilt.bf_zff, 0.0f, 1.5f);
+    const float zlead = constrain_float(copter._tritilt.bf_zlead, 0.0f, 0.3f);
+    const float ff_d_mss = constrain_float(zff * (accel_ned.z + _plan.jerk_d_msss * zlead), -2.0f * acc, 2.0f * acc);
+    pos_control->set_planned_accel_ff_D_mss(ff_d_mss);
+
     pos_ned_m += (vel_ned * dt).topostype();
     pos_control->set_pos_vel_accel_NED_m(pos_ned_m, vel_ned, accel_ned);
     pos_control->NE_update_controller();
@@ -276,12 +289,13 @@ void ModeTiltPos::update_plan(float climb_rate_ms)
         // @Field: VY: planner velocity to the right (m/s)
         // @Field: VZ: planner velocity perpendicular to the nose, up positive (m/s)
         // @Field: H: planner target height above home (m), 0 when the height limit is off
+        // @Field: ZFF: vertical acceleration feedforward (m/s/s), down positive
         // @Field: Clmp: 1 while the minimum height removes the descending part
-        AP::logger().WriteStreaming("M22B", "TimeUS,Th,CX,CY,CZ,VX,VY,VZ,H,Clmp", "QffffffffB",
+        AP::logger().WriteStreaming("M22B", "TimeUS,Th,CX,CY,CZ,VX,VY,VZ,H,ZFF,Clmp", "QfffffffffB",
                                     AP_HAL::micros64(), copter._tritilt.pitch_off_deg,
                                     vel_cmd.x, vel_cmd.y, vel_cmd.z,
                                     _plan.vel_t_ms.x, _plan.vel_t_ms.y, _plan.vel_t_ms.z,
-                                    h_target, (uint8_t)clamped);
+                                    h_target, ff_d_mss, (uint8_t)clamped);
     }
 #endif
 }

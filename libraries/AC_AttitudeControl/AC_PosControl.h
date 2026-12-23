@@ -613,6 +613,11 @@ public:
     // Returns true if the requested forward pitch is limited by the configured tilt constraint.
     bool get_fwd_pitch_is_limited() const;
 
+    // Adds a feedforward for the planned vertical acceleration (m/s², NED, positive down) to the next
+    // D_update_controller() output only. Unlike PSC_D_ACC_FF it does not act on the feedback part of the
+    // acceleration target, so it leaves the loop gain and stability margins unchanged.
+    void set_planned_accel_ff_D_mss(float accel_d_mss) { _planned_accel_ff_d_mss = accel_d_mss; }
+
     // Sets artificial NE position disturbance in meters.
     void set_disturb_pos_NE_m(const Vector2f& disturb_pos_m) { _disturb_pos_ne_m = disturb_pos_m; }
 
@@ -757,6 +762,7 @@ protected:
     Vector3f    _vel_target_ned_ms;         // velocity target in NED m/s calculated by pos_to_rate step
     Vector3f    _accel_desired_ned_mss;     // desired acceleration in NED m/s² (feed forward)
     Vector3f    _accel_target_ned_mss;      // acceleration target in NED m/s²
+    float       _planned_accel_ff_d_mss;    // one-shot planned vertical acceleration feedforward in m/s²
     // todo: seperate the limit vector into ne and u. ne is based on acceleration while u is set +-1 based on throttle saturation. Together they don't form a direction vector because the units are different.
     Vector3f    _limit_vector_ned;          // the direction that the position controller is limited, zero when not limited
 

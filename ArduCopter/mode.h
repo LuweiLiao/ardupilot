@@ -1982,6 +1982,8 @@ private:
         Vector3f accel_t_mss;   // planner acceleration in T
         float th_rad;           // pitch and heading of T in the previous update
         float psi_rad;
+        float accel_d_mss;      // planned vertical acceleration of the previous update and its filtered rate
+        float jerk_d_msss;
         bool clamp_reported;
         uint32_t log_ms;
     } _plan;
