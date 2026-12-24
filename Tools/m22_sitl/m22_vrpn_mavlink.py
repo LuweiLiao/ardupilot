@@ -224,6 +224,10 @@ def main():
     args = ap.parse_args()
 
     mav = mavutil.mavlink_connection(args.mav_url, source_system=253, source_component=197)
+    # The FCU uses a new UDP source port after every reboot, and udpin sends to every address it has ever seen.
+    # An old port can be in use by another FCU channel by then, so the FCU would get each pose several times
+    # (seen 3x on 2026-12-23/24, together with a 400 -> 381 Hz main loop). Forget addresses silent for this long.
+    mav.timeout = 3.0
     vrpn = VrpnClient(args.vrpn_host, args.vrpn_port, args.tracker)
 
     fcu_seen = False
@@ -426,6 +430,7 @@ def main():
                 "stale_dropped": stale_dropped,
                 "reset_counter": reset_counter,
                 "reconnects": reconnects,
+                "mav_clients": len(getattr(mav, "clients", ())),
                 "vrpn_hz": vrpn_hz,
                 "mav_pos_hz": mav_pos_hz,
                 "mav_vel_hz": mav_vel_hz,
