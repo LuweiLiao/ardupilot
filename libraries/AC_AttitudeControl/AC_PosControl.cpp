@@ -85,9 +85,12 @@ extern const AP_HAL::HAL& hal;
 
 // horizontal disturbance observer
 #define POSCONTROL_NE_DOB_WO_MAX        12.0f   // highest bandwidth in rad/s
+#define POSCONTROL_NE_DOB_WO_REL_MAX    18.0f   // same while a sudden disturbance goes away
 #define POSCONTROL_NE_DOB_TAU_S         0.015f  // lag from acceleration command to acceleration with thrust vectoring
 #define POSCONTROL_NE_DOB_DIST_MAX_MSS  3.0f    // largest disturbance the observer can hold
 #define POSCONTROL_NE_DOB_COMP_MAX_MSS  1.5f    // largest compensation, also bounds the extra push when blocked
+#define POSCONTROL_NE_DOB_SLOW_TAU_S    3.0f    // time constant of the slow average that separates a push from wind
+#define POSCONTROL_NE_DOB_FREEZE_S      0.6f    // the I term stays held for this long after the last sudden change
 
 // velocity offset targets timeout if not updated within 3 seconds
 #define POSCONTROL_POSVELACCEL_OFFSET_TARGET_TIMEOUT_MS 3000
@@ -715,7 +718,8 @@ void AC_PosControl::D_set_accel_gains(float accel_p, float accel_i)
 }
 
 // Requests stronger horizontal disturbance rejection for the next NE_update_controller() output.
-void AC_PosControl::NE_set_disturbance_rejection(float vel_p, float vel_i, float wo, float lam, const Vector2f& accel_ff_ne_mss)
+void AC_PosControl::NE_set_disturbance_rejection(float vel_p, float vel_i, float wo, float lam, const Vector2f& accel_ff_ne_mss,
+                                                 float freeze_mss, float wo_rel)
 {
     _ne_dr.requested = true;
     _ne_dr.vel_p = isfinite(vel_p) ? constrain_float(vel_p, 0.0f, 6.0f) : 0.0f;
@@ -723,6 +727,8 @@ void AC_PosControl::NE_set_disturbance_rejection(float vel_p, float vel_i, float
     _ne_dr.wo = isfinite(wo) ? constrain_float(wo, 0.0f, POSCONTROL_NE_DOB_WO_MAX) : 0.0f;
     _ne_dr.lam = isfinite(lam) ? constrain_float(lam, 0.0f, 1.0f) : 0.0f;
     _ne_dr.accel_ff_mss = accel_ff_ne_mss;
+    _ne_dr.freeze_mss = isfinite(freeze_mss) ? MAX(freeze_mss, 0.0f) : 0.0f;
+    _ne_dr.wo_rel = isfinite(wo_rel) ? constrain_float(wo_rel, 0.0f, POSCONTROL_NE_DOB_WO_REL_MAX) : 0.0f;
 }
 
 // Returns the acceleration to add to the velocity controller output in m/s²: additional P action and the
@@ -751,6 +757,7 @@ Vector2f AC_PosControl::NE_update_disturbance_rejection()
         }
         _ne_dr.comp_mss.zero();
         _ne_dr.dist_mss.zero();
+        _ne_dr.freeze_s = 0.0f;
     } else {
         const Vector2f vel_ne_ms = _vel_estimate_ned_ms.xy();
         if (!_ne_dr.active) {
@@ -758,6 +765,8 @@ Vector2f AC_PosControl::NE_update_disturbance_rejection()
             _ne_dr.vel_ms = vel_ne_ms;
             _ne_dr.dist_mss = -_pid_vel_ne_m.get_i();
             _ne_dr.dist_mss.limit_length(POSCONTROL_NE_DOB_DIST_MAX_MSS);
+            _ne_dr.dist_slow_mss = _ne_dr.dist_mss;
+            _ne_dr.freeze_s = 0.0f;
             _ne_dr.accel_lag_mss = _ne_dr.accel_in_mss;
             _ne_dr.comp_mss.zero();
             Vector2f comp = _ne_dr.dist_mss * -_ne_dr.lam;
@@ -765,13 +774,23 @@ Vector2f AC_PosControl::NE_update_disturbance_rejection()
             _pid_vel_ne_m.set_integrator(_pid_vel_ne_m.get_i() - comp);
         } else {
             _ne_dr.accel_lag_mss += (_ne_dr.accel_in_mss - _ne_dr.accel_lag_mss) * (_dt_s / (_dt_s + POSCONTROL_NE_DOB_TAU_S));
-            // both observer poles at exp(-wo * dt)
-            const float p = expf(-_ne_dr.wo * _dt_s);
             const Vector2f vel_pred = _ne_dr.vel_ms + (_ne_dr.accel_lag_mss + _ne_dr.dist_mss) * _dt_s;
             const Vector2f innov = vel_ne_ms - vel_pred;
+            // Follow the end of a push faster than its start: what is still compensated after the release throws
+            // the vehicle back. Limited to pushes, because a faster observer also passes more noise.
+            const bool releasing = is_positive(_ne_dr.freeze_s) && is_negative(innov * (_ne_dr.dist_mss - _ne_dr.dist_slow_mss));
+            // both observer poles at exp(-wo * dt)
+            const float p = expf(-(releasing ? MAX(_ne_dr.wo, _ne_dr.wo_rel) : _ne_dr.wo) * _dt_s);
             _ne_dr.vel_ms = vel_pred + innov * (1.0f - p * p);
             _ne_dr.dist_mss += innov * (sq(1.0f - p) / _dt_s);
             _ne_dr.dist_mss.limit_length(POSCONTROL_NE_DOB_DIST_MAX_MSS);
+        }
+        // A disturbance far from its slow average is a push, not wind or trim
+        _ne_dr.dist_slow_mss += (_ne_dr.dist_mss - _ne_dr.dist_slow_mss) * (_dt_s / (_dt_s + POSCONTROL_NE_DOB_SLOW_TAU_S));
+        if (is_positive(_ne_dr.freeze_mss) && (_ne_dr.dist_mss - _ne_dr.dist_slow_mss).length() > _ne_dr.freeze_mss) {
+            _ne_dr.freeze_s = POSCONTROL_NE_DOB_FREEZE_S;
+        } else {
+            _ne_dr.freeze_s = MAX(_ne_dr.freeze_s - _dt_s, 0.0f);
         }
         const bool started = _ne_dr.active_last;
         _ne_dr.comp_mss = _ne_dr.dist_mss * -_ne_dr.lam;
@@ -781,6 +800,7 @@ Vector2f AC_PosControl::NE_update_disturbance_rejection()
             _ne_dr.active = false;
             _ne_dr.dist_mss.zero();
             _ne_dr.comp_mss.zero();
+            _ne_dr.freeze_s = 0.0f;
         }
         if (started) {
             accel = _ne_dr.comp_mss;
@@ -794,7 +814,10 @@ Vector2f AC_PosControl::NE_update_disturbance_rejection()
 
     // gains different from the parameters: the difference in I goes into the shared I term, so it stays when the request ends
     const Vector2f error = _pid_vel_ne_m.get_error();
-    if (is_positive(_ne_dr.vel_i)) {
+    if (is_positive(_ne_dr.freeze_s)) {
+        // the PID has already integrated in this update, take it back
+        _pid_vel_ne_m.set_integrator(_ne_dr.vel_i_prev);
+    } else if (is_positive(_ne_dr.vel_i)) {
         const Vector2f delta_i = error * ((_ne_dr.vel_i - _pid_vel_ne_m.kI().get()) * _dt_s);
         if (!is_positive(delta_i * _limit_vector_ned.xy())) {
             _pid_vel_ne_m.set_integrator(_pid_vel_ne_m.get_i() + delta_i);
@@ -861,6 +884,7 @@ void AC_PosControl::NE_update_controller()
     comb_vel_ne_ms += _disturb_vel_ne_ms;
 
     // Run velocity PID controller and scale result for control authority
+    _ne_dr.vel_i_prev = _pid_vel_ne_m.get_i();
     Vector2f accel_target_ne_mss = _pid_vel_ne_m.update_all(_vel_target_ned_ms.xy(), comb_vel_ne_ms, _dt_s, _limit_vector_ned.xy());
     accel_target_ne_mss += NE_update_disturbance_rejection();
 

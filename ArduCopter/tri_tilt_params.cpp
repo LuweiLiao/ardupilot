@@ -111,6 +111,24 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("BF_ZI", 40, TriTiltState, bf_zi, 0.0f),
 
+    // @Param: BF_FRZ
+    // @DisplayName: TiltPos push detection
+    // @Description: While the observed horizontal disturbance differs from its 3 s average by more than this, TiltPos holds the horizontal velocity I term. A push or a contact then does not wind it up and the vehicle does not swing back when the push ends. While it is held a lasting push is only countered by the P gains and TTLT_BF_DLAM. Needs TTLT_BF_DWO. 0 disables it.
+    // @Units: m/s/s
+    // @Range: 0 1
+    // @Increment: 0.05
+    // @User: Advanced
+    AP_GROUPINFO("BF_FRZ", 41, TriTiltState, bf_frz, 0.0f),
+
+    // @Param: BF_DWR
+    // @DisplayName: TiltPos observer bandwidth at release
+    // @Description: Bandwidth of the horizontal disturbance observer while a push found by TTLT_BF_FRZ goes away, so the compensation is taken back quickly. Values below TTLT_BF_DWO have no effect.
+    // @Units: rad/s
+    // @Range: 0 18
+    // @Increment: 1
+    // @User: Advanced
+    AP_GROUPINFO("BF_DWR", 42, TriTiltState, bf_dwr, 0.0f),
+
     // @Param: ENABLE
     // @DisplayName: M22 tilt enable
     // @Description: Enable fixed-point tilting: the pitch joints compensate the pitch offset and the attitude controller's forward thrust is applied. When 0 the pitch offset state machine does not run. Was MOT_TILT_EN.

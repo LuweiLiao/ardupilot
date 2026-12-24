@@ -628,11 +628,16 @@ public:
     // wo: disturbance observer bandwidth in rad/s, 0 disables it. lam: compensated fraction (0..1), 0 only estimates.
     // accel_ff_ne_mss: the part of the desired acceleration that already cancels a modelled force (drag). The
     // observer must know it, otherwise it finds the same force again and compensates it twice.
-    void NE_set_disturbance_rejection(float vel_p, float vel_i, float wo, float lam, const Vector2f& accel_ff_ne_mss);
+    // freeze_mss: hold the velocity I term while the disturbance differs from its slow average by more than this,
+    // 0 = off. A push then does not wind up the I term and the vehicle does not swing back when it is released.
+    // wo_rel: observer bandwidth in rad/s while such a push goes away, used if larger than wo.
+    void NE_set_disturbance_rejection(float vel_p, float vel_i, float wo, float lam, const Vector2f& accel_ff_ne_mss,
+                                      float freeze_mss = 0.0f, float wo_rel = 0.0f);
 
     // Disturbance acceleration found by the observer and the acceleration applied against it, NE in m/s²
     const Vector2f& NE_get_disturbance_mss() const { return _ne_dr.dist_mss; }
     const Vector2f& NE_get_disturbance_comp_mss() const { return _ne_dr.comp_mss; }
+    bool NE_disturbance_i_frozen() const { return is_positive(_ne_dr.freeze_s); }
 
     // Sets artificial NE position disturbance in meters.
     void set_disturb_pos_NE_m(const Vector2f& disturb_pos_m) { _disturb_pos_ne_m = disturb_pos_m; }
@@ -798,6 +803,11 @@ protected:
         Vector2f comp_mss;      // applied compensation
         Vector2f accel_in_mss;  // acceleration command of the previous update without accel_ff_mss
         Vector2f accel_lag_mss; // same, after the thrust vectoring lag
+        float    freeze_mss;    // threshold to hold the I term, 0 = off
+        float    wo_rel;        // observer bandwidth while a sudden disturbance goes away
+        float    freeze_s;      // remaining time to hold the I term
+        Vector2f dist_slow_mss; // slow average of dist_mss: wind, cable, trim
+        Vector2f vel_i_prev;    // I term before this update
     } _ne_dr;
 
     // todo: seperate the limit vector into ne and u. ne is based on acceleration while u is set +-1 based on throttle saturation. Together they don't form a direction vector because the units are different.

@@ -25,6 +25,8 @@ struct TriTiltState {
     AP_Float bf_vi;         // TTLT_BF_VI: horizontal velocity I in TiltPos, 0 = PSC_NE_VEL_I
     AP_Float bf_dwo;        // TTLT_BF_DWO: horizontal disturbance observer bandwidth (rad/s), 0 = off
     AP_Float bf_dlam;       // TTLT_BF_DLAM: compensated fraction of the observed disturbance, 0 = only log
+    AP_Float bf_frz;        // TTLT_BF_FRZ: disturbance step that holds the horizontal I term (m/s^2), 0 = off
+    AP_Float bf_dwr;        // TTLT_BF_DWR: observer bandwidth while a push goes away (rad/s), 0 = TTLT_BF_DWO
     AP_Float bf_zp;         // TTLT_BF_ZP: vertical acceleration P in TiltPos, 0 = PSC_D_ACC_P
     AP_Float bf_zi;         // TTLT_BF_ZI: vertical acceleration I in TiltPos, 0 = PSC_D_ACC_I
 
