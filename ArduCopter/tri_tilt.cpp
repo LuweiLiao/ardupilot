@@ -47,7 +47,10 @@ void Copter::tritilt_update()
     const uint16_t pwm_return_zero = (return_zero_ch != nullptr) ? return_zero_ch->get_radio_in() : 0U;
 
     const uint32_t now_ms = AP_HAL::millis();
-    const float    dt     = G_Dt;
+    // Measured loop time, not the nominal one: the gyro correction below removes pitch_rate in real time, so the
+    // angle has to advance in real time as well. With the nominal time a loop running at 381 instead of 400 Hz
+    // turned the frame 5% too slowly, which tilted the EKF velocity and moved the vehicle 4 cm while tilting.
+    const float    dt     = constrain_float(AP::scheduler().get_last_loop_time_s(), 0.5f * G_Dt, 0.05f);
 
     // Normalised pitch stick: 0.0 in deadzone, ±1.0 at full deflection.
     // norm_input_dz() respects RC calibration, trim and deadzone parameters.
