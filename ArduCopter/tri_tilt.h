@@ -30,6 +30,9 @@ struct TriTiltState {
     AP_Float bf_zp;         // TTLT_BF_ZP: vertical acceleration P in TiltPos, 0 = PSC_D_ACC_P
     AP_Float bf_zi;         // TTLT_BF_ZI: vertical acceleration I in TiltPos, 0 = PSC_D_ACC_I
 
+    AP_Float frc_scl;       // TTLT_FRC_SCL: contact force sensor scale, negative reverses the sign
+    AP_Float frc_ofs;       // TTLT_FRC_OFS: contact force sensor reading without load (N)
+
     // M22 tilt and joint parameters, read by AP_MotorsTri_M22 (TTLT_ENABLE, TTLT_PIT_MAX, ...)
     AP_MotorsTri_M22_TiltParams m22;
 

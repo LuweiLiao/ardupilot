@@ -237,6 +237,9 @@ const AP_Scheduler::Task Copter::scheduler_tasks[] = {
 #if AP_WINCH_ENABLED
     SCHED_TASK_CLASS(AP_Winch,             &copter.g2.winch,            update,          50,  50, 150),
 #endif
+#if AP_M22_FORCE_SENSOR_ENABLED
+    SCHED_TASK_CLASS(M22ForceSensor,       &copter.force_sensor,        update,         100,  50, 151),
+#endif
 #ifdef USERHOOK_FASTLOOP
     SCHED_TASK(userhook_FastLoop,    100,     75, 153),
 #endif

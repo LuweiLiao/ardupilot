@@ -129,6 +129,20 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("BF_DWR", 42, TriTiltState, bf_dwr, 0.0f),
 
+    // @Param: FRC_SCL
+    // @DisplayName: Contact force sensor scale
+    // @Description: Factor on the weight reported by the ADM002 load cell transmitter (SERIALn_PROTOCOL 51). 1 uses the calibration stored in the transmitter, a negative value reverses the sign.
+    // @Range: -10 10
+    // @User: Advanced
+    AP_GROUPINFO("FRC_SCL", 43, TriTiltState, frc_scl, 1.0f),
+
+    // @Param: FRC_OFS
+    // @DisplayName: Contact force sensor offset
+    // @Description: Force measured without load, after TTLT_FRC_SCL. It is subtracted from the measured force.
+    // @Units: N
+    // @User: Advanced
+    AP_GROUPINFO("FRC_OFS", 44, TriTiltState, frc_ofs, 0.0f),
+
     // @Param: ENABLE
     // @DisplayName: M22 tilt enable
     // @Description: Enable fixed-point tilting: the pitch joints compensate the pitch offset and the attitude controller's forward thrust is applied. When 0 the pitch offset state machine does not run. Was MOT_TILT_EN.

@@ -20,6 +20,10 @@ void Copter::init_ardupilot()
     g2.winch.init();
 #endif
 
+#if AP_M22_FORCE_SENSOR_ENABLED
+    force_sensor.init();
+#endif
+
     // initialise notify system
     notify.init();
     notify_flight_mode();

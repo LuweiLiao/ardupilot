@@ -152,6 +152,7 @@ public:
         SerialProtocol_PPP = 48,
         SerialProtocol_IBUS_Telem = 49,                // i-BUS telemetry data, ie via sensor port of FS-iA6B
         SerialProtocol_IOMCU = 50,                     // IOMCU 
+        SerialProtocol_M22Force = 51,                  // M22 contact force sensor (ADM002)
         SerialProtocol_NumProtocols                    // must be the last value
     };
 

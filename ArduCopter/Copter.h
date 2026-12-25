@@ -183,6 +183,7 @@ public:
     friend class AP_Rally_Copter;
     friend class Parameters;
     friend class ParametersG2;
+    friend class M22ForceSensor;
     friend class AP_Avoidance_Copter;
 
 #if AP_COPTER_ADVANCED_FAILSAFE_ENABLED
@@ -1040,6 +1041,10 @@ private:
     void tritilt_update();
     bool tritilt_level_before_landing() const;
     TriTiltState _tritilt;
+#endif
+
+#if AP_M22_FORCE_SENSOR_ENABLED
+    M22ForceSensor force_sensor;
 #endif
 
     // UserCode.cpp
