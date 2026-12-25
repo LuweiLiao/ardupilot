@@ -39,7 +39,39 @@ public:
         AP_MotorsMatrix(speed_hz)
     {
         AP_Param::setup_object_defaults(this, var_info);
+        _singleton = this;
     };
+
+    static AP_MotorsTri_M22 *get_singleton() { return _singleton; }
+
+    // Diagnostic & estimator snapshot from wrench allocator (400 Hz)
+    struct AllocDiag {
+        float tho_req;        // requested throttle before voltage compensation
+        float tho_alloc;      // allocated throttle (_throttle_out = k / comp_gain)
+        float comp_gain;      // voltage/altitude thrust compensation gain
+        float pitch_in;       // normalized pitch command (_pitch_in + _pitch_in_ff)
+        float pitch_jff;      // arm tilt inertia pitch feedforward
+        float pitch_vff;      // forward velocity pitch feedforward
+        float rear_req;       // requested rear thrust before LPF (-1..1)
+        float rear_filt;      // filtered rear thrust after LPF (-1..1)
+        float s_rp;           // roll/pitch allocator scaling (0..1)
+        float s_y;            // yaw allocator scaling (0..1)
+        uint8_t lim_mask;     // bit0=wrench_active, bit1=any_limited, bit2=thr_lim, bit3=rp_scaled, bit4=yaw_scaled, bit5=rear_clip, bit6=joint_clip
+        bool wrench_active;
+        bool any_limited;
+    };
+
+    bool get_alloc_diag(AllocDiag &out) const {
+        out = _alloc_diag;
+        return _alloc_diag.wrench_active;
+    }
+
+    // Active CG offset relative to nominal CAD CG (body FRD, m). In V1 equals configured MOT_CG_*.
+    Vector3f get_active_cg() const { return Vector3f(_cg_x.get(), _cg_y.get(), _cg_z.get()); }
+    float get_nominal_arm_x() const { return _arm_x.get(); }
+    float get_nominal_rear_x() const { return _rear_x.get(); }
+    float get_nominal_k_roll() const { return 2.0f * _arm_y.get(); }
+    float get_nominal_k_pitch() const { return -_rear_x.get() * _rear_thrust_ratio.get(); }
 
     enum MotorIndex {
         R_UP   = 0,   // 右臂上桨
@@ -139,6 +171,9 @@ private:
     AP_Float _alloc_km;               // 反扭矩和推力之比，m
     AP_Float _rear_thrust_ratio;      // 后桨最大推力 / 单个前桨最大推力
     AP_Int8  _alloc_force3d;          // 1 时位置环直接给三维推力方向（6DoF 姿态控制器按当前姿态转到控制系）
+    AP_Float _cg_x;                   // 相对名义质心的 X 偏移（前为正，m）
+    AP_Float _cg_y;                   // 相对名义质心的 Y 偏移（右为正，m）
+    AP_Float _cg_z;                   // 相对名义质心的 Z 偏移（下为正，m）
 
     float coax_downwash() const {
         const float raw = _coax_downwash.get();
@@ -166,6 +201,10 @@ private:
     Vector3f _achieved_rpy;                   // 分配及限幅后实际实现的归一化 R/P/Y 控制量（不含模型前馈）
     uint8_t  _achieved_rpy_sat_mask;          // bit0=R, bit1=P, bit2=Y 饱和标志
     bool     _achieved_rpy_valid;
+    static AP_MotorsTri_M22 *_singleton;
+    AllocDiag _alloc_diag{};
+    float _rear_filt_last{0.0f};
+    bool  _joint_limited_cycle{false};
     float _est_body_x_thrust_ratio;
     bool  _servos_assigned;
 };

@@ -408,6 +408,7 @@ public:
         // https://github.com/skybrush-io/ardupilot
 
         // inputs 250-254 are reserved for the custom integrations.
+        TRITILT_CG_EST = 250, // M22 triggered 0-deg hover CG estimator (rising edge 1000->2000)
         // No code which uses these auxiliary channel options will be
         // merged into ArduPilot master, so external code can use this
         // an not conflict when rebased on newer ArduPilot codebases.

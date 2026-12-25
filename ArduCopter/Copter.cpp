@@ -240,6 +240,9 @@ const AP_Scheduler::Task Copter::scheduler_tasks[] = {
 #if AP_M22_FORCE_SENSOR_ENABLED
     SCHED_TASK_CLASS(M22ForceSensor,       &copter.force_sensor,        update,         100,  50, 151),
 #endif
+#if AP_M22_CG_ESTIMATOR_ENABLED
+    SCHED_TASK_CLASS(M22CgEstimator,       &copter.cg_estimator,        update,          50,  50, 152),
+#endif
 #ifdef USERHOOK_FASTLOOP
     SCHED_TASK(userhook_FastLoop,    100,     75, 153),
 #endif

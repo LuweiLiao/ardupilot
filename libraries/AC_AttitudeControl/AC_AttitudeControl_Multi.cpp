@@ -520,6 +520,10 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
     _motors.set_yaw(u_pid_y + u_eso_y);
     _motors.set_yaw_ff(get_rate_yaw_pid().get_ff()*_feedforward_scalar);
 
+    _leso_u_out[0].store(u_eso_r, std::memory_order_relaxed);
+    _leso_u_out[1].store(u_eso_p, std::memory_order_relaxed);
+    _leso_u_out[2].store(u_eso_y, std::memory_order_relaxed);
+
 #if HAL_LOGGING_ENABLED
     uint8_t en_mask = 0;
     if (_leso_roll.enabled())  { en_mask |= (1U << 0); }
@@ -556,6 +560,9 @@ void AC_AttitudeControl_Multi::set_rate_observer_grounded(bool grounded)
 void AC_AttitudeControl_Multi::reset_rate_observers()
 {
     _leso_reset_req.store(true, std::memory_order_release);
+    for (uint8_t i = 0; i < 3; i++) {
+        _leso_u_out[i].store(0.0f, std::memory_order_relaxed);
+    }
 }
 
 void AC_AttitudeControl_Multi::relax_rate_observers(float dt, float tc)

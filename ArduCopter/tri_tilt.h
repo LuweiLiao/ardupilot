@@ -32,6 +32,8 @@ struct TriTiltState {
 
     AP_Float frc_scl;       // TTLT_FRC_SCL: contact force sensor scale, negative reverses the sign
     AP_Float frc_ofs;       // TTLT_FRC_OFS: contact force sensor reading without load (N)
+    AP_Float frc_mass;      // TTLT_FRC_MASS: effective front probe mass for specific-force compensation (kg)
+    AP_Float frc_filt;      // TTLT_FRC_FILT: LPF cutoff for body-X specific force compensation (Hz)
 
     // M22 tilt and joint parameters, read by AP_MotorsTri_M22 (TTLT_ENABLE, TTLT_PIT_MAX, ...)
     AP_MotorsTri_M22_TiltParams m22;

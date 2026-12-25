@@ -265,6 +265,7 @@ const AP_Param::GroupInfo RC_Channel::var_info[] = {
     // @Values{Copter}: 221:TriTilt Pitch Control
     // @Values{Copter}: 222:TriTilt Return To Zero
     // @Values{Copter}: 223:TriTilt 6DoF Translation
+    // @Values{Copter}: 250:TriTilt CG Estimate
     // @Values{All-Vehicles}: 300:Scripting1, 301:Scripting2, 302:Scripting3, 303:Scripting4, 304:Scripting5, 305:Scripting6, 306:Scripting7, 307:Scripting8, 308:Scripting9, 309:Scripting10, 310:Scripting11, 311:Scripting12, 312:Scripting13, 313:Scripting14, 314:Scripting15, 315:Scripting16
     // @Values{All-Vehicles}: 316:Stop-Restart Scripting
     // @User: Standard
@@ -789,6 +790,7 @@ void RC_Channel::init_aux_function(const AUX_FUNC ch_option, const AuxSwitchPos 
     case AUX_FUNC::TRITILT_PITCH_CTRL:
     case AUX_FUNC::TRITILT_RETURN_TO_ZERO:
     case AUX_FUNC::TRITILT_6DOF_TRANS:
+    case AUX_FUNC::TRITILT_CG_EST:
         break;
 
     // these functions require explicit initialization
@@ -954,6 +956,7 @@ const RC_Channel::LookupTable RC_Channel::lookuptable[] = {
     { AUX_FUNC::TRITILT_PITCH_CTRL, "TriTilt Pitch Control"},
     { AUX_FUNC::TRITILT_RETURN_TO_ZERO, "TriTilt Return To Zero"},
     { AUX_FUNC::TRITILT_6DOF_TRANS, "TriTilt 6DoF Translation"},
+    { AUX_FUNC::TRITILT_CG_EST, "TriTilt CG Estimate"},
 #if HAL_MOUNT_ENABLED
     { AUX_FUNC::MOUNT_YAW_LOCK, "Mount Yaw Lock"},
     { AUX_FUNC::MOUNT_RP_LOCK, "Mount Roll/Pitch Lock"},
@@ -1069,6 +1072,7 @@ bool RC_Channel::init_position_on_first_radio_read(AUX_FUNC func) const
 #if HAL_PARACHUTE_ENABLED
     case AUX_FUNC::PARACHUTE_RELEASE:
 #endif
+    case AUX_FUNC::TRITILT_CG_EST:
 
         // we do not want to process 
         return true;
@@ -2044,6 +2048,7 @@ bool RC_Channel::do_aux_function(const AuxFuncTrigger &trigger)
         // read directly by ArduCopter/tri_tilt.cpp
         break;
     case AUX_FUNC::TRITILT_6DOF_TRANS:
+    case AUX_FUNC::TRITILT_CG_EST:
         break;
 
 #if HAL_GENERATOR_ENABLED

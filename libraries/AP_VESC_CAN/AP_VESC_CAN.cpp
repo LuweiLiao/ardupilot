@@ -193,6 +193,55 @@ void AP_VESC_CAN::update()
     } else if (!armed) {
         _logged_unhealthy = false;
     }
+
+#if HAL_LOGGING_ENABLED
+    if (now_ms - _last_log_ms >= 50U) {
+        _last_log_ms = now_ms;
+        float s_rpm = 0.0f;
+        float m_duty = 0.0f;
+        float curr_a = 0.0f;
+        float temp_c = 0.0f;
+        float volt_v = 0.0f;
+        uint8_t st_flags = 0;
+        {
+            WITH_SEMAPHORE(_sem);
+            s_rpm = _status1_signed_rpm;
+            m_duty = _status1_duty_milli * 0.001f;
+            curr_a = _status1_current_da * 0.1f;
+            temp_c = _fet_temp_ddeg * 0.1f;
+            volt_v = _input_voltage_dv * 0.1f;
+            if (online) { st_flags |= (1U << 0); }
+            if (status1_fresh(now_ms)) { st_flags |= (1U << 1); }
+            if (_reported_output_fault) { st_flags |= (1U << 2); }
+        }
+        // @LoggerMessage: M22V
+        // @Description: M22 rear VESC CAN telemetry with signed RPM
+        // @Field: TimeUS: Time since system startup
+        // @Field: RPM: Signed mechanical RPM (negative = reverse)
+        // @Field: CDty: Commanded duty cycle (-1..1)
+        // @Field: MDty: Measured duty cycle (-1..1)
+        // @Field: Curr: Motor current from STATUS1 (A)
+        // @Field: Temp: FET temperature (degC)
+        // @Field: Volt: Input voltage (V)
+        // @Field: St: Bitmask: bit0=online, bit1=status1_fresh, bit2=output_fault
+        AP::logger().WriteStreaming("M22V", "TimeUS,RPM,CDty,MDty,Curr,Temp,Volt,St", "QffffffB",
+                                    AP_HAL::micros64(), s_rpm, duty, m_duty, curr_a, temp_c, volt_v, st_flags);
+    }
+#endif
+}
+
+bool AP_VESC_CAN::get_rear_telem(float &signed_rpm, float &cmd_duty, float &meas_duty, bool &healthy) const
+{
+    if (!_registered) {
+        return false;
+    }
+    WITH_SEMAPHORE(_sem);
+    const uint32_t now_ms = AP_HAL::millis();
+    signed_rpm = _status1_signed_rpm;
+    cmd_duty = _cmd_duty;
+    meas_duty = _status1_duty_milli * 0.001f;
+    healthy = _have_status1 && (now_ms - _status1_ms <= STATUS_TIMEOUT_MS) && !_reported_output_fault;
+    return true;
 }
 
 bool AP_VESC_CAN::get_tx_frame(AP_HAL::CANFrame &frame, uint32_t &interval_us)
@@ -233,16 +282,18 @@ void AP_VESC_CAN::handle_frame(const AP_HAL::CANFrame &frame)
         if (frame.dlc != 8) {
             return;
         }
+        const float signed_rpm = float(int32_t(be32toh_ptr(frame.data))) / MAX(1, _pole_pairs.get());
         {
             WITH_SEMAPHORE(_sem);
             _status1_ms = AP_HAL::millis();
             _have_status1 = true;
+            _status1_signed_rpm = signed_rpm;
             _status1_current_da = int16_t(be16toh_ptr(&frame.data[4]));
             _status1_duty_milli = int16_t(be16toh_ptr(&frame.data[6]));
         }
 #if HAL_WITH_ESC_TELEM
         // The notch filter needs rotational speed in both directions.
-        update_rpm(ESC_INDEX, fabsf(float(int32_t(be32toh_ptr(frame.data)))) / MAX(1, _pole_pairs.get()));
+        update_rpm(ESC_INDEX, fabsf(signed_rpm));
 #endif
         return;
     }

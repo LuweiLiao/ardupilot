@@ -143,6 +143,22 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("FRC_OFS", 44, TriTiltState, frc_ofs, 0.0f),
 
+    // @Param: FRC_MASS
+    // @DisplayName: Contact force sensor probe mass
+    // @Description: Effective mass mounted in front of the load cell sensing element, used to subtract gravity and linear inertial loading along true body +X (inverse-rotated from virtual IMU frame). 0 disables compensation.
+    // @Range: 0 2.0
+    // @Units: kg
+    // @User: Advanced
+    AP_GROUPINFO("FRC_MASS", 45, TriTiltState, frc_mass, 0.0f),
+
+    // @Param: FRC_FILT
+    // @DisplayName: Contact force inertia filter frequency
+    // @Description: Low-pass filter cutoff frequency on true body-X specific force before subtracting TTLT_FRC_MASS * acc_bx. 0 disables extra filtering.
+    // @Range: 0 30
+    // @Units: Hz
+    // @User: Advanced
+    AP_GROUPINFO("FRC_FILT", 46, TriTiltState, frc_filt, 5.0f),
+
     // @Param: ENABLE
     // @DisplayName: M22 tilt enable
     // @Description: Enable fixed-point tilting: the pitch joints compensate the pitch offset and the attitude controller's forward thrust is applied. When 0 the pitch offset state machine does not run. Was MOT_TILT_EN.

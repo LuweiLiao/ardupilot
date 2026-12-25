@@ -154,6 +154,9 @@ void RC_Channel_Copter::init_aux_function(const AUX_FUNC ch_option, const AuxSwi
 #endif  // AP_RC_TRANSMITTER_TUNING_ENABLED
 #if AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED && AP_MOTORS_TRI_M22_ENABLED
     case AUX_FUNC::TRITILT_6DOF_TRANS:
+#if AP_M22_CG_ESTIMATOR_ENABLED
+    case AUX_FUNC::TRITILT_CG_EST:
+#endif
         run_aux_function(ch_option, ch_flag, AuxFuncTrigger::Source::INIT, ch_in);
         break;
 #endif
@@ -699,6 +702,10 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
         break;
 #endif  // AP_RC_TRANSMITTER_TUNING_ENABLED
 #if AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED && AP_MOTORS_TRI_M22_ENABLED
+#if AP_M22_CG_ESTIMATOR_ENABLED
+    case AUX_FUNC::TRITILT_CG_EST:
+        return copter.cg_estimator.on_aux_switch(ch_flag, trigger.source);
+#endif
     case AUX_FUNC::TRITILT_6DOF_TRANS: {
         AC_AttitudeControl_Multi_6DoF *att6 = AC_AttitudeControl_Multi_6DoF::get_singleton();
         if (att6 == nullptr) {

@@ -57,6 +57,11 @@ public:
     const AC_PID& get_rate_yaw_pid() const override { return _pid_rate_yaw; }
 
     void set_rate_observer_grounded(bool grounded) override;
+    Vector3f get_rate_leso_comp() const override {
+        return Vector3f(_leso_u_out[0].load(std::memory_order_relaxed),
+                        _leso_u_out[1].load(std::memory_order_relaxed),
+                        _leso_u_out[2].load(std::memory_order_relaxed));
+    }
 #if HAL_LOGGING_ENABLED
     void Write_LESO() override;
 #endif
@@ -169,6 +174,7 @@ protected:
     AC_RateLESO           _leso_yaw;
     std::atomic<bool>     _leso_grounded{true};
     std::atomic<bool>     _leso_reset_req{false};
+    std::atomic<float>    _leso_u_out[3]{{0.0f}, {0.0f}, {0.0f}};
     bool                  _leso_relax_next;
     float                 _leso_relax_tc_next{AC_ATTITUDE_RATE_RELAX_TC};
 

@@ -175,6 +175,7 @@
 #include "UserParameters.h"
 #endif
 #include "mode.h"
+#include "m22_cg_estimator.h"
 
 class Copter : public AP_Vehicle {
 public:
@@ -184,6 +185,7 @@ public:
     friend class Parameters;
     friend class ParametersG2;
     friend class M22ForceSensor;
+    friend class M22CgEstimator;
     friend class AP_Avoidance_Copter;
 
 #if AP_COPTER_ADVANCED_FAILSAFE_ENABLED
@@ -1045,6 +1047,9 @@ private:
 
 #if AP_M22_FORCE_SENSOR_ENABLED
     M22ForceSensor force_sensor;
+#endif
+#if AP_M22_CG_ESTIMATOR_ENABLED
+    M22CgEstimator cg_estimator;
 #endif
 
     // UserCode.cpp

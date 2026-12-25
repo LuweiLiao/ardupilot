@@ -28,6 +28,9 @@ public:
     void update();
     bool pre_arm_check(char *fail_msg, uint8_t fail_msg_len) const;
 
+    // Thread-safe rear VESC telemetry snapshot (returns false if not registered)
+    bool get_rear_telem(float &signed_rpm, float &cmd_duty, float &meas_duty, bool &healthy) const;
+
 private:
     void handle_frame(const AP_HAL::CANFrame &frame);
     bool get_tx_frame(AP_HAL::CANFrame &frame, uint32_t &interval_us);
@@ -58,8 +61,10 @@ private:
     float _cmd_duty;
     uint32_t _cmd_update_ms;
     uint32_t _status1_ms;
+    float _status1_signed_rpm;
     int16_t _status1_current_da;
     int16_t _status1_duty_milli;
+    uint32_t _last_log_ms;
     bool _have_status1;
     bool _have_status4;
     bool _have_status5;

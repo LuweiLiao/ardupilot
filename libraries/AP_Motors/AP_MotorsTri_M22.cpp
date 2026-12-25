@@ -40,6 +40,8 @@
 
 extern const AP_HAL::HAL& hal;
 
+AP_MotorsTri_M22 *AP_MotorsTri_M22::_singleton;
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // SECTION 1: 参数 var_info
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -170,6 +172,30 @@ const AP_Param::GroupInfo AP_MotorsTri_M22::var_info[] = {
     // @Range: -0.25 0.25
     // @User: Advanced
     AP_GROUPINFO("PITCH_VFF", 40, AP_MotorsTri_M22, _pitch_vff, 0.0f),
+
+    // @Param: CG_X
+    // @DisplayName: 实际质心 X 偏移
+    // @Description: 实际质心相对名义装机质心的 X 坐标偏移（前右下机体系，向前为正）。保持 MOT_ARM_X 和 MOT_REAR_X 不变，载荷变化时只调整此参数。
+    // @Range: -0.08 0.08
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("CG_X", 41, AP_MotorsTri_M22, _cg_x, 0.0f),
+
+    // @Param: CG_Y
+    // @DisplayName: 实际质心 Y 偏移
+    // @Description: 实际质心相对名义装机质心的 Y 坐标偏移（前右下机体系，向右为正）。
+    // @Range: -0.05 0.05
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("CG_Y", 42, AP_MotorsTri_M22, _cg_y, 0.0f),
+
+    // @Param: CG_Z
+    // @DisplayName: 实际质心 Z 偏移
+    // @Description: 实际质心相对名义装机质心的 Z 坐标偏移（前右下机体系，向下为正）。
+    // @Range: -0.08 0.08
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("CG_Z", 43, AP_MotorsTri_M22, _cg_z, 0.0f),
 
     AP_GROUPEND
 };
@@ -310,8 +336,27 @@ void AP_MotorsTri_M22::Log_Write()
     // @Field: TimeUS: Time since startup
     // @Field: Axes: Roll, pitch, yaw saturation (bits 0-2)
     // @Field: Src: Yaw limit, rear clipping, roll/pitch scaling, legacy mixer, wrench mixer (bits 0-4)
-    AP::logger().WriteStreaming("M22S", "TimeUS,Axes,Src", "QBB", AP_HAL::micros64(),
+    const uint64_t now_us = AP_HAL::micros64();
+    AP::logger().WriteStreaming("M22S", "TimeUS,Axes,Src", "QBB", now_us,
                                 uint8_t(limits & 7U), uint8_t(limits >> 3));
+    const AllocDiag &d = _alloc_diag;
+    // @LoggerMessage: M22A
+    // @Description: M22 wrench allocator diagnostics
+    // @Field: TimeUS: Time since system startup
+    // @Field: ThR: Requested throttle before voltage compensation
+    // @Field: ThA: Allocated throttle after limiting
+    // @Field: CGn: Thrust linearization voltage compensation gain
+    // @Field: PIn: Normalized pitch command (PID + ESO + rate FF)
+    // @Field: JFF: Arm tilt inertia pitch feedforward
+    // @Field: VFF: Forward velocity pitch feedforward
+    // @Field: RrR: Requested rear thrust before LPF (-1..1)
+    // @Field: RrF: Filtered rear thrust after LPF (-1..1)
+    // @Field: SRP: Roll/pitch allocator scaling factor (0..1)
+    // @Field: SY: Yaw allocator scaling factor (0..1)
+    // @Field: Lim: Bitmask: bit0=wrench_active, bit1=any_limited, bit2=thr_lim, bit3=rp_scaled, bit4=yaw_scaled, bit5=rear_clip, bit6=joint_clip
+    AP::logger().WriteStreaming("M22A", "TimeUS,ThR,ThA,CGn,PIn,JFF,VFF,RrR,RrF,SRP,SY,Lim", "QffffffffffB",
+                                now_us, d.tho_req, d.tho_alloc, d.comp_gain, d.pitch_in, d.pitch_jff, d.pitch_vff,
+                                d.rear_req, _rear_filt_last, d.s_rp, d.s_y, d.lim_mask);
 }
 #endif
 
@@ -397,7 +442,11 @@ void AP_MotorsTri_M22::servoOutput(enum TiltIndex servo_index, float svo_out_cd)
         : constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX));
     const float sign = (_tp->svo_rev[servo_index].get() != 0) ? -1.0f : 1.0f;
     const float output_cd = sign * svo_out_cd + _tp->svo_off[servo_index].get();
-    SRV_Channels::set_output_scaled(func, constrain_float(output_cd, -max_deg * 100.0f, max_deg * 100.0f));
+    const float lim_cd = max_deg * 100.0f;
+    if (fabsf(output_cd) > lim_cd + 1e-2f) {
+        _joint_limited_cycle = true;
+    }
+    SRV_Channels::set_output_scaled(func, constrain_float(output_cd, -lim_cd, lim_cd));
 }
 
 // output_to_motors - 发送电机与舵机指令
@@ -423,6 +472,8 @@ void AP_MotorsTri_M22::output_to_motors()
         _achieved_rpy.zero();
         _achieved_rpy_sat_mask = 0;
         _achieved_rpy_valid = false;
+        _alloc_diag = {};
+        _rear_filt_last = 0.0f;
         _actuator[REAR] = rear_rev ? 0.5f : 0.0f;
         break;
 
@@ -439,6 +490,8 @@ void AP_MotorsTri_M22::output_to_motors()
         _achieved_rpy.zero();
         _achieved_rpy_sat_mask = 0;
         _achieved_rpy_valid = false;
+        _alloc_diag = {};
+        _rear_filt_last = 0.0f;
         if (rear_rev) {
             // 进入地面怠速后，后桨直接回中停转，不受 MOT_SLEW_DN_TIME 限制。
             _actuator[REAR] = 0.5f;
@@ -469,12 +522,14 @@ void AP_MotorsTri_M22::output_to_motors()
             } else {
                 _rear_thrust_lpf.reset(t);
             }
+            _rear_filt_last = t_filt;
             rear_act = 0.5f;
             if (!is_zero(t_filt)) {
                 const float rear_mag = constrain_float(thr_lin.apply_thrust_curve_and_volt_scaling(fabsf(t_filt)), 0.0f, 1.0f);
                 rear_act += copysignf(0.5f * rear_mag, t_filt);
             }
         } else {
+            _rear_filt_last = t;
             rear_act = thr_lin.thrust_to_actuator(t);
         }
         set_actuator_with_slew(_actuator[REAR], rear_act);
@@ -769,6 +824,14 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
 
     // 记录输出，用于谐波陷波滤波器
     _throttle_out = throttle_base / compensation_gain;
+    _alloc_diag = {};
+    _alloc_diag.tho_req = get_throttle();
+    _alloc_diag.tho_alloc = _throttle_out;
+    _alloc_diag.comp_gain = compensation_gain;
+    _alloc_diag.pitch_in = _pitch_in + _pitch_in_ff;
+    _alloc_diag.rear_req = _thrust[REAR];
+    _alloc_diag.wrench_active = false;
+    _alloc_diag.any_limited = true;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -878,8 +941,12 @@ bool m22_wls(const float B[M22_NW][M22_NU], const float winv[M22_NU], uint8_t nr
 }  // namespace
 
 struct AP_MotorsTri_M22::WrenchAllocParams {
-    Vector3f arm;
-    Vector3f rear;
+    Vector3f r_right_b;   // 右臂相对当前质心（真实机体系 FRD）
+    Vector3f r_left_b;    // 左臂相对当前质心（真实机体系 FRD，显式独立减 cg_y）
+    Vector3f r_rear_b;    // 后桨相对当前质心（真实机体系 FRD）
+    Vector3f cg_b;        // 当前质心偏移（相对名义 CAD 质心）
+    float nom_arm_y;      // 名义右臂 Y，用于固定 k_roll，避免随 CG 改变姿态环增益
+    float nom_rear_x;     // 名义后桨 X，用于固定 k_pitch，避免随 CG 改变姿态环增益
     float km;
     float rear_tr;
     float tangential_weight;
@@ -890,9 +957,16 @@ struct AP_MotorsTri_M22::WrenchAllocParams {
 
 bool AP_MotorsTri_M22::WrenchAllocParams::valid() const
 {
-    return !arm.is_nan() && !arm.is_inf() && !rear.is_nan() && !rear.is_inf() &&
-           arm.y > 0.05f && rear.x < -0.1f && arm.x - rear.x > 0.1f &&
-           fabsf(arm.z) < 0.2f && fabsf(rear.z) < 0.2f &&
+    return !r_right_b.is_nan() && !r_right_b.is_inf() &&
+           !r_left_b.is_nan() && !r_left_b.is_inf() &&
+           !r_rear_b.is_nan() && !r_rear_b.is_inf() &&
+           !cg_b.is_nan() && !cg_b.is_inf() &&
+           fabsf(cg_b.x) <= 0.10f && fabsf(cg_b.y) <= 0.06f && fabsf(cg_b.z) <= 0.10f &&
+           isfinite(nom_arm_y) && nom_arm_y > 0.05f &&
+           isfinite(nom_rear_x) && nom_rear_x < -0.1f &&
+           r_right_b.y > 0.05f && r_left_b.y < -0.05f &&
+           r_rear_b.x < -0.1f && r_right_b.x - r_rear_b.x > 0.1f &&
+           fabsf(r_right_b.z) < 0.25f && fabsf(r_rear_b.z) < 0.25f &&
            isfinite(km) && km >= 0.01f && km <= 0.5f &&
            isfinite(rear_tr) && rear_tr >= 0.1f && rear_tr <= 2.0f &&
            isfinite(tangential_weight) && tangential_weight >= 0.01f;
@@ -901,10 +975,10 @@ bool AP_MotorsTri_M22::WrenchAllocParams::valid() const
 void AP_MotorsTri_M22::WrenchAllocParams::build_matrix(float c, float s, const Vector3f &d_v,
                                                        float B[M22_NW][M22_NU], float winv[M22_NU]) const
 {
-    // 几何（虚拟系）
-    const Vector3f r_right = m22_body_to_virtual(arm, c, s);
-    const Vector3f r_left  = m22_body_to_virtual(Vector3f(arm.x, -arm.y, arm.z), c, s);
-    const Vector3f r_rear  = m22_body_to_virtual(rear, c, s);
+    // 几何：在真实机体系下先减去质心偏移，再旋到虚拟系
+    const Vector3f r_right = m22_body_to_virtual(r_right_b, c, s);
+    const Vector3f r_left  = m22_body_to_virtual(r_left_b, c, s);
+    const Vector3f r_rear  = m22_body_to_virtual(r_rear_b, c, s);
     const Vector3f e_rear  = m22_body_to_virtual(Vector3f(0.0f, 0.0f, -1.0f), c, s);
 
     // 效率矩阵 B（行：Fx Fy Fz τx τy τz；列：中间量），按列填
@@ -938,7 +1012,13 @@ void AP_MotorsTri_M22::WrenchAllocParams::build_matrix(float c, float s, const V
 
 AP_MotorsTri_M22::WrenchAllocParams AP_MotorsTri_M22::wrench_alloc_params() const
 {
-    return {Vector3f(_arm_x, _arm_y, _arm_z), Vector3f(_rear_x, 0.0f, _rear_z),
+    const Vector3f cg = get_active_cg();
+    return {Vector3f(_arm_x.get() - cg.x,  _arm_y.get() - cg.y, _arm_z.get() - cg.z),
+            Vector3f(_arm_x.get() - cg.x, -_arm_y.get() - cg.y, _arm_z.get() - cg.z),
+            Vector3f(_rear_x.get() - cg.x, -cg.y,               _rear_z.get() - cg.z),
+            cg,
+            _arm_y.get(),
+            _rear_x.get(),
             _alloc_km.get(), _rear_thrust_ratio.get(), _alloc_tangential_w.get()};
 }
 
@@ -1004,16 +1084,18 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc()
     const Vector3f d_v = use_dir ? _thrust_dir : Vector3f(cosf(lat) * sinf(fwd), sinf(lat), -cosf(lat) * cosf(fwd));
     const Vector3f d_b = m22_virtual_to_body(d_v, c, s);
     const float alpha_cmd_rad = atan2f(-d_b.x, -d_b.z);
-    const float pitch_ff = calc_arm_inertia_ff(alpha_cmd_rad) + calc_pitch_vel_ff();
+    const float pitch_jff = calc_arm_inertia_ff(alpha_cmd_rad);
+    const float pitch_vff = calc_pitch_vel_ff();
+    const float pitch_ff = pitch_jff + pitch_vff;
     const float pitch_thrust = (_pitch_in + _pitch_in_ff + pitch_ff) * compensation_gain;
 
     float B[M22_NW][M22_NU] {};
     float winv[M22_NU];
     params.build_matrix(c, s, d_v, B, winv);
 
-    // 期望力（油门为 1 时）和期望力矩，换算系数见本节开头
-    const float k_roll  = 2.0f * params.arm.y;
-    const float k_pitch = -params.rear.x * params.rear_tr;
+    // 期望力（油门为 1 时）和期望力矩，固定采用名义臂长换算，避免随 CG 改变姿态环开环增益
+    const float k_roll  = 2.0f * params.nom_arm_y;
+    const float k_pitch = -params.nom_rear_x * params.rear_tr;
     const float k_yaw   = 2.0f * params.km * _yaw_torque_factor;
     const float v_force[M22_NW] {4.0f * d_v.x, 4.0f * d_v.y, 4.0f * d_v.z, 0.0f, 0.0f, 0.0f};
     const float v_rp[M22_NW] {0.0f, 0.0f, 0.0f, k_roll * roll_thrust, k_pitch * pitch_thrust, 0.0f};
@@ -1188,6 +1270,35 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc()
     _est_body_x_thrust_ratio = 0.0f;
     _throttle_out = k / compensation_gain;
     limit = alloc_limit;
+
+    const bool thr_lim = alloc_limit.throttle_lower || alloc_limit.throttle_upper;
+    const bool rp_scaled = s_rp < 0.9999f || alloc_limit.roll || alloc_limit.pitch;
+    const bool yaw_scaled = s_y < 0.9999f || alloc_limit.yaw;
+    const bool rear_clip = fabsf(u6_clip_delta) > 1e-4f;
+    const bool joint_clip = _joint_limited_cycle;
+    _joint_limited_cycle = false;
+    const bool any_lim = thr_lim || rp_scaled || yaw_scaled || rear_clip || joint_clip;
+    uint8_t lim_mask = (1U << 0); // bit0 = wrench_active
+    if (any_lim)    { lim_mask |= (1U << 1); }
+    if (thr_lim)    { lim_mask |= (1U << 2); }
+    if (rp_scaled)  { lim_mask |= (1U << 3); }
+    if (yaw_scaled) { lim_mask |= (1U << 4); }
+    if (rear_clip)  { lim_mask |= (1U << 5); }
+    if (joint_clip) { lim_mask |= (1U << 6); }
+
+    _alloc_diag.tho_req = get_throttle();
+    _alloc_diag.tho_alloc = _throttle_out;
+    _alloc_diag.comp_gain = compensation_gain;
+    _alloc_diag.pitch_in = _pitch_in + _pitch_in_ff;
+    _alloc_diag.pitch_jff = pitch_jff;
+    _alloc_diag.pitch_vff = pitch_vff;
+    _alloc_diag.rear_req = _thrust[REAR];
+    _alloc_diag.rear_filt = _rear_filt_last;
+    _alloc_diag.s_rp = s_rp;
+    _alloc_diag.s_y = s_y;
+    _alloc_diag.lim_mask = lim_mask;
+    _alloc_diag.wrench_active = true;
+    _alloc_diag.any_limited = any_lim;
     return true;
 }
 

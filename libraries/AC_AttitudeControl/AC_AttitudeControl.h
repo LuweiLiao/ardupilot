@@ -86,6 +86,7 @@ public:
     virtual const AC_PID& get_rate_roll_pid() const = 0;
     virtual const AC_PID& get_rate_pitch_pid() const = 0;
     virtual const AC_PID& get_rate_yaw_pid() const = 0;
+    virtual Vector3f get_rate_leso_comp() const { return Vector3f(); }
 
     // get the roll acceleration limit in radians/s/s
     float get_accel_roll_max_radss() const { return radians(_accel_roll_max_degss); }
