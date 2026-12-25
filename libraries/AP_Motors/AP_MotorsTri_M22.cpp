@@ -197,6 +197,13 @@ const AP_Param::GroupInfo AP_MotorsTri_M22::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("CG_Z", 43, AP_MotorsTri_M22, _cg_z, 0.0f),
 
+    // @Param: REAR_EXPO
+    // @DisplayName: 后桨独立推力曲线指数
+    // @Description: 后桨独立推力曲线指数。设为负数（默认 -1）时沿用 MOT_THST_EXPO；设为 0~0.95 时后桨使用独立推力曲线，与前共轴桨分别对齐，消除升降俯仰耦合。
+    // @Range: -1.0 0.95
+    // @User: Advanced
+    AP_GROUPINFO("REAR_EXPO", 44, AP_MotorsTri_M22, _rear_expo, -1.0f),
+
     AP_GROUPEND
 };
 
@@ -451,6 +458,15 @@ void AP_MotorsTri_M22::servoOutput(enum TiltIndex servo_index, float svo_out_cd)
 
 // output_to_motors - 发送电机与舵机指令
 // 前 4 个电机指令 0..1。可反转后桨以 0.5 为停转点，正负推力分别映射到中点两侧。
+float AP_MotorsTri_M22::apply_rear_thrust_curve(float thrust_mag) const
+{
+    const float re = _rear_expo.get();
+    if (!isfinite(re) || re < 0.0f) {
+        return thr_lin.apply_thrust_curve_and_volt_scaling(thrust_mag);
+    }
+    return thr_lin.apply_thrust_curve_and_volt_scaling_with_expo(thrust_mag, constrain_float(re, 0.0f, 0.95f));
+}
+
 void AP_MotorsTri_M22::output_to_motors()
 {
     _rear_test_pwm = 0;
@@ -525,7 +541,7 @@ void AP_MotorsTri_M22::output_to_motors()
             _rear_filt_last = t_filt;
             rear_act = 0.5f;
             if (!is_zero(t_filt)) {
-                const float rear_mag = constrain_float(thr_lin.apply_thrust_curve_and_volt_scaling(fabsf(t_filt)), 0.0f, 1.0f);
+                const float rear_mag = constrain_float(apply_rear_thrust_curve(fabsf(t_filt)), 0.0f, 1.0f);
                 rear_act += copysignf(0.5f * rear_mag, t_filt);
             }
         } else {
@@ -785,7 +801,7 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
     if (_rear_reversible.get() != 0) {
         _thrust[REAR] = constrain_float(_rpy_out[REAR], -1.0f, 1.0f);
         if (fabsf(_rpy_out[REAR]) >= 1.0f ||
-            thr_lin.apply_thrust_curve_and_volt_scaling(fabsf(_thrust[REAR])) >= 1.0f) {
+            apply_rear_thrust_curve(fabsf(_thrust[REAR])) >= 1.0f) {
             limit.pitch = true;
         }
     } else {
@@ -1232,7 +1248,7 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc()
     _thrust[L_DOWN] = constrain_float(half_l + q_dn, 0.0f, 1.0f);
     _thrust[REAR]   = constrain_float(u[6], -1.0f, 1.0f);
     if (fabsf(u[6]) >= 1.0f ||
-        thr_lin.apply_thrust_curve_and_volt_scaling(fabsf(_thrust[REAR])) >= 1.0f) {
+        apply_rear_thrust_curve(fabsf(_thrust[REAR])) >= 1.0f) {
         alloc_limit.pitch = true;
     }
 

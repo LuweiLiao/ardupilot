@@ -132,6 +132,20 @@ float Thrust_Linearization::apply_thrust_curve_and_volt_scaling(float thrust) co
     return constrain_float(throttle_ratio * battery_scale, 0.0, 1.0);
 }
 
+// apply_thrust_curve_and_volt_scaling_with_expo - returns throttle in the range 0 ~ 1 using an explicit expo
+float Thrust_Linearization::apply_thrust_curve_and_volt_scaling_with_expo(float thrust, float expo) const
+{
+    const float v = batt_voltage_filt.get();
+    const float battery_scale = is_positive(v) ? (1.0f / v) : 1.0f;
+    const float thrust_curve_expo = constrain_float(expo, -1.0f, 1.0f);
+    const float lift_max_local = is_positive(v) ? (v * (1.0f - thrust_curve_expo) + thrust_curve_expo * v * v) : 1.0f;
+    if (is_zero(thrust_curve_expo)) {
+        return constrain_float(lift_max_local * thrust * battery_scale, 0.0f, 1.0f);
+    }
+    const float throttle_ratio = ((thrust_curve_expo - 1.0f) + safe_sqrt((1.0f - thrust_curve_expo) * (1.0f - thrust_curve_expo) + 4.0f * thrust_curve_expo * lift_max_local * thrust)) / (2.0f * thrust_curve_expo);
+    return constrain_float(throttle_ratio * battery_scale, 0.0f, 1.0f);
+}
+
 // inverse of above, tested with AP_Motors/examples/expo_inverse_test
 // used to calculate equivelent motor throttle level to direct ouput, used in tailsitter transtions
 float Thrust_Linearization::remove_thrust_curve_and_volt_scaling(float throttle) const

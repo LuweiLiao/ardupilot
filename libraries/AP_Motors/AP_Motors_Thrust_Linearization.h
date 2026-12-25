@@ -14,6 +14,9 @@ public:
     // Apply_thrust_curve_and_volt_scaling - returns throttle in the range 0 ~ 1
     float apply_thrust_curve_and_volt_scaling(float thrust) const;
 
+    // Apply thrust curve and voltage scaling with an explicit curve_expo override
+    float apply_thrust_curve_and_volt_scaling_with_expo(float thrust, float expo) const;
+
     // Inverse of above
     float remove_thrust_curve_and_volt_scaling(float throttle) const;
 

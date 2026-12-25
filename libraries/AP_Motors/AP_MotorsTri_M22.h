@@ -174,6 +174,9 @@ private:
     AP_Float _cg_x;                   // 相对名义质心的 X 偏移（前为正，m）
     AP_Float _cg_y;                   // 相对名义质心的 Y 偏移（右为正，m）
     AP_Float _cg_z;                   // 相对名义质心的 Z 偏移（下为正，m）
+    AP_Float _rear_expo;              // 后桨独立推力曲线指数（<0 沿用 MOT_THST_EXPO，0~0.95 独立生效）
+
+    float apply_rear_thrust_curve(float thrust_mag) const;
 
     float coax_downwash() const {
         const float raw = _coax_downwash.get();
