@@ -125,7 +125,7 @@ void M22ForceSensor::handle_frame()
     }
 
 #if HAL_LOGGING_ENABLED
-    // @LoggerMessage: M22F
+    // @LoggerMessage: M22C
     // @Description: M22 contact force sensor
     // @Field: TimeUS: Time since system startup
     // @Field: F: force after scale and offset (N)
@@ -133,7 +133,7 @@ void M22ForceSensor::handle_frame()
     // @Field: AD: last raw ADC value, read about every 0.3 s
     // @Field: St: transmitter status, bit 0 positive, bit 1 stable, bit 5 overload, bit 6 ADC fault
     // @Field: Bad: number of replies with a wrong checksum
-    AP::logger().WriteStreaming("M22F", "TimeUS,F,W,AD,St,Bad", "QfiiBI",
+    AP::logger().WriteStreaming("M22C", "TimeUS,F,W,AD,St,Bad", "QfiiBI",
                                 AP_HAL::micros64(), _force_n, _weight_g, _ad, _status, _bad_frames);
 #endif
 }
