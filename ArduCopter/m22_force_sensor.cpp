@@ -26,12 +26,13 @@ uint32_t M22ForceSensor::weight_age_ms() const
     if (_last_weight_ms == 0) {
         return UINT32_MAX;
     }
-    return AP_HAL::millis() - _last_weight_ms;
+    const int32_t dt_ms = int32_t(AP_HAL::millis() - _last_weight_ms);
+    return (dt_ms < 0) ? 0U : uint32_t(dt_ms);
 }
 
 bool M22ForceSensor::weight_fresh(uint32_t max_age_ms) const
 {
-    return healthy() && _last_weight_ms != 0 && (AP_HAL::millis() - _last_weight_ms) <= max_age_ms;
+    return healthy() && weight_age_ms() <= max_age_ms;
 }
 
 void M22ForceSensor::update_specific_force(uint32_t now_ms)
@@ -76,8 +77,7 @@ void M22ForceSensor::update()
         return;
     }
 
-    const uint32_t now_ms = AP_HAL::millis();
-    update_specific_force(now_ms);
+    update_specific_force(AP_HAL::millis());
 
     // a reply is 7 bytes, the limit only bounds the time spent on line noise
     for (uint8_t i = 0; i < 32; i++) {
@@ -88,7 +88,8 @@ void M22ForceSensor::update()
         parse_byte(b);
     }
 
-    if (_online && now_ms - _last_weight_ms > LOST_TIMEOUT_MS) {
+    const uint32_t now_ms = AP_HAL::millis();
+    if (_online && int32_t(now_ms - _last_weight_ms) > int32_t(LOST_TIMEOUT_MS)) {
         _online = false;
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Force sensor: lost");
     }
