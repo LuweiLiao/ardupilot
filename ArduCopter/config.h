@@ -262,6 +262,11 @@
 # define MODE_TILTPOS_ENABLED (AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED)
 #endif
 
+// TiltContact - M22 compliant contact admittance control along the tilted nose axis
+#ifndef MODE_TILTCONTACT_ENABLED
+# define MODE_TILTCONTACT_ENABLED (AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED)
+#endif
+
 //////////////////////////////////////////////////////////////////////////////
 // Flowhold - use optical flow to hover in place
 #ifndef MODE_FLOWHOLD_ENABLED

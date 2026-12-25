@@ -159,6 +159,11 @@ Mode *Copter::mode_from_mode_num(const Mode::Number mode)
             return &mode_tiltpos;
 #endif
 
+#if MODE_TILTCONTACT_ENABLED
+        case Mode::Number::TILTCONTACT:
+            return &mode_tiltcontact;
+#endif
+
         default:
             break;
     }
@@ -216,7 +221,8 @@ bool Copter::gcs_mode_enabled(const Mode::Number mode_num)
         (uint8_t)Mode::Number::AUTOROTATE,
         (uint8_t)Mode::Number::AUTO_RTL,
         (uint8_t)Mode::Number::TURTLE,
-        (uint8_t)Mode::Number::TILTPOS
+        (uint8_t)Mode::Number::TILTPOS,
+        (uint8_t)Mode::Number::TILTCONTACT
     };
 
     return !block_GCS_mode_change((uint8_t)mode_num, mode_list, ARRAY_SIZE(mode_list));
@@ -299,6 +305,9 @@ uint32_t Copter::get_available_mode_enabled_mask() const
 #endif
 #if MODE_TILTPOS_ENABLED
         &copter.mode_tiltpos,
+#endif
+#if MODE_TILTCONTACT_ENABLED
+        &copter.mode_tiltcontact,
 #endif
     };
 

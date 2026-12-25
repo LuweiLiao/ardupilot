@@ -719,6 +719,12 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
             break;
         }
 #endif
+#if MODE_TILTCONTACT_ENABLED
+        if (copter.flightmode == &copter.mode_tiltcontact) {
+            // TiltContact always translates; tritilt_update() applies the switch after leaving the mode
+            break;
+        }
+#endif
         copter._tritilt.trans_forced = false;
         att6->set_forward_enable(enable_trans);
         att6->set_lateral_enable(enable_trans);

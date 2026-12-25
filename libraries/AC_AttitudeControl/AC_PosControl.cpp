@@ -711,15 +711,16 @@ bool AC_PosControl::NE_is_active() const
 }
 
 // Requests vertical acceleration PI gains for the next D_update_controller().
-void AC_PosControl::D_set_accel_gains(float accel_p, float accel_i)
+void AC_PosControl::D_set_accel_gains(float accel_p, float accel_i, bool freeze_i)
 {
     _accel_d_p_request = isfinite(accel_p) ? constrain_float(accel_p, 0.0f, 0.2f) : 0.0f;
     _accel_d_i_request = isfinite(accel_i) ? constrain_float(accel_i, 0.0f, 0.5f) : 0.0f;
+    _accel_d_freeze_i = freeze_i;
 }
 
 // Requests stronger horizontal disturbance rejection for the next NE_update_controller() output.
 void AC_PosControl::NE_set_disturbance_rejection(float vel_p, float vel_i, float wo, float lam, const Vector2f& accel_ff_ne_mss,
-                                                 float freeze_mss, float wo_rel)
+                                                 float freeze_mss, float wo_rel, bool force_freeze_i)
 {
     _ne_dr.requested = true;
     _ne_dr.vel_p = isfinite(vel_p) ? constrain_float(vel_p, 0.0f, 6.0f) : 0.0f;
@@ -729,6 +730,7 @@ void AC_PosControl::NE_set_disturbance_rejection(float vel_p, float vel_i, float
     _ne_dr.accel_ff_mss = accel_ff_ne_mss;
     _ne_dr.freeze_mss = isfinite(freeze_mss) ? MAX(freeze_mss, 0.0f) : 0.0f;
     _ne_dr.wo_rel = isfinite(wo_rel) ? constrain_float(wo_rel, 0.0f, POSCONTROL_NE_DOB_WO_REL_MAX) : 0.0f;
+    _ne_dr.force_freeze_i = force_freeze_i;
 }
 
 // Returns the acceleration to add to the velocity controller output in m/s²: additional P action and the
@@ -747,6 +749,7 @@ Vector2f AC_PosControl::NE_update_disturbance_rejection()
 
     if (!requested) {
         _ne_dr.accel_ff_mss.zero();
+        _ne_dr.force_freeze_i = false;
     }
 
     if (!requested || !is_positive(_ne_dr.wo) || !is_positive(_dt_s) || _dt_s > 0.1f) {
@@ -814,7 +817,7 @@ Vector2f AC_PosControl::NE_update_disturbance_rejection()
 
     // gains different from the parameters: the difference in I goes into the shared I term, so it stays when the request ends
     const Vector2f error = _pid_vel_ne_m.get_error();
-    if (is_positive(_ne_dr.freeze_s)) {
+    if (is_positive(_ne_dr.freeze_s) || _ne_dr.force_freeze_i) {
         // the PID has already integrated in this update, take it back
         _pid_vel_ne_m.set_integrator(_ne_dr.vel_i_prev);
     } else if (is_positive(_ne_dr.vel_i)) {
@@ -1259,7 +1262,13 @@ void AC_PosControl::D_update_controller()
     // Velocity Controller
 
     // PID controller: convert velocity error to acceleration
+    const float vel_d_i_prev = _pid_vel_d_m.get_i();
     _accel_target_ned_mss.z = _pid_vel_d_m.update_all(_vel_target_ned_ms.z, _vel_estimate_ned_ms.z, _dt_s, _motors.limit.throttle_lower, _motors.limit.throttle_upper);
+    if (_accel_d_freeze_i) {
+        const float vel_d_i_delta = _pid_vel_d_m.get_i() - vel_d_i_prev;
+        _pid_vel_d_m.set_integrator(vel_d_i_prev);
+        _accel_target_ned_mss.z -= vel_d_i_delta;
+    }
     _accel_target_ned_mss.z *= AP::ahrs().get_control_gain_scaler_Z();
 
     // add feed forward component
@@ -1280,12 +1289,17 @@ void AC_PosControl::D_update_controller()
         thrust_d_norm = get_throttle_with_vibration_override();
     } else {
         // Standard PID update using vertical acceleration error
+        const float accel_d_i_prev = _pid_accel_d_m.get_i();
         thrust_d_norm = _pid_accel_d_m.update_all(_accel_target_ned_mss.z, estimated_accel_d_mss, _dt_s, (_motors.limit.throttle_lower || _motors.limit.throttle_upper));
         // Include FF contribution to reduce delay
         thrust_d_norm += _pid_accel_d_m.get_ff();
         // Gains different from the parameters. The difference in I goes into the shared I term, so it stays when the request ends
         const float accel_error_d_mss = _pid_accel_d_m.get_pid_info().error;
-        if (is_positive(_accel_d_i_request) && !_motors.limit.throttle_lower && !_motors.limit.throttle_upper) {
+        if (_accel_d_freeze_i) {
+            const float accel_d_i_delta = _pid_accel_d_m.get_i() - accel_d_i_prev;
+            _pid_accel_d_m.set_integrator(accel_d_i_prev);
+            thrust_d_norm -= accel_d_i_delta;
+        } else if (is_positive(_accel_d_i_request) && !_motors.limit.throttle_lower && !_motors.limit.throttle_upper) {
             _pid_accel_d_m.set_integrator(_pid_accel_d_m.get_i() + accel_error_d_mss * (_accel_d_i_request - _pid_accel_d_m.kI().get()) * _dt_s);
         }
         if (is_positive(_accel_d_p_request)) {
@@ -1297,6 +1311,7 @@ void AC_PosControl::D_update_controller()
     _planned_accel_ff_d_mss = 0.0f;
     _accel_d_p_request = 0.0f;
     _accel_d_i_request = 0.0f;
+    _accel_d_freeze_i = false;
     thrust_d_norm -= _motors.get_throttle_hover();
 
     // Actuator commands

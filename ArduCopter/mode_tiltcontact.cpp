@@ -1,0 +1,815 @@
+#include "Copter.h"
+
+#if MODE_TILTCONTACT_ENABLED
+
+#include <AP_Math/control.h>
+#include <AP_Logger/AP_Logger.h>
+
+/*
+ * TiltContact (Mode 30): M22 compliant contact force & velocity-admittance control
+ * along the tilted body nose axis xT(theta, psi).
+ *
+ * Works uniformly for vertical walls (theta = 0 deg), inclined surfaces (theta = 15..60 deg)
+ * and ceilings (theta = 90 deg):
+ *   - APPROACH:  slow speed-limited approach along xT with pre-contact cushion
+ *   - CONTACT:   pitch stick directly commands target contact force (F_min..F_max),
+ *                pulling back immediately detaches (F_des = 0). Combines:
+ *                  1. Direct axial force feedforward (NE accel + unity-gain vertical D throttle FF)
+ *                  2. Horizontal ESO wall-reaction decoupling (subtracts F_meas/m from accel_in)
+ *                  3. Integrator freeze (NE velocity I, plus vertical D I when |sin(theta)| > 0.05)
+ *                  4. 1D axial velocity admittance (M_v * dv/dt + D_v * v = F_des - F_filt)
+ *                     with hard axial position-lead clamp to eliminate stored spring runaway
+ *   - DETACH:    clean zero-overshoot unloading and retraction
+ *   - LOST_HOLD: sudden wall disappearance / slip-off guard; freezes immediately and requires
+ *                centering the pitch stick before approaching again
+ *   - FAULT_HOLD: force sensor stale/faulted guard; zeroes FF, blocks forward push, allows retreat
+ */
+
+const AP_Param::GroupInfo ModeTiltContact::var_info[] = {
+
+    // @Param: MASS
+    // @DisplayName: Vehicle mass for contact force feedforward
+    // @Description: Total vehicle mass used to convert axial contact force (N) to acceleration (m/s/s) for feedforward and horizontal ESO decoupling.
+    // @Units: kg
+    // @Range: 0.5 25.0
+    // @Increment: 0.05
+    // @User: Advanced
+    AP_GROUPINFO("MASS", 1, ModeTiltContact, _mass, 4.2f),
+
+    // @Param: F_MIN
+    // @DisplayName: Minimum contact hold force
+    // @Description: Desired contact force held when the pitch stick is centered in CONTACT state. Set to 0 for pure compliant zero-force holding.
+    // @Units: N
+    // @Range: 0.0 10.0
+    // @Increment: 0.1
+    // @User: Standard
+    AP_GROUPINFO("F_MIN", 2, ModeTiltContact, _f_min, 1.0f),
+
+    // @Param: F_MAX
+    // @DisplayName: Maximum desired contact force
+    // @Description: Desired contact force commanded at full forward pitch stick in CONTACT state.
+    // @Units: N
+    // @Range: 1.0 15.0
+    // @Increment: 0.5
+    // @User: Standard
+    AP_GROUPINFO("F_MAX", 3, ModeTiltContact, _f_max, 6.0f),
+
+    // @Param: F_TOUCH
+    // @DisplayName: Contact engagement force threshold
+    // @Description: Measured axial compression force required for 40 ms to transition from APPROACH to CONTACT.
+    // @Units: N
+    // @Range: 0.1 3.0
+    // @Increment: 0.05
+    // @User: Advanced
+    AP_GROUPINFO("F_TOUCH", 4, ModeTiltContact, _f_touch, 0.5f),
+
+    // @Param: F_LOSS
+    // @DisplayName: Loss-of-contact force threshold
+    // @Description: Measured axial force below which contact loss is timed (while F_des >= F_TOUCH) and detach completion is confirmed.
+    // @Units: N
+    // @Range: 0.0 2.0
+    // @Increment: 0.05
+    // @User: Advanced
+    AP_GROUPINFO("F_LOSS", 5, ModeTiltContact, _f_loss, 0.2f),
+
+    // @Param: F_OVER
+    // @DisplayName: Contact force overload limit
+    // @Description: Measured axial force above which feedforward is immediately zeroed and admittance yields backward to protect the probe and airframe.
+    // @Units: N
+    // @Range: 2.0 25.0
+    // @Increment: 0.5
+    // @User: Advanced
+    AP_GROUPINFO("F_OVER", 6, ModeTiltContact, _f_over, 12.0f),
+
+    // @Param: F_SLEW
+    // @DisplayName: Desired contact force slew rate
+    // @Description: Maximum rate of change of desired contact force in CONTACT state (detach and safety resets drop immediately).
+    // @Units: N/s
+    // @Range: 1.0 40.0
+    // @Increment: 0.5
+    // @User: Advanced
+    AP_GROUPINFO("F_SLEW", 7, ModeTiltContact, _f_slew, 8.0f),
+
+    // @Param: F_FILT
+    // @DisplayName: Contact force filter cutoff
+    // @Description: Low-pass filter cutoff frequency applied to compensated force sensor readings for admittance and ESO decoupling.
+    // @Units: Hz
+    // @Range: 1.0 20.0
+    // @Increment: 0.5
+    // @User: Advanced
+    AP_GROUPINFO("F_FILT", 8, ModeTiltContact, _f_filt_hz, 5.0f),
+
+    // @Param: FF_GAIN
+    // @DisplayName: Contact force feedforward fraction
+    // @Description: Fraction of desired contact force injected directly as axial thrust feedforward (0..1). Remainder is trimmed by velocity admittance.
+    // @Range: 0.0 1.0
+    // @Increment: 0.05
+    // @User: Advanced
+    AP_GROUPINFO("FF_GAIN", 9, ModeTiltContact, _ff_gain, 0.95f),
+
+    // @Param: ADM_M
+    // @DisplayName: Axial admittance virtual mass
+    // @Description: Virtual mass M_v in the 1D axial velocity-admittance law M_v * dv/dt + D_v * v = F_des - F_filt.
+    // @Units: kg
+    // @Range: 0.2 20.0
+    // @Increment: 0.2
+    // @User: Advanced
+    AP_GROUPINFO("ADM_M", 10, ModeTiltContact, _adm_m, 1.5f),
+
+    // @Param: ADM_D
+    // @DisplayName: Axial admittance virtual damping
+    // @Description: Virtual damping D_v in the 1D axial velocity-admittance law M_v * dv/dt + D_v * v = F_des - F_filt. Higher values give slower, more damped force tracking.
+    // @Units: N.s/m
+    // @Range: 2.0 100.0
+    // @Increment: 1.0
+    // @User: Advanced
+    AP_GROUPINFO("ADM_D", 11, ModeTiltContact, _adm_d, 18.0f),
+
+    // @Param: V_APP
+    // @DisplayName: Maximum forward approach speed
+    // @Description: Maximum forward speed along the tilted nose axis while approaching a surface (retreat speed is up to 2x).
+    // @Units: m/s
+    // @Range: 0.05 1.0
+    // @Increment: 0.05
+    // @User: Standard
+    AP_GROUPINFO("V_APP", 12, ModeTiltContact, _v_app, 0.20f),
+
+    // @Param: V_TANG
+    // @DisplayName: Maximum tangential alignment speed
+    // @Description: Maximum speed perpendicular to the tilted nose axis in APPROACH/DETACH (halved automatically while actively in CONTACT).
+    // @Units: m/s
+    // @Range: 0.05 1.5
+    // @Increment: 0.05
+    // @User: Standard
+    AP_GROUPINFO("V_TANG", 13, ModeTiltContact, _v_tang, 0.35f),
+
+    // @Param: V_ADM_MAX
+    // @DisplayName: Maximum axial admittance velocity
+    // @Description: Speed clamp on the virtual position target driven by the axial admittance controller.
+    // @Units: m/s
+    // @Range: 0.05 0.8
+    // @Increment: 0.05
+    // @User: Advanced
+    AP_GROUPINFO("V_ADM_MAX", 14, ModeTiltContact, _v_adm_max, 0.25f),
+
+    // @Param: LEAD_MAX
+    // @DisplayName: Maximum axial position-target lead
+    // @Description: Hard clamp on how far the virtual position target may lead or trail the vehicle along the nose axis during contact, preventing shoot-through if the surface disappears.
+    // @Units: m
+    // @Range: 0.02 0.30
+    // @Increment: 0.01
+    // @User: Advanced
+    AP_GROUPINFO("LEAD_MAX", 15, ModeTiltContact, _lead_max, 0.08f),
+
+    // @Param: LOSS_MS
+    // @DisplayName: Loss-of-contact debounce time
+    // @Description: Continuous duration below TCNT_F_LOSS while commanding push force before declaring loss-of-contact and locking forward approach.
+    // @Units: ms
+    // @Range: 40 500
+    // @Increment: 10
+    // @User: Advanced
+    AP_GROUPINFO("LOSS_MS", 16, ModeTiltContact, _loss_ms, 100),
+
+    AP_GROUPEND
+};
+
+ModeTiltContact::ModeTiltContact() : Mode()
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+const char *ModeTiltContact::unavailable_reason() const
+{
+    if (AC_AttitudeControl_Multi_6DoF::get_singleton() == nullptr) {
+        return "M22: TiltContact needs the M22 frame";
+    }
+    if (!motors->get_tilt_enable() || !motors->get_lateral_enable()) {
+        return "M22: TiltContact needs TTLT_ENABLE and TTLT_LAT_EN";
+    }
+    if (!motors->thrust_dir_supported()) {
+        return "M22: TiltContact needs MOT_ALC_EN=1 and MOT_ALC_F3D=1";
+    }
+    if (!copter.force_sensor.configured()) {
+        return "M22: TiltContact needs SERIALn_PROTOCOL=51";
+    }
+    if (!copter.force_sensor.healthy() || !copter.force_sensor.weight_fresh(250U)) {
+        return "M22: TiltContact needs online force sensor";
+    }
+    return nullptr;
+}
+
+bool ModeTiltContact::contact_active() const
+{
+    return _plan.active && _cnt.state == ContactState::CONTACT;
+}
+
+void ModeTiltContact::reset_contact_state()
+{
+    _cnt.state = ContactState::APPROACH;
+    _cnt.f_des = 0.0f;
+    _cnt.f_ff = 0.0f;
+    _cnt.v_adm = 0.0f;
+    _cnt.lead_m = 0.0f;
+    _cnt.touch_ms = 0;
+    _cnt.engage_ms = 0;
+    _cnt.loss_ms = 0;
+    _cnt.detach_clear_ms = 0;
+    _cnt.lost_clear_ms = 0;
+    _cnt.sensor_ok_ms = 0;
+    _cnt.overload = false;
+    _cnt.lead_clamped = false;
+    _cnt.filt_init = false;
+    _cnt.f_filt = 0.0f;
+    _cnt.warn_overload_ms = 0;
+}
+
+bool ModeTiltContact::init(bool ignore_checks)
+{
+    const char *reason = unavailable_reason();
+    if (reason != nullptr) {
+        gcs().send_text(MAV_SEVERITY_WARNING, "%s", reason);
+        return false;
+    }
+
+    loiter_nav->clear_pilot_desired_acceleration();
+    loiter_nav->init_target();
+
+    _plan.active = false;
+    reset_contact_state();
+    const float f0 = copter.force_sensor.get_force_n();
+    if (isfinite(f0)) {
+        _cnt.f_filt = f0;
+        _cnt.filt_init = true;
+    }
+
+    if (!pos_control->D_is_active()) {
+        pos_control->D_init_controller();
+    }
+
+    pos_control->D_set_max_speed_accel_m(get_pilot_speed_dn_ms(), get_pilot_speed_up_ms(), get_pilot_accel_D_mss());
+    pos_control->D_set_correction_speed_accel_m(get_pilot_speed_dn_ms(), get_pilot_speed_up_ms(), get_pilot_accel_D_mss());
+
+    gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: approach ready (Fmax %.1fN)", (double)constrain_float(_f_max.get(), 1.0f, 15.0f));
+    return true;
+}
+
+void ModeTiltContact::exit()
+{
+    stop_plan();
+    reset_contact_state();
+}
+
+void ModeTiltContact::stop_plan()
+{
+    if (_plan.active) {
+        _plan.active = false;
+        loiter_nav->init_target();
+    }
+    reset_contact_state();
+}
+
+void ModeTiltContact::run()
+{
+    pos_control->D_set_max_speed_accel_m(get_pilot_speed_dn_ms(), get_pilot_speed_up_ms(), get_pilot_accel_D_mss());
+
+    // used by loiter controller during takeoff only
+    float target_roll_rad, target_pitch_rad;
+    get_pilot_desired_lean_angles_rad(target_roll_rad, target_pitch_rad, loiter_nav->get_angle_max_rad(), attitude_control->get_althold_lean_angle_max_rad());
+    loiter_nav->set_pilot_desired_acceleration_rad(target_roll_rad, target_pitch_rad);
+
+    float target_yaw_rate_rads = get_pilot_desired_yaw_rate_rads();
+    float target_climb_rate_ms = get_pilot_desired_climb_rate_ms();
+
+    if (copter.ap.land_complete_maybe) {
+        loiter_nav->soften_for_landing();
+    }
+
+    const AltHoldModeState state = get_alt_hold_state_D_ms(target_climb_rate_ms);
+    if (state != AltHoldModeState::Flying) {
+        stop_plan();
+    }
+
+    switch (state) {
+
+    case AltHoldModeState::MotorStopped:
+        attitude_control->reset_rate_controller_I_terms();
+        attitude_control->reset_yaw_target_and_rate();
+        pos_control->D_relax_controller(0.0f);
+        loiter_nav->init_target();
+        break;
+
+    case AltHoldModeState::Landed_Ground_Idle:
+        attitude_control->reset_yaw_target_and_rate();
+        FALLTHROUGH;
+
+    case AltHoldModeState::Landed_Pre_Takeoff:
+        attitude_control->reset_rate_controller_I_terms_smoothly();
+        loiter_nav->init_target();
+        pos_control->D_relax_controller(0.0f);
+        break;
+
+    case AltHoldModeState::Takeoff:
+        if (!takeoff.running()) {
+            takeoff.start_m(constrain_float(g2.pilot_takeoff_alt_m, 0.0, 10.0));
+        }
+        target_climb_rate_ms = get_avoidance_adjusted_climbrate_ms(target_climb_rate_ms);
+        takeoff.do_pilot_takeoff_ms(target_climb_rate_ms);
+        loiter_nav->update();
+        break;
+
+    case AltHoldModeState::Flying:
+        update_contact(target_climb_rate_ms);
+        if (_cnt.state == ContactState::CONTACT) {
+            // Limit yaw rate while pressing a surface so the 0.68 m boom is not pried sideways.
+            const float yaw_lim = radians(20.0f);
+            target_yaw_rate_rads = constrain_float(target_yaw_rate_rads, -yaw_lim, yaw_lim);
+        }
+        break;
+    }
+
+    attitude_control->input_thrust_vector_rate_heading_rads(pos_control->get_thrust_vector(), target_yaw_rate_rads, false);
+    pos_control->D_update_controller();
+}
+
+void ModeTiltContact::update_contact(float climb_rate_ms)
+{
+    const float dt = pos_control->get_dt_s();
+    if (!isfinite(dt) || !is_positive(dt) || dt >= 0.1f) {
+        pos_control->NE_update_controller();
+        return;
+    }
+
+    const uint32_t now_ms = AP_HAL::millis();
+
+    // Tilted body frame T: xT along nose, yT right, zT perpendicular up
+    const float th = radians(copter._tritilt.pitch_off_deg);
+    const float cth = cosf(th), sth = sinf(th);
+    const float psi = attitude_control->get_att_target_euler_rad().z;
+    const float cpsi = cosf(psi), spsi = sinf(psi);
+    const Vector3f fwd {cpsi, spsi, 0.0f};
+    const Vector3f right {-spsi, cpsi, 0.0f};
+    const Vector3f down {0.0f, 0.0f, 1.0f};
+    const Vector3f xT = fwd * cth - down * sth;     // tilted nose (NED)
+    const Vector3f zT = -(fwd * sth + down * cth);  // up, perpendicular to nose (NED)
+    const Matrix3f R {Vector3f{xT.x, right.x, zT.x},
+                      Vector3f{xT.y, right.y, zT.y},
+                      Vector3f{xT.z, right.z, zT.z}};
+    const Matrix3f Rt = R.transposed();
+
+    if (!_plan.active) {
+        _plan.active = true;
+        _plan.vel_t_ms = Rt * pos_control->get_vel_desired_NED_ms();
+        _plan.accel_t_mss = Rt * pos_control->get_accel_target_NED_mss();
+        _plan.th_rad = th;
+        _plan.psi_rad = psi;
+        _plan.clamp_reported = false;
+        _plan.accel_d_mss = (R * _plan.accel_t_mss).z;
+        _plan.jerk_d_msss = 0.0f;
+    }
+
+    // Read sanitized parameters
+    const float mass     = constrain_float(_mass.get(), 0.5f, 25.0f);
+    const float f_max    = constrain_float(_f_max.get(), 1.0f, 15.0f);
+    const float f_min    = constrain_float(_f_min.get(), 0.0f, f_max);
+    const float f_touch  = constrain_float(_f_touch.get(), 0.1f, MIN(3.0f, f_max));
+    const float f_loss   = constrain_float(_f_loss.get(), 0.0f, f_touch * 0.8f);
+    const float f_over   = MAX(constrain_float(_f_over.get(), 2.0f, 25.0f), f_max + 2.0f);
+    const float f_slew   = constrain_float(_f_slew.get(), 1.0f, 40.0f);
+    const float f_filt_hz = constrain_float(_f_filt_hz.get(), 1.0f, 20.0f);
+    const float ff_gain  = constrain_float(_ff_gain.get(), 0.0f, 1.0f);
+    const float adm_m    = constrain_float(_adm_m.get(), 0.2f, 20.0f);
+    const float adm_d    = constrain_float(_adm_d.get(), 2.0f, 100.0f);
+    const float v_app    = constrain_float(_v_app.get(), 0.05f, 1.0f);
+    const float v_tang   = constrain_float(_v_tang.get(), 0.05f, 1.5f);
+    const float v_adm_max = constrain_float(_v_adm_max.get(), 0.05f, 0.8f);
+    const float lead_max = constrain_float(_lead_max.get(), 0.02f, 0.30f);
+    const uint32_t loss_ms_cfg = (uint32_t)constrain_int32(_loss_ms.get(), 40, 500);
+
+    // Pilot stick inputs: pitch_fwd > 0 when pushing pitch stick forward (nose direction)
+    const float pitch_fwd = -channel_pitch->norm_input_dz();
+    const float roll_right = channel_roll->norm_input_dz();
+
+    // Force sensor health and filtering
+    const float f_raw_comp = copter.force_sensor.get_force_n();
+    const bool sensor_ok = copter.force_sensor.healthy() &&
+                           copter.force_sensor.weight_fresh(200U) &&
+                           isfinite(f_raw_comp);
+    if (sensor_ok) {
+        if (!_cnt.filt_init) {
+            _cnt.f_filt = f_raw_comp;
+            _cnt.filt_init = true;
+        } else {
+            _cnt.f_filt += (f_raw_comp - _cnt.f_filt) * calc_lowpass_alpha_dt(dt, f_filt_hz);
+        }
+    }
+
+    // Current position target & vehicle estimate
+    Vector3p pos_ned_m = pos_control->get_pos_desired_NED_m();
+    const Vector3p pos_act_m = pos_control->get_pos_estimate_NED_m();
+
+    auto snap_axial_target = [&]() {
+        const float cur_lead = (pos_ned_m - pos_act_m).tofloat() * xT;
+        pos_ned_m -= (xT * cur_lead).topostype();
+        _plan.vel_t_ms.x = 0.0f;
+        _plan.accel_t_mss.x = 0.0f;
+        _cnt.v_adm = 0.0f;
+    };
+
+    // Guard 1: Force sensor fault / stale mid-flight -> FAULT_HOLD
+    if (!sensor_ok) {
+        if (_cnt.state != ContactState::FAULT_HOLD) {
+            snap_axial_target();
+            _cnt.state = ContactState::FAULT_HOLD;
+            _cnt.f_des = 0.0f;
+            _cnt.f_ff = 0.0f;
+            _cnt.overload = false;
+            _cnt.sensor_ok_ms = 0;
+            gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: force sensor fault - hold");
+        }
+    } else if (_cnt.state == ContactState::FAULT_HOLD) {
+        if (_cnt.sensor_ok_ms == 0) {
+            _cnt.sensor_ok_ms = MAX(now_ms, 1U);
+        }
+        if (int32_t(now_ms - _cnt.sensor_ok_ms) >= 500 && pitch_fwd <= 0.05f) {
+            _cnt.state = ContactState::APPROACH;
+            _cnt.touch_ms = 0;
+            _cnt.sensor_ok_ms = 0;
+            gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: sensor recovered");
+        }
+    }
+
+    // State machine
+    _cnt.overload = false;
+    _cnt.lead_clamped = false;
+
+    switch (_cnt.state) {
+
+    case ContactState::APPROACH:
+        _cnt.f_des = 0.0f;
+        _cnt.f_ff = 0.0f;
+        _cnt.v_adm = 0.0f;
+        if (sensor_ok && f_raw_comp >= f_touch && pitch_fwd >= -0.05f) {
+            if (_cnt.touch_ms == 0) {
+                _cnt.touch_ms = MAX(now_ms, 1U);
+            }
+            if (int32_t(now_ms - _cnt.touch_ms) >= 40) {
+                // Engage CONTACT bumplessly: discard any approach lead and seed F_des near measured force
+                snap_axial_target();
+                _cnt.state = ContactState::CONTACT;
+                _cnt.f_des = constrain_float(_cnt.f_filt, f_min, f_max);
+                _cnt.engage_ms = MAX(now_ms, 1U);
+                _cnt.loss_ms = 0;
+                _cnt.touch_ms = 0;
+                gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: engaged (%.1fN)", (double)f_raw_comp);
+            }
+        } else {
+            _cnt.touch_ms = 0;
+        }
+        break;
+
+    case ContactState::CONTACT:
+        // Highest pilot priority: pulling pitch stick back detaches immediately
+        if (pitch_fwd < -0.15f) {
+            snap_axial_target();
+            _cnt.state = ContactState::DETACH;
+            _cnt.f_des = 0.0f;
+            _cnt.f_ff = 0.0f;
+            _cnt.detach_clear_ms = 0;
+            _cnt.loss_ms = 0;
+            gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: detaching");
+            break;
+        }
+
+        // Loss-of-contact guard: surface slipped or vanished while actively commanding push force
+        if (_cnt.f_des >= f_touch && f_raw_comp < f_loss) {
+            if (_cnt.loss_ms == 0) {
+                _cnt.loss_ms = MAX(now_ms, 1U);
+            }
+            if (int32_t(now_ms - _cnt.loss_ms) >= (int32_t)loss_ms_cfg) {
+                snap_axial_target();
+                _cnt.state = ContactState::LOST_HOLD;
+                _cnt.f_des = 0.0f;
+                _cnt.f_ff = 0.0f;
+                _cnt.lost_clear_ms = 0;
+                _cnt.loss_ms = 0;
+                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: lost! Center pitch stick");
+                break;
+            }
+        } else {
+            _cnt.loss_ms = 0;
+        }
+
+        // Overload guard vs normal force tracking
+        if (f_raw_comp > f_over) {
+            _cnt.overload = true;
+            _cnt.f_des = 0.0f;
+            _cnt.f_ff = 0.0f;
+            if (int32_t(now_ms - _cnt.warn_overload_ms) >= 1000) {
+                _cnt.warn_overload_ms = now_ms;
+                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: overload %.1fN", (double)f_raw_comp);
+            }
+        } else {
+            const float stick_push = constrain_float(pitch_fwd, 0.0f, 1.0f);
+            const float f_cmd = f_min + stick_push * (f_max - f_min);
+            const float df_max = f_slew * dt;
+            _cnt.f_des += constrain_float(f_cmd - _cnt.f_des, -df_max, df_max);
+            _cnt.f_des = constrain_float(_cnt.f_des, 0.0f, f_max);
+            _cnt.f_ff = ff_gain * _cnt.f_des;
+        }
+
+        // 1D axial velocity-admittance along xT: M_v * dv/dt + D_v * v = F_des - F_filt
+        {
+            const float f_err = _cnt.f_des - _cnt.f_filt;
+            const float a_adm = (f_err - adm_d * _cnt.v_adm) / adm_m;
+            _cnt.v_adm = constrain_float(_cnt.v_adm + a_adm * dt, -v_adm_max, v_adm_max);
+            // During the initial 300 ms impact-absorption window, do not kick the virtual target
+            // backward (unless overloaded), letting the passive skyhook damper settle contact without bounce.
+            if (!_cnt.overload && _cnt.engage_ms != 0 && int32_t(now_ms - _cnt.engage_ms) < 300) {
+                _cnt.v_adm = MAX(_cnt.v_adm, 0.0f);
+            }
+        }
+        break;
+
+    case ContactState::DETACH:
+        _cnt.f_des = 0.0f;
+        _cnt.f_ff = 0.0f;
+        _cnt.v_adm = 0.0f;
+        if (sensor_ok && f_raw_comp < f_loss) {
+            if (_cnt.detach_clear_ms == 0) {
+                _cnt.detach_clear_ms = MAX(now_ms, 1U);
+            }
+            if (int32_t(now_ms - _cnt.detach_clear_ms) >= 250 && pitch_fwd >= -0.05f) {
+                _cnt.state = ContactState::APPROACH;
+                _cnt.touch_ms = 0;
+                _cnt.detach_clear_ms = 0;
+                gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: detached");
+            }
+        } else {
+            _cnt.detach_clear_ms = 0;
+        }
+        break;
+
+    case ContactState::LOST_HOLD:
+        _cnt.f_des = 0.0f;
+        _cnt.f_ff = 0.0f;
+        _cnt.v_adm = 0.0f;
+        if (pitch_fwd < 0.10f) {
+            if (_cnt.lost_clear_ms == 0) {
+                _cnt.lost_clear_ms = MAX(now_ms, 1U);
+            }
+            if (int32_t(now_ms - _cnt.lost_clear_ms) >= 200) {
+                _cnt.state = ContactState::APPROACH;
+                _cnt.touch_ms = 0;
+                _cnt.lost_clear_ms = 0;
+                gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: ready");
+            }
+        } else {
+            _cnt.lost_clear_ms = 0;
+        }
+        break;
+
+    case ContactState::FAULT_HOLD:
+        _cnt.f_des = 0.0f;
+        _cnt.f_ff = 0.0f;
+        _cnt.v_adm = 0.0f;
+        break;
+    }
+
+    const bool in_contact = (_cnt.state == ContactState::CONTACT);
+
+    // Build pilot tangential & free-flight axial velocity command in T frame
+    const float tang_lim = in_contact ? (0.5f * v_tang) : v_tang;
+    const float v_z_cmd = constrain_float(climb_rate_ms, -tang_lim, tang_lim);
+    const float v_y_cmd = roll_right * tang_lim;
+
+    float v_x_cmd = 0.0f;
+    if (!in_contact) {
+        if (_cnt.state == ContactState::APPROACH) {
+            if (pitch_fwd >= 0.0f) {
+                float app_scale = 1.0f;
+                // Pre-contact cushion during debounce so the probe settles without bouncing
+                if (sensor_ok && f_raw_comp > 0.5f * f_touch) {
+                    app_scale = constrain_float((f_touch - f_raw_comp) / MAX(0.5f * f_touch, 0.05f), 0.25f, 1.0f);
+                }
+                v_x_cmd = pitch_fwd * v_app * app_scale;
+            } else {
+                v_x_cmd = pitch_fwd * (2.0f * v_app);
+            }
+        } else {
+            // DETACH, LOST_HOLD, FAULT_HOLD: block forward approach, allow immediate retreat
+            v_x_cmd = MIN(pitch_fwd, 0.0f) * (2.0f * v_app);
+        }
+    }
+
+    Vector3f vel_cmd {v_x_cmd, v_y_cmd, v_z_cmd};
+    // Keep NED vertical component inside pilot climb/descent limits
+    const float up_ms = -(R * vel_cmd).z;
+    float k_vert = 1.0f;
+    if (up_ms > get_pilot_speed_up_ms() && is_positive(up_ms)) {
+        k_vert = get_pilot_speed_up_ms() / up_ms;
+    } else if (-up_ms > get_pilot_speed_dn_ms() && is_positive(-up_ms)) {
+        k_vert = get_pilot_speed_dn_ms() / -up_ms;
+    }
+    vel_cmd *= k_vert;
+
+    // Jerk-limited shaping for free-flight axes (all 3 axes when not in contact; Y/Z_T only during CONTACT)
+    const float acc = MAX(MIN(loiter_nav->get_accel_max_NE_mss(), get_pilot_accel_D_mss()), 0.1f);
+    const float jerk = MAX(copter._tritilt.bf_jerk.get(), 0.5f);
+    if (in_contact) {
+        Vector2f vel_err_yz {vel_cmd.y - _plan.vel_t_ms.y, vel_cmd.z - _plan.vel_t_ms.z};
+        const float err_len = vel_err_yz.length();
+        Vector2f acc_tgt_yz;
+        if (is_positive(err_len)) {
+            const float a = MIN(sqrt_controller(err_len, jerk / acc, jerk, dt), acc);
+            acc_tgt_yz = vel_err_yz * (a / err_len);
+        }
+        Vector2f acc_cur_yz {_plan.accel_t_mss.y, _plan.accel_t_mss.z};
+        Vector2f acc_step = acc_tgt_yz - acc_cur_yz;
+        const float step_len = acc_step.length();
+        if (step_len > jerk * dt) {
+            acc_step *= (jerk * dt) / step_len;
+        }
+        acc_cur_yz += acc_step;
+        _plan.accel_t_mss.x = 0.0f;
+        _plan.accel_t_mss.y = acc_cur_yz.x;
+        _plan.accel_t_mss.z = acc_cur_yz.y;
+        _plan.vel_t_ms.x = _cnt.v_adm;
+        _plan.vel_t_ms.y += _plan.accel_t_mss.y * dt;
+        _plan.vel_t_ms.z += _plan.accel_t_mss.z * dt;
+    } else {
+        const Vector3f vel_err = vel_cmd - _plan.vel_t_ms;
+        const float err_len = vel_err.length();
+        Vector3f accel_target;
+        if (is_positive(err_len)) {
+            const float a = MIN(sqrt_controller(err_len, jerk / acc, jerk, dt), acc);
+            accel_target = vel_err * (a / err_len);
+        }
+        Vector3f accel_step = accel_target - _plan.accel_t_mss;
+        const float step_len = accel_step.length();
+        if (step_len > jerk * dt) {
+            accel_step *= (jerk * dt) / step_len;
+        }
+        _plan.accel_t_mss += accel_step;
+        _plan.vel_t_ms += _plan.accel_t_mss * dt;
+    }
+
+    // Minimum height floor when tilted (same safety envelope as ModeTiltPos)
+    const float hmin = copter._tritilt.bf_hmin;
+    if (is_positive(hmin) && fabsf(th) > radians(5.0f)) {
+        float est_d_home;
+        ahrs.get_relative_position_D_home(est_d_home);
+        const float origin_to_home_d = pos_act_m.z - est_d_home;
+        const float h_target = -(float)(pos_ned_m.z - origin_to_home_d);
+        const Vector3f down_t = Rt * down;
+        const float v_down = _plan.vel_t_ms * down_t;
+        const float kp = 2.0f;
+        const float v_down_max = sqrt_controller(MAX(h_target - hmin, 0.0f), kp, acc, 0.0f);
+        if (v_down > v_down_max) {
+            _plan.vel_t_ms -= down_t * (v_down - v_down_max);
+            const float a_down = _plan.accel_t_mss * down_t;
+            const float a_down_max = -MIN(kp * v_down_max, acc);
+            if (a_down > a_down_max) {
+                _plan.accel_t_mss -= down_t * (a_down - a_down_max);
+            }
+            if (!_plan.clamp_reported && h_target < hmin + 0.1f) {
+                _plan.clamp_reported = true;
+                gcs().send_text(MAV_SEVERITY_WARNING, "M22: TiltContact at TTLT_BF_HMIN %.2fm", (double)hmin);
+            }
+        } else if (h_target > hmin + 0.3f) {
+            _plan.clamp_reported = false;
+        }
+    }
+
+    // Virtual target velocity (drives pos_ned_m; includes axial admittance v_adm in CONTACT)
+    const Vector3f vel_ned_pos = R * _plan.vel_t_ms;
+    // Inner velocity-loop feedforward: zero axial velocity feedforward during CONTACT so the
+    // 400 Hz velocity controller acts as a pure passive skyhook damper (suppressing impact
+    // rebound and stiff-wall oscillation) instead of injecting phase-lagged v_adm directly.
+    const Vector3f vel_t_ctrl {in_contact ? 0.0f : _plan.vel_t_ms.x, _plan.vel_t_ms.y, _plan.vel_t_ms.z};
+    const Vector3f vel_ned = R * vel_t_ctrl;
+    Vector3f accel_ned = R * _plan.accel_t_mss;
+
+    // Horizontal aerodynamic drag feedforward
+    const float drag = loiter_nav->get_m22_drag();
+    const Vector2f accel_drag_ne = vel_ned.xy() * drag;
+    accel_ned.xy() += accel_drag_ne;
+
+    // Rotating frame Coriolis term (yaw stick or tilting in approach)
+    const float psi_rate = wrap_PI(psi - _plan.psi_rad) / dt;
+    const float th_rate = (th - _plan.th_rad) / dt;
+    _plan.psi_rad = psi;
+    _plan.th_rad = th;
+    if (fabsf(psi_rate) < radians(360.0f) && fabsf(th_rate) < radians(90.0f)) {
+        accel_ned += (down * psi_rate + right * th_rate) % vel_ned;
+    }
+
+    // Motion vertical feedforward (does NOT include axial contact force yet)
+    const float jerk_d = constrain_float((accel_ned.z - _plan.accel_d_mss) / dt, -jerk, jerk);
+    _plan.accel_d_mss = accel_ned.z;
+    _plan.jerk_d_msss += (jerk_d - _plan.jerk_d_msss) * calc_lowpass_alpha_dt(dt, 5.0f);
+    const float zff = constrain_float(copter._tritilt.bf_zff, 0.0f, 1.5f);
+    const float zlead = constrain_float(copter._tritilt.bf_zlead, 0.0f, 0.3f);
+    float ff_d_mss = constrain_float(zff * (accel_ned.z + _plan.jerk_d_msss * zlead), -2.0f * acc, 2.0f * acc);
+
+    // Axial contact force feedforward along xT:
+    //   - Horizontal NE enters _accel_desired_ned_mss.xy() directly (6DoF thrust vectoring)
+    //   - Vertical D enters _planned_accel_ff_d_mss with exact 1.0x gain (NOT scaled by zff,
+    //     and NOT fed into _accel_desired_ned_mss.z so PIDA sees zero spurious accel error!)
+    const Vector3f accel_cnt_ned = xT * (_cnt.f_ff / mass);
+    accel_ned.xy() += accel_cnt_ned.xy();
+    ff_d_mss += accel_cnt_ned.z;
+    pos_control->set_planned_accel_ff_D_mss(ff_d_mss);
+
+    // Advance virtual position target and apply hard axial lead clamp during CONTACT
+    pos_ned_m += (vel_ned_pos * dt).topostype();
+    float lead_m = (pos_ned_m - pos_act_m).tofloat() * xT;
+    if (in_contact) {
+        if (lead_m > lead_max) {
+            pos_ned_m -= (xT * (lead_m - lead_max)).topostype();
+            lead_m = lead_max;
+            if (_cnt.v_adm > 0.0f) {
+                _cnt.v_adm = 0.0f;
+            }
+            _cnt.lead_clamped = true;
+        } else if (lead_m < -lead_max) {
+            pos_ned_m -= (xT * (lead_m + lead_max)).topostype();
+            lead_m = -lead_max;
+            if (_cnt.v_adm < 0.0f) {
+                _cnt.v_adm = 0.0f;
+            }
+            _cnt.lead_clamped = true;
+        }
+    }
+    _cnt.lead_m = lead_m;
+
+    pos_control->set_pos_vel_accel_NED_m(pos_ned_m, vel_ned, accel_ned);
+
+    // Horizontal ESO wall-reaction decoupling & integrator freeze:
+    // Subtract measured contact deceleration (F_eso / m) * xT.xy() from ESO's accel_in so
+    // the observer never mistakes wall reaction force for wind!
+    const float f_eso = (sensor_ok && _cnt.f_filt > 0.10f) ? constrain_float(_cnt.f_filt, 0.0f, f_over) : 0.0f;
+    const Vector2f accel_ff_eso_ne = accel_drag_ne + xT.xy() * (f_eso / mass);
+    const bool freeze_ne_i = in_contact;
+    const bool freeze_d_i = in_contact && (fabsf(sth) > 0.05f);
+
+    if (!copter.ap.land_complete_maybe) {
+        pos_control->NE_set_disturbance_rejection(copter._tritilt.bf_vp, copter._tritilt.bf_vi,
+                                                  copter._tritilt.bf_dwo, copter._tritilt.bf_dlam, accel_ff_eso_ne,
+                                                  copter._tritilt.bf_frz, copter._tritilt.bf_dwr, freeze_ne_i);
+        pos_control->D_set_accel_gains(copter._tritilt.bf_zp, copter._tritilt.bf_zi, freeze_d_i);
+    }
+    pos_control->NE_update_controller();
+
+    // 5 Hz GCS desired contact force telemetry for live plotting alongside ForceN
+    if (int32_t(now_ms - _cnt.gcs_ms) >= 200) {
+        _cnt.gcs_ms = now_ms;
+        gcs().send_named_float("CntFdes", _cnt.f_des);
+    }
+
+#if HAL_LOGGING_ENABLED
+    if (int32_t(now_ms - _plan.log_ms) >= 40) {
+        _plan.log_ms = now_ms;
+        const uint8_t flags = (in_contact ? (1U << 0) : 0U) |
+                              (_cnt.lead_clamped ? (1U << 1) : 0U) |
+                              (_cnt.overload ? (1U << 2) : 0U) |
+                              (freeze_ne_i ? (1U << 3) : 0U) |
+                              (freeze_d_i ? (1U << 4) : 0U) |
+                              (!sensor_ok ? (1U << 5) : 0U);
+        // @LoggerMessage: M22K
+        // @Description: M22 TiltContact force and axial admittance controller
+        // @Field: TimeUS: Time since system startup
+        // @Field: St: contact FSM state (0=Approach,1=Contact,2=Detach,3=LostHold,4=FaultHold)
+        // @Field: Fdes: slew-limited desired contact force (N)
+        // @Field: Fm: raw compensated contact force from M22ForceSensor (N)
+        // @Field: Ff: low-pass filtered contact force used by admittance/ESO (N)
+        // @Field: Fff: applied axial force feedforward (N)
+        // @Field: Vadm: axial admittance velocity along tilted nose xT (m/s)
+        // @Field: Lead: axial position target lead ahead of vehicle along xT (m)
+        // @Field: Th: pitch offset angle (deg)
+        // @Field: Flgs: bit0=contact, bit1=lead_clamp, bit2=overload, bit3=ne_ifrz, bit4=d_ifrz, bit5=sensor_bad
+        AP::logger().WriteStreaming("M22K", "TimeUS,St,Fdes,Fm,Ff,Fff,Vadm,Lead,Th,Flgs", "QBfffffffB",
+                                    AP_HAL::micros64(), (uint8_t)_cnt.state,
+                                    _cnt.f_des, sensor_ok ? f_raw_comp : 0.0f, _cnt.f_filt,
+                                    _cnt.f_ff, _cnt.v_adm, _cnt.lead_m,
+                                    copter._tritilt.pitch_off_deg, flags);
+
+        const Vector2f &dist = pos_control->NE_get_disturbance_mss();
+        const Vector2f &comp = pos_control->NE_get_disturbance_comp_mss();
+        AP::logger().WriteStreaming("M22D", "TimeUS,DN,DE,CN,CE,Fz", "QffffB",
+                                    AP_HAL::micros64(), dist.x, dist.y, comp.x, comp.y,
+                                    (uint8_t)pos_control->NE_disturbance_i_frozen());
+    }
+#endif
+}
+
+float ModeTiltContact::wp_distance_m() const
+{
+    return loiter_nav->get_distance_to_target_m();
+}
+
+float ModeTiltContact::wp_bearing_deg() const
+{
+    return degrees(loiter_nav->get_bearing_to_target_rad());
+}
+
+#endif // MODE_TILTCONTACT_ENABLED

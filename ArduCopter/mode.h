@@ -103,8 +103,7 @@ public:
         AUTO_RTL =     27,  // Auto RTL, this is not a true mode, AUTO will report as this mode if entered to perform a DO_LAND_START Landing sequence
         TURTLE =       28,  // Flip over after crash
         TILTPOS =      29,  // M22: position hold with stick translation along the tilted body axes
-
-        // Mode number 30 reserved for "offboard" for external/lua control.
+        TILTCONTACT =  30,  // M22: compliant contact force and velocity-admittance control along tilted nose
 
         // Mode number 127 reserved for the "drone show mode" in the Skybrush
         // fork at https://github.com/skybrush-io/ardupilot
@@ -1987,6 +1986,104 @@ private:
         bool clamp_reported;
         uint32_t log_ms;
     } _plan;
+};
+#endif
+
+#if MODE_TILTCONTACT_ENABLED
+// M22 only: compliant contact force & 1D axial velocity-admittance control along the tilted nose axis
+class ModeTiltContact : public Mode {
+
+public:
+    ModeTiltContact();
+    Number mode_number() const override { return Number::TILTCONTACT; }
+
+    bool init(bool ignore_checks) override;
+    void run() override;
+    void exit() override;
+
+    bool requires_position() const override { return true; }
+    bool has_manual_throttle() const override { return false; }
+    bool allows_arming(AP_Arming::Method method) const override { return true; }
+    bool is_autopilot() const override { return false; }
+    bool has_user_takeoff(bool must_navigate) const override { return true; }
+
+    // True while actively pressing a surface in CONTACT state (locks pitch-tilt changes)
+    bool contact_active() const;
+
+    static const struct AP_Param::GroupInfo var_info[];
+
+protected:
+
+    const char *name() const override { return "TiltContact"; }
+    const char *name4() const override { return "TCNT"; }
+
+    float wp_distance_m() const override;
+    float wp_bearing_deg() const override;
+    float crosstrack_error_m() const override { return pos_control->crosstrack_error_m(); }
+
+private:
+
+    enum class ContactState : uint8_t {
+        APPROACH   = 0,
+        CONTACT    = 1,
+        DETACH     = 2,
+        LOST_HOLD  = 3,
+        FAULT_HOLD = 4,
+    };
+
+    const char *unavailable_reason() const;
+    void update_contact(float climb_rate_ms);
+    void stop_plan();
+    void reset_contact_state();
+
+    AP_Float _mass;
+    AP_Float _f_min;
+    AP_Float _f_max;
+    AP_Float _f_touch;
+    AP_Float _f_loss;
+    AP_Float _f_over;
+    AP_Float _f_slew;
+    AP_Float _f_filt_hz;
+    AP_Float _ff_gain;
+    AP_Float _adm_m;
+    AP_Float _adm_d;
+    AP_Float _v_app;
+    AP_Float _v_tang;
+    AP_Float _v_adm_max;
+    AP_Float _lead_max;
+    AP_Int16 _loss_ms;
+
+    struct {
+        bool active;
+        Vector3f vel_t_ms;
+        Vector3f accel_t_mss;
+        float th_rad;
+        float psi_rad;
+        float accel_d_mss;
+        float jerk_d_msss;
+        bool clamp_reported;
+        uint32_t log_ms;
+    } _plan;
+
+    struct {
+        ContactState state;
+        float f_des;
+        float f_ff;
+        float f_filt;
+        float v_adm;
+        float lead_m;
+        bool filt_init;
+        bool overload;
+        bool lead_clamped;
+        uint32_t touch_ms;
+        uint32_t engage_ms;
+        uint32_t loss_ms;
+        uint32_t detach_clear_ms;
+        uint32_t lost_clear_ms;
+        uint32_t sensor_ok_ms;
+        uint32_t warn_overload_ms;
+        uint32_t gcs_ms;
+    } _cnt;
 };
 #endif
 

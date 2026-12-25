@@ -620,7 +620,8 @@ public:
 
     // Vertical acceleration PI gains to use instead of PSC_D_ACC_P/I in the next D_update_controller() only,
     // 0 keeps the parameter. Has to be requested every cycle, so it cannot act in a mode that does not ask for it.
-    void D_set_accel_gains(float accel_p, float accel_i);
+    // freeze_i holds vertical velocity and acceleration integrators at their previous value (e.g. ceiling contact).
+    void D_set_accel_gains(float accel_p, float accel_i, bool freeze_i = false);
 
     // Stronger horizontal disturbance rejection for the next NE_update_controller() output only, so it has
     // to be requested every cycle and cannot act in a mode that does not ask for it.
@@ -632,12 +633,12 @@ public:
     // 0 = off. A push then does not wind up the I term and the vehicle does not swing back when it is released.
     // wo_rel: observer bandwidth in rad/s while such a push goes away, used if larger than wo.
     void NE_set_disturbance_rejection(float vel_p, float vel_i, float wo, float lam, const Vector2f& accel_ff_ne_mss,
-                                      float freeze_mss = 0.0f, float wo_rel = 0.0f);
+                                      float freeze_mss = 0.0f, float wo_rel = 0.0f, bool force_freeze_i = false);
 
     // Disturbance acceleration found by the observer and the acceleration applied against it, NE in m/s²
     const Vector2f& NE_get_disturbance_mss() const { return _ne_dr.dist_mss; }
     const Vector2f& NE_get_disturbance_comp_mss() const { return _ne_dr.comp_mss; }
-    bool NE_disturbance_i_frozen() const { return is_positive(_ne_dr.freeze_s); }
+    bool NE_disturbance_i_frozen() const { return is_positive(_ne_dr.freeze_s) || _ne_dr.force_freeze_i; }
 
     // Sets artificial NE position disturbance in meters.
     void set_disturb_pos_NE_m(const Vector2f& disturb_pos_m) { _disturb_pos_ne_m = disturb_pos_m; }
@@ -786,6 +787,7 @@ protected:
     float       _planned_accel_ff_d_mss;    // one-shot planned vertical acceleration feedforward in m/s²
     float       _accel_d_p_request;         // one-shot vertical acceleration gains, 0 = use the parameters
     float       _accel_d_i_request;
+    bool        _accel_d_freeze_i;          // one-shot hold vertical velocity/accel I terms (e.g. ceiling contact)
 
     // horizontal disturbance rejection, see NE_set_disturbance_rejection()
     Vector2f NE_update_disturbance_rejection();
@@ -805,6 +807,7 @@ protected:
         Vector2f accel_lag_mss; // same, after the thrust vectoring lag
         float    freeze_mss;    // threshold to hold the I term, 0 = off
         float    wo_rel;        // observer bandwidth while a sudden disturbance goes away
+        bool     force_freeze_i;// one-shot unconditional hold of NE velocity I term (e.g. wall contact)
         float    freeze_s;      // remaining time to hold the I term
         Vector2f dist_slow_mss; // slow average of dist_mss: wind, cable, trim
         Vector2f vel_i_prev;    // I term before this update

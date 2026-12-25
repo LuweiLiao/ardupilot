@@ -24,12 +24,19 @@ void Copter::tritilt_update()
         return;
     }
 
-#if MODE_TILTPOS_ENABLED
-    // TiltPos needs 6DoF translation whatever the switch position. When it is left at a large tilt
+#if MODE_TILTPOS_ENABLED || MODE_TILTCONTACT_ENABLED
+    // TiltPos and TiltContact need 6DoF translation whatever the switch position. When left at a large tilt
     // (also by a failsafe) keep translating the same way, and give control back to the switch near level.
     AC_AttitudeControl_Multi_6DoF *att6 = AC_AttitudeControl_Multi_6DoF::get_singleton();
     if (att6 != nullptr) {
-        if (flightmode == &mode_tiltpos) {
+        bool need_trans = false;
+#if MODE_TILTPOS_ENABLED
+        need_trans = need_trans || (flightmode == &mode_tiltpos);
+#endif
+#if MODE_TILTCONTACT_ENABLED
+        need_trans = need_trans || (flightmode == &mode_tiltcontact);
+#endif
+        if (need_trans) {
             _tritilt.trans_forced = true;
             att6->set_forward_enable(true);
             att6->set_lateral_enable(true);
@@ -230,6 +237,18 @@ void Copter::tritilt_update()
         }
         throttled_warn(_tritilt.warn_rear_ms, "M22: rear propeller near limit, tilt stopped");
     }
+
+#if MODE_TILTCONTACT_ENABLED
+    // Lock pitch-tilt changes while actively pressing a surface in Mode 30 (TiltContact)
+    // unless emergency auto_level for landing is active.
+    if (!auto_level && flightmode == &mode_tiltcontact && mode_tiltcontact.contact_active()) {
+        if (!is_zero(pitch_rate)) {
+            static uint32_t warn_contact_tilt_ms;
+            pitch_rate = 0.0f;
+            throttled_warn(warn_contact_tilt_ms, "M22 Contact: detach before tilting");
+        }
+    }
+#endif
 
     // -----------------------------------------------------------------------
     // Integrate rate → angle, with clamping and RTZ snap-to-zero

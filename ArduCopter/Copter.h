@@ -229,6 +229,7 @@ public:
     friend class ModeAutorotate;
     friend class ModeTurtle;
     friend class ModeTiltPos;
+    friend class ModeTiltContact;
 
     friend class _AutoTakeoff;
 
@@ -1148,6 +1149,9 @@ private:
 #endif
 #if MODE_TILTPOS_ENABLED
     ModeTiltPos mode_tiltpos;
+#endif
+#if MODE_TILTCONTACT_ENABLED
+    ModeTiltContact mode_tiltcontact;
 #endif
 
     // mode.cpp

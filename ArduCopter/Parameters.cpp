@@ -1198,6 +1198,12 @@ const AP_Param::GroupInfo ParametersG2::var_info2[] = {
     AP_SUBGROUPPTR(mode_flip_ptr, "FLIP_", 23, ParametersG2, ModeFlip),
 #endif
 
+#if MODE_TILTCONTACT_ENABLED
+    // @Group: TCNT_
+    // @Path: mode_tiltcontact.cpp
+    AP_SUBGROUPPTR(mode_tiltcontact_ptr, "TCNT_", 26, ParametersG2, ModeTiltContact),
+#endif
+
     // ID 62 is reserved for the AP_SUBGROUPEXTENSION
 
     AP_GROUPEND
@@ -1270,6 +1276,9 @@ ParametersG2::ParametersG2(void) :
 
 #if MODE_FLIP_ENABLED
     ,mode_flip_ptr(&copter.mode_flip)
+#endif
+#if MODE_TILTCONTACT_ENABLED
+    ,mode_tiltcontact_ptr(&copter.mode_tiltcontact)
 #endif
 
 {

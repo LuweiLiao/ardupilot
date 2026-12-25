@@ -41,6 +41,13 @@ void Copter::update_throttle_hover()
         return;
     }
 
+#if MODE_TILTCONTACT_ENABLED
+    // Do not learn hover throttle while actively pressing a surface (ceilings/slopes bias throttle)
+    if (flightmode == &mode_tiltcontact && mode_tiltcontact.contact_active()) {
+        return;
+    }
+#endif
+
     // do not update while climbing or descending
     if (!is_zero(pos_control->get_vel_desired_U_ms())) {
         return;
