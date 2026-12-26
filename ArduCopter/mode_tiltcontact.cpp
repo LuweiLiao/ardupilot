@@ -203,6 +203,19 @@ bool ModeTiltContact::contact_active() const
     return _plan.active && _cnt.state == ContactState::CONTACT;
 }
 
+bool ModeTiltContact::tilt_locked() const
+{
+    if (!_plan.active) {
+        return false;
+    }
+    if (_cnt.state == ContactState::CONTACT) {
+        return true;
+    }
+    return _cnt.state == ContactState::DETACH &&
+           copter.force_sensor.healthy() &&
+           copter.force_sensor.get_force_n() >= constrain_float(_f_loss.get(), 0.0f, 2.0f);
+}
+
 void ModeTiltContact::reset_contact_state()
 {
     _cnt.state = ContactState::APPROACH;
@@ -211,6 +224,8 @@ void ModeTiltContact::reset_contact_state()
     _cnt.v_adm = 0.0f;
     _cnt.lead_m = 0.0f;
     _cnt.touch_ms = 0;
+    _cnt.touch_seq = 0;
+    _cnt.touch_samples = 0;
     _cnt.engage_ms = 0;
     _cnt.loss_ms = 0;
     _cnt.detach_clear_ms = 0;
@@ -417,13 +432,13 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
 
     // Guard 1: Force sensor fault / stale mid-flight -> FAULT_HOLD
     if (!sensor_ok) {
+        _cnt.sensor_ok_ms = 0;
         if (_cnt.state != ContactState::FAULT_HOLD) {
             snap_axial_target();
             _cnt.state = ContactState::FAULT_HOLD;
             _cnt.f_des = 0.0f;
             _cnt.f_ff = 0.0f;
             _cnt.overload = false;
-            _cnt.sensor_ok_ms = 0;
             gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: force sensor fault - hold");
         }
     } else if (_cnt.state == ContactState::FAULT_HOLD) {
@@ -433,6 +448,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         if (int32_t(now_ms - _cnt.sensor_ok_ms) >= 500 && pitch_fwd <= 0.05f) {
             _cnt.state = ContactState::APPROACH;
             _cnt.touch_ms = 0;
+            _cnt.touch_samples = 0;
             _cnt.sensor_ok_ms = 0;
             gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: sensor recovered");
         }
@@ -449,10 +465,18 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.f_ff = 0.0f;
         _cnt.v_adm = 0.0f;
         if (sensor_ok && f_raw_comp >= f_touch && pitch_fwd >= -0.05f) {
+            const uint32_t seq = copter.force_sensor.weight_seq();
             if (_cnt.touch_ms == 0) {
                 _cnt.touch_ms = MAX(now_ms, 1U);
+                _cnt.touch_seq = seq;
+                _cnt.touch_samples = 1U;
+            } else if (seq != _cnt.touch_seq) {
+                _cnt.touch_seq = seq;
+                if (_cnt.touch_samples < 255U) {
+                    _cnt.touch_samples++;
+                }
             }
-            if (int32_t(now_ms - _cnt.touch_ms) >= 40) {
+            if (int32_t(now_ms - _cnt.touch_ms) >= 25 && _cnt.touch_samples >= 2U) {
                 // Engage CONTACT bumplessly: discard any approach lead and seed F_des near measured force
                 snap_axial_target();
                 _cnt.state = ContactState::CONTACT;
@@ -460,10 +484,12 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                 _cnt.engage_ms = MAX(now_ms, 1U);
                 _cnt.loss_ms = 0;
                 _cnt.touch_ms = 0;
+                _cnt.touch_samples = 0;
                 gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: engaged (%.1fN)", (double)f_raw_comp);
             }
         } else {
             _cnt.touch_ms = 0;
+            _cnt.touch_samples = 0;
         }
         break;
 
@@ -499,16 +525,23 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             _cnt.loss_ms = 0;
         }
 
-        // Overload guard vs normal force tracking
+        // Overload guard: latch into LOST_HOLD so forward push stays blocked until stick is centered
         if (f_raw_comp > f_over) {
+            snap_axial_target();
+            _cnt.state = ContactState::LOST_HOLD;
             _cnt.overload = true;
             _cnt.f_des = 0.0f;
             _cnt.f_ff = 0.0f;
+            _cnt.lost_clear_ms = 0;
+            _cnt.loss_ms = 0;
             if (int32_t(now_ms - _cnt.warn_overload_ms) >= 1000) {
                 _cnt.warn_overload_ms = now_ms;
-                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: overload %.1fN", (double)f_raw_comp);
+                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: overload %.1fN! Center stick", (double)f_raw_comp);
             }
-        } else {
+            break;
+        }
+
+        {
             const float stick_push = constrain_float(pitch_fwd, 0.0f, 1.0f);
             const float f_cmd = f_min + stick_push * (f_max - f_min);
             const float df_max = f_slew * dt;

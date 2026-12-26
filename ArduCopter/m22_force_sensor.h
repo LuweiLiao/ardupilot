@@ -36,6 +36,9 @@ public:
     // age of the last valid weight sample (ms), UINT32_MAX if never received
     uint32_t weight_age_ms() const;
 
+    // monotonic count of valid weight frames received (for multi-sample debounce)
+    uint32_t weight_seq() const { return _weight_seq; }
+
     // compensated contact force (N): F_raw - TTLT_FRC_MASS * acc_body_x_filt
     // equals F_raw when TTLT_FRC_MASS == 0
     float get_force_n() const { return _force_n; }
@@ -84,6 +87,7 @@ private:
     int32_t  _weight_g;
     int32_t  _ad;
     uint32_t _bad_frames;
+    uint32_t _weight_seq;
     uint32_t _init_ms;
     uint32_t _last_request_ms;
     uint32_t _last_weight_ms;

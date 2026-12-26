@@ -178,6 +178,9 @@ void M22ForceSensor::handle_frame()
     _force_n = _force_raw_n - _force_iner_n;
 
     _last_weight_ms = now_ms;
+    if ((_status & (STATUS_OVERLOAD | STATUS_AD_FAULT)) == 0 && isfinite(_force_n)) {
+        _weight_seq++;
+    }
     if (!_online) {
         _online = true;
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Force sensor: online");

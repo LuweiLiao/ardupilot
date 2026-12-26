@@ -2007,8 +2007,11 @@ public:
     bool is_autopilot() const override { return false; }
     bool has_user_takeoff(bool must_navigate) const override { return true; }
 
-    // True while actively pressing a surface in CONTACT state (locks pitch-tilt changes)
+    // True while actively pressing a surface in CONTACT state
     bool contact_active() const;
+
+    // True while pitch-tilt changes should be locked (CONTACT, or DETACH before force unloads)
+    bool tilt_locked() const;
 
     static const struct AP_Param::GroupInfo var_info[];
 
@@ -2076,6 +2079,8 @@ private:
         bool overload;
         bool lead_clamped;
         uint32_t touch_ms;
+        uint32_t touch_seq;
+        uint8_t touch_samples;
         uint32_t engage_ms;
         uint32_t loss_ms;
         uint32_t detach_clear_ms;

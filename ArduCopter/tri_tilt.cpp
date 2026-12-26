@@ -241,7 +241,7 @@ void Copter::tritilt_update()
 #if MODE_TILTCONTACT_ENABLED
     // Lock pitch-tilt changes while actively pressing a surface in Mode 30 (TiltContact)
     // unless emergency auto_level for landing is active.
-    if (!auto_level && flightmode == &mode_tiltcontact && mode_tiltcontact.contact_active()) {
+    if (!auto_level && flightmode == &mode_tiltcontact && mode_tiltcontact.tilt_locked()) {
         if (!is_zero(pitch_rate)) {
             static uint32_t warn_contact_tilt_ms;
             pitch_rate = 0.0f;
