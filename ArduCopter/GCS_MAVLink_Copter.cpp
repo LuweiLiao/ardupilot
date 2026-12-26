@@ -596,6 +596,13 @@ MAV_RESULT GCS_MAVLINK_Copter::handle_command_int_packet(const mavlink_command_i
     }
 #endif
 
+#if AP_M22_FORCE_SENSOR_ENABLED
+    case MAV_CMD_USER_2:
+        // M22 3-pose static force sensor calibration (disarmed only):
+        //   param1=1 start, param1=2 confirm pose (optional param2=1/2/3), param1=3 cancel
+        return copter.force_sensor.handle_cal_command(packet.param1, packet.param2);
+#endif
+
     case MAV_CMD_DO_LAND_START:
         if (copter.mode_auto.jump_to_landing_sequence_auto_RTL(ModeReason::GCS_COMMAND)) {
             return MAV_RESULT_ACCEPTED;

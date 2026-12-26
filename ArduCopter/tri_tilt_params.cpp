@@ -153,11 +153,19 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
 
     // @Param: FRC_FILT
     // @DisplayName: Contact force inertia filter frequency
-    // @Description: Low-pass filter cutoff frequency on true body-X specific force before subtracting TTLT_FRC_MASS * acc_bx. 0 disables extra filtering.
+    // @Description: Low-pass filter cutoff frequency on true body-X/Z specific force before subtracting probe gravity/inertia terms. 0 disables extra filtering.
     // @Range: 0 30
     // @Units: Hz
     // @User: Advanced
     AP_GROUPINFO("FRC_FILT", 46, TriTiltState, frc_filt, 5.0f),
+
+    // @Param: FRC_BZ
+    // @DisplayName: Contact force lateral bending cross-talk
+    // @Description: Effective lateral gravity/inertia coupling along true body +Z (perpendicular to probe axis) to remove cantilever bending zero-shift between 0 deg and +-90 deg. Calibrated by 3-pose force calibration (MAV_CMD_USER_2). 0 disables lateral term.
+    // @Range: -1.0 1.0
+    // @Units: kg
+    // @User: Advanced
+    AP_GROUPINFO("FRC_BZ", 47, TriTiltState, frc_bz, 0.0f),
 
     // @Param: ENABLE
     // @DisplayName: M22 tilt enable
