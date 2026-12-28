@@ -367,6 +367,10 @@ public:
     */
     void writeExtNavVelData(const Vector3f &vel, float err, uint32_t timeStamp_ms, uint16_t delay_ms);
 
+    // Write position/attitude/velocity data from secondary LIO2 external navigation system
+    void writeExtNav2Data(const Vector3f &pos, const Quaternion &quat, float posErr, float angErr, uint32_t timeStamp_ms, uint16_t delay_ms, uint32_t resetTime_ms);
+    void writeExtNav2VelData(const Vector3f &vel, float err, uint32_t timeStamp_ms, uint16_t delay_ms);
+
     /*
      * Write terrain altitude (derived from SRTM) in meters above the origin
      * only used by optical flow when out of rangefinder range
@@ -718,7 +722,8 @@ private:
         BARO=4,         // Use Baro height
         MAG=5,          // Use magnetometer data
         RNGFND=6,       // Use rangefinder data
-        EXTNAV=7        // Use external nav data
+        EXTNAV=7,       // Use external nav data (VISO)
+        LIO2=8          // Use secondary external nav data (LIO2)
     };
 
     // specifies the method to be used when fusing yaw observations
@@ -729,6 +734,7 @@ private:
         STATIC=3,
         PREDICTED=4,
         EXTNAV=5,
+        LIO2=6,
     };
 
     // update the navigation filter status
@@ -1060,11 +1066,36 @@ private:
     // correct GPS data for antenna position
     void CorrectGPSForAntennaOffset(gps_elements &gps_data) const;
 
+    static constexpr uint8_t EXTNAV_MAX_INSTANCES = 2;
+    static int8_t extNavIdx(AP_NavEKF_Source::SourceXY src) {
+        if (src == AP_NavEKF_Source::SourceXY::EXTNAV) { return 0; }
+        if (src == AP_NavEKF_Source::SourceXY::LIO2) { return 1; }
+        return -1;
+    }
+    static int8_t extNavIdx(AP_NavEKF_Source::SourceZ src) {
+        if (src == AP_NavEKF_Source::SourceZ::EXTNAV) { return 0; }
+        if (src == AP_NavEKF_Source::SourceZ::LIO2) { return 1; }
+        return -1;
+    }
+    static int8_t extNavIdx(AP_NavEKF_Source::SourceYaw src) {
+        if (src == AP_NavEKF_Source::SourceYaw::EXTNAV) { return 0; }
+        if (src == AP_NavEKF_Source::SourceYaw::LIO2) { return 1; }
+        return -1;
+    }
+    static bool isExtNavYaw(AP_NavEKF_Source::SourceYaw src) {
+        return extNavIdx(src) >= 0;
+    }
+    int8_t getActiveExtNavVelXYIdx() const;
+    int8_t getActiveExtNavVelZIdx() const;
+    int8_t getUsedExtNavPosIdx() const;
+    void writeExtNavDataInst(uint8_t inst, const Vector3f &pos, const Quaternion &quat, float posErr, float angErr, uint32_t timeStamp_ms, uint16_t delay_ms, uint32_t resetTime_ms);
+    void writeExtNavVelDataInst(uint8_t inst, const Vector3f &vel, float err, uint32_t timeStamp_ms, uint16_t delay_ms);
+
     // correct external navigation earth-frame position using sensor body-frame offset
-    void CorrectExtNavForSensorOffset(ext_nav_elements &ext_nav_data);
+    void CorrectExtNavForSensorOffset(uint8_t inst, ext_nav_elements &ext_nav_data);
 
     // correct external navigation earth-frame velocity using sensor body-frame offset
-    void CorrectExtNavVelForSensorOffset(ext_nav_vel_elements &ext_nav_vel_data) const;
+    void CorrectExtNavVelForSensorOffset(uint8_t inst, ext_nav_vel_elements &ext_nav_vel_data) const;
 
     // calculate velocity variances and innovations
     // Scale factor applied to NE velocity measurement variance due to manoeuvre acceleration
@@ -1627,9 +1658,10 @@ private:
         yaw_elements yawAngDataDelayed;     // external navigation yaw angle at the fusion time horizon
         uint32_t lastYawUseTime_ms;         // system time that external nav yaw was last fused
         uint32_t lastYawFuseTime_ms;        // system time that external nav yaw last passed its innovation check and was fused
+        bool buffersAllocated;              // true once observation buffers have been allocated
 #endif // EK3_FEATURE_EXTERNAL_NAV
         bool useVel;                        // true if external nav velocity should be used
-    } extNav;
+    } extNav[EXTNAV_MAX_INSTANCES];
 
     // flags indicating severe numerical errors in innovation variance calculation for different fusion operations
     struct {

@@ -114,18 +114,28 @@ const AP_Param::GroupInfo AP_VisualOdom::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("_QUAL_MIN", 8, AP_VisualOdom, _quality_min, 0),
 
+    // @Param: _COMPID
+    // @DisplayName: MAVLink component ID for secondary LIO2 instance
+    // @Description: MAVLink source component ID routed to LIO2 (default 191 = MAV_COMP_ID_ONBOARD_COMPUTER). Ignored for primary VISO.
+    // @Range: 0 255
+    // @User: Advanced
+    AP_GROUPINFO("_COMPID", 9, AP_VisualOdom, _compid, 191),
+
     AP_GROUPEND
 };
 
-AP_VisualOdom::AP_VisualOdom()
+AP_VisualOdom::AP_VisualOdom(uint8_t instance)
+    : _instance(instance)
 {
     AP_Param::setup_object_defaults(this, var_info);
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
-    if (_singleton != nullptr) {
-        AP_HAL::panic("AP_VisualOdom must be singleton");
+    if (_instance >= MAX_INSTANCES || _instances[_instance] != nullptr) {
+        AP_HAL::panic("AP_VisualOdom duplicate or invalid instance");
     }
 #endif
-    _singleton = this;
+    if (_instance < MAX_INSTANCES) {
+        _instances[_instance] = this;
+    }
 }
 
 // detect and initialise any sensors
@@ -297,14 +307,14 @@ bool AP_VisualOdom::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) co
     return _driver->pre_arm_check(failure_msg, failure_msg_len);
 }
 
-// singleton instance
-AP_VisualOdom *AP_VisualOdom::_singleton;
+// instances (0 = VISO, 1 = LIO2)
+AP_VisualOdom *AP_VisualOdom::_instances[AP_VisualOdom::MAX_INSTANCES];
 
 namespace AP {
 
-AP_VisualOdom *visualodom()
+AP_VisualOdom *visualodom(uint8_t instance)
 {
-    return AP_VisualOdom::get_singleton();
+    return AP_VisualOdom::get_singleton(instance);
 }
 
 }

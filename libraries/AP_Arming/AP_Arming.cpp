@@ -2151,12 +2151,28 @@ bool AP_Arming::visodom_checks(bool display_failure) const
         return true;
     }
 
-    AP_VisualOdom *visual_odom = AP::visualodom();
-    if (visual_odom != nullptr) {
-        char fail_msg[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1];
-        if (!visual_odom->pre_arm_check(fail_msg, ARRAY_SIZE(fail_msg))) {
-            check_failed(Check::VISION, display_failure, "VisOdom: %s", fail_msg);
-            return false;
+    const auto &ahrs = AP::ahrs();
+    const bool ext0_active = ahrs.ext_nav_active(0);
+    const bool ext1_active = ahrs.ext_nav_active(1);
+    const bool check_ext0 = ext0_active || !ext1_active;
+    if (check_ext0) {
+        AP_VisualOdom *visual_odom = AP::visualodom(0);
+        if (visual_odom != nullptr) {
+            char fail_msg[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1];
+            if (!visual_odom->pre_arm_check(fail_msg, ARRAY_SIZE(fail_msg))) {
+                check_failed(Check::VISION, display_failure, "VisOdom: %s", fail_msg);
+                return false;
+            }
+        }
+    }
+    if (ext1_active) {
+        AP_VisualOdom *lio2_odom = AP::visualodom(1);
+        if (lio2_odom != nullptr) {
+            char fail_msg[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1];
+            if (!lio2_odom->pre_arm_check(fail_msg, ARRAY_SIZE(fail_msg))) {
+                check_failed(Check::VISION, display_failure, "LIO2: %s", fail_msg);
+                return false;
+            }
         }
     }
 

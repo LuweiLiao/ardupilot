@@ -838,6 +838,7 @@ protected:
       since boot in milliseconds
      */
     uint32_t correct_offboard_timestamp_usec_to_ms(uint64_t offboard_usec, uint16_t payload_size);
+    uint32_t correct_offboard_timestamp_usec_to_ms_inst(uint8_t inst, uint64_t offboard_usec, uint16_t payload_size);
 
 #if AP_MAVLINK_COMMAND_LONG_ENABLED
     // converts a COMMAND_LONG packet to a COMMAND_INT packet, where
@@ -1080,7 +1081,8 @@ private:
                                                      const float yaw,
                                                      const float covariance[21],
                                                      const uint8_t reset_counter,
-                                                     const uint16_t payload_size);
+                                                     const uint16_t payload_size,
+                                                     const uint8_t src_compid = 0);
     void handle_vision_speed_estimate(const mavlink_message_t &msg);
     void handle_landing_target(const mavlink_message_t &msg);
     void handle_generator_message(const mavlink_message_t &msg);
@@ -1115,6 +1117,7 @@ private:
     } alternative;
 
     JitterCorrection lag_correction;
+    JitterCorrection lag_correction_lio2;
     
     // we cache the current location and send it even if the AHRS has
     // no idea where we are:

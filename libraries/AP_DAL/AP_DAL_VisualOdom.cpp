@@ -16,14 +16,16 @@
 void AP_DAL_VisualOdom::align_position_to_ahrs(bool align_xy, bool align_z)
 {
 #if !APM_BUILD_TYPE(APM_BUILD_AP_DAL_Standalone)
-    auto *vo = AP::visualodom();
-    vo->align_position_to_ahrs(align_xy, align_z);
+    auto *vo = AP::visualodom(_instance);
+    if (vo != nullptr) {
+        vo->align_position_to_ahrs(align_xy, align_z);
+    }
 #endif
 }
 
 void AP_DAL_VisualOdom::start_frame()
 {
-    const auto *vo = AP::visualodom();
+    const auto *vo = AP::visualodom(_instance);
 
     const log_RVOH old = RVOH;
     if (vo != nullptr) {
@@ -33,7 +35,9 @@ void AP_DAL_VisualOdom::start_frame()
         RVOH.enabled = vo->enabled();
     }
 
-    WRITE_REPLAY_BLOCK_IFCHANGED(RVOH, RVOH, old);
+    if (_instance == 0) {
+        WRITE_REPLAY_BLOCK_IFCHANGED(RVOH, RVOH, old);
+    }
 }
 
 #endif // HAL_VISUALODOM_ENABLED

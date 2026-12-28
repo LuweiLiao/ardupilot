@@ -8,6 +8,7 @@
 
 class AP_DAL_VisualOdom {
 public:
+    explicit AP_DAL_VisualOdom(uint8_t instance = 0) : _instance(instance) {}
 
     // return VisualOdom health
     bool healthy() const {
@@ -39,7 +40,8 @@ public:
 
 private:
 
-    struct log_RVOH RVOH;
+    uint8_t _instance;
+    struct log_RVOH RVOH{};
 };
 
 #endif // HAL_VISUALODOM_ENABLED

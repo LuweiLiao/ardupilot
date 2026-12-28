@@ -1723,6 +1723,29 @@ void NavEKF3::writeExtNavVelData(const Vector3f &vel, float err, uint32_t timeSt
     }
 }
 
+void NavEKF3::writeExtNav2Data(const Vector3f &pos, const Quaternion &quat, float posErr, float angErr, uint32_t timeStamp_ms, uint16_t delay_ms, uint32_t resetTime_ms)
+{
+    if (core) {
+        for (uint8_t i=0; i<num_cores; i++) {
+            core[i].writeExtNav2Data(pos, quat, posErr, angErr, timeStamp_ms, delay_ms, resetTime_ms);
+        }
+    }
+}
+
+void NavEKF3::writeExtNav2VelData(const Vector3f &vel, float err, uint32_t timeStamp_ms, uint16_t delay_ms)
+{
+    if (core) {
+        for (uint8_t i=0; i<num_cores; i++) {
+            core[i].writeExtNav2VelData(vel, err, timeStamp_ms, delay_ms);
+        }
+    }
+}
+
+bool NavEKF3::ext_nav_active(uint8_t inst) const
+{
+    return sources.ext_nav_active(inst, (num_cores > 0) ? num_cores : 1);
+}
+
 // return data for debugging optical flow fusion
 /*
  * Write body frame linear and angular displacement measurements from a visual odometry sensor

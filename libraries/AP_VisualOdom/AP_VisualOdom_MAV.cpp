@@ -48,7 +48,11 @@ void AP_VisualOdom_MAV::handle_pose_estimate(uint64_t remote_time_us, uint32_t t
     // send attitude and position to EKF if quality OK
     bool consume = (_quality >= _frontend.get_quality_min());
     if (consume) {
-        AP::ahrs().writeExtNavData(pos, attitude, posErr, angErr, time_ms, _frontend.get_delay_ms(), get_reset_timestamp_ms(reset_counter));
+        if (_frontend.get_instance() == 1) {
+            AP::ahrs().writeExtNav2Data(pos, attitude, posErr, angErr, time_ms, _frontend.get_delay_ms(), get_reset_timestamp_ms(reset_counter));
+        } else {
+            AP::ahrs().writeExtNavData(pos, attitude, posErr, angErr, time_ms, _frontend.get_delay_ms(), get_reset_timestamp_ms(reset_counter));
+        }
     }
 
     // calculate euler orientation for logging
@@ -77,7 +81,11 @@ void AP_VisualOdom_MAV::handle_vision_speed_estimate(uint64_t remote_time_us, ui
     bool consume = (_quality >= _frontend.get_quality_min());
     if (consume) {
         vel_err = fmaxf(vel_err, _frontend.get_vel_noise());
-        AP::ahrs().writeExtNavVelData(vel, vel_err, time_ms, _frontend.get_delay_ms());
+        if (_frontend.get_instance() == 1) {
+            AP::ahrs().writeExtNav2VelData(vel, vel_err, time_ms, _frontend.get_delay_ms());
+        } else {
+            AP::ahrs().writeExtNavVelData(vel, vel_err, time_ms, _frontend.get_delay_ms());
+        }
     }
 
     // record time for health monitoring

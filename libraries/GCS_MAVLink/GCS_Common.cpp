@@ -4027,13 +4027,26 @@ void GCS_MAVLINK::handle_vision_position_delta(const mavlink_message_t &msg)
     visual_odom->handle_vision_position_delta_msg(msg);
 }
 
+static AP_VisualOdom *select_visual_odom_for_compid(uint8_t src_compid)
+{
+    AP_VisualOdom *lio2 = AP::visualodom(1);
+    if (lio2 != nullptr) {
+        const int16_t lio2_cid = lio2->get_compid();
+        if (lio2_cid > 0 && lio2_cid <= 255 && src_compid == (uint8_t)lio2_cid) {
+            return lio2->enabled() ? lio2 : nullptr;
+        }
+    }
+    AP_VisualOdom *viso = AP::visualodom(0);
+    return (viso != nullptr && viso->enabled()) ? viso : nullptr;
+}
+
 void GCS_MAVLINK::handle_vision_position_estimate(const mavlink_message_t &msg)
 {
     mavlink_vision_position_estimate_t m;
     mavlink_msg_vision_position_estimate_decode(&msg, &m);
 
     handle_common_vision_position_estimate_data(m.usec, m.x, m.y, m.z, m.roll, m.pitch, m.yaw, m.covariance, m.reset_counter,
-                                                PAYLOAD_SIZE(chan, VISION_POSITION_ESTIMATE));
+                                                PAYLOAD_SIZE(chan, VISION_POSITION_ESTIMATE), msg.compid);
 }
 
 void GCS_MAVLINK::handle_global_vision_position_estimate(const mavlink_message_t &msg)
@@ -4042,7 +4055,7 @@ void GCS_MAVLINK::handle_global_vision_position_estimate(const mavlink_message_t
     mavlink_msg_global_vision_position_estimate_decode(&msg, &m);
 
     handle_common_vision_position_estimate_data(m.usec, m.x, m.y, m.z, m.roll, m.pitch, m.yaw, m.covariance, m.reset_counter,
-                                                PAYLOAD_SIZE(chan, GLOBAL_VISION_POSITION_ESTIMATE));
+                                                PAYLOAD_SIZE(chan, GLOBAL_VISION_POSITION_ESTIMATE), msg.compid);
 }
 
 void GCS_MAVLINK::handle_vicon_position_estimate(const mavlink_message_t &msg)
@@ -4052,7 +4065,7 @@ void GCS_MAVLINK::handle_vicon_position_estimate(const mavlink_message_t &msg)
 
     // vicon position estimate does not include reset counter
     handle_common_vision_position_estimate_data(m.usec, m.x, m.y, m.z, m.roll, m.pitch, m.yaw, m.covariance, 0,
-                                                PAYLOAD_SIZE(chan, VICON_POSITION_ESTIMATE));
+                                                PAYLOAD_SIZE(chan, VICON_POSITION_ESTIMATE), msg.compid);
 }
 
 /*
@@ -4061,7 +4074,7 @@ void GCS_MAVLINK::handle_vicon_position_estimate(const mavlink_message_t &msg)
  */
 void GCS_MAVLINK::handle_odometry(const mavlink_message_t &msg)
 {
-    AP_VisualOdom *visual_odom = AP::visualodom();
+    AP_VisualOdom *visual_odom = select_visual_odom_for_compid(msg.compid);
     if (visual_odom == nullptr) {
         return;
     }
@@ -4084,7 +4097,7 @@ void GCS_MAVLINK::handle_odometry(const mavlink_message_t &msg)
         angErr = sqrtf(m.pose_covariance[15]+m.pose_covariance[18]+m.pose_covariance[20]);
     }
 
-    const uint32_t timestamp_ms = correct_offboard_timestamp_usec_to_ms(m.time_usec, PAYLOAD_SIZE(chan, ODOMETRY));
+    const uint32_t timestamp_ms = correct_offboard_timestamp_usec_to_ms_inst(visual_odom->get_instance(), m.time_usec, PAYLOAD_SIZE(chan, ODOMETRY));
     visual_odom->handle_pose_estimate(m.time_usec, timestamp_ms, m.x, m.y, m.z, q, posErr, angErr, m.reset_counter, m.quality);
 
     // convert velocity vector from FRD to NED frame
@@ -4105,17 +4118,18 @@ void GCS_MAVLINK::handle_common_vision_position_estimate_data(const uint64_t use
                                                               const float yaw,
                                                               const float covariance[21],
                                                               const uint8_t reset_counter,
-                                                              const uint16_t payload_size)
+                                                              const uint16_t payload_size,
+                                                              const uint8_t src_compid)
 {
-    float posErr = 0;
-    float angErr = 0;
-    // correct offboard timestamp to be in local ms since boot
-    uint32_t timestamp_ms = correct_offboard_timestamp_usec_to_ms(usec, payload_size);
-
-    AP_VisualOdom *visual_odom = AP::visualodom();
+    AP_VisualOdom *visual_odom = select_visual_odom_for_compid(src_compid);
     if (visual_odom == nullptr) {
         return;
     }
+
+    float posErr = 0;
+    float angErr = 0;
+    // correct offboard timestamp to be in local ms since boot (per-instance jitter filter)
+    uint32_t timestamp_ms = correct_offboard_timestamp_usec_to_ms_inst(visual_odom->get_instance(), usec, payload_size);
 
     if (!isnan(covariance[0])) {
         posErr = sqrtf(covariance[0]+covariance[6]+covariance[11]);
@@ -4130,13 +4144,13 @@ void GCS_MAVLINK::handle_att_pos_mocap(const mavlink_message_t &msg)
     mavlink_att_pos_mocap_t m;
     mavlink_msg_att_pos_mocap_decode(&msg, &m);
 
-    // correct offboard timestamp to be in local ms since boot
-    uint32_t timestamp_ms = correct_offboard_timestamp_usec_to_ms(m.time_usec, PAYLOAD_SIZE(chan, ATT_POS_MOCAP));
-   
-    AP_VisualOdom *visual_odom = AP::visualodom();
+    AP_VisualOdom *visual_odom = select_visual_odom_for_compid(msg.compid);
     if (visual_odom == nullptr) {
         return;
     }
+
+    // correct offboard timestamp to be in local ms since boot (per-instance jitter filter)
+    uint32_t timestamp_ms = correct_offboard_timestamp_usec_to_ms_inst(visual_odom->get_instance(), m.time_usec, PAYLOAD_SIZE(chan, ATT_POS_MOCAP));
 
     float posErr = 0;
     float angErr = 0;
@@ -4151,14 +4165,14 @@ void GCS_MAVLINK::handle_att_pos_mocap(const mavlink_message_t &msg)
 
 void GCS_MAVLINK::handle_vision_speed_estimate(const mavlink_message_t &msg)
 {
-    AP_VisualOdom *visual_odom = AP::visualodom();
+    AP_VisualOdom *visual_odom = select_visual_odom_for_compid(msg.compid);
     if (visual_odom == nullptr) {
         return;
     }
     mavlink_vision_speed_estimate_t m;
     mavlink_msg_vision_speed_estimate_decode(&msg, &m);
     const Vector3f vel = {m.x, m.y, m.z};
-    uint32_t timestamp_ms = correct_offboard_timestamp_usec_to_ms(m.usec, PAYLOAD_SIZE(chan, VISION_SPEED_ESTIMATE));
+    uint32_t timestamp_ms = correct_offboard_timestamp_usec_to_ms_inst(visual_odom->get_instance(), m.usec, PAYLOAD_SIZE(chan, VISION_SPEED_ESTIMATE));
     float vel_err = 0;
     if (!isnan(m.covariance[0])) {
         vel_err = sqrtf(m.covariance[0]+m.covariance[4]+m.covariance[8]);
@@ -7488,6 +7502,11 @@ bool GCS_MAVLINK::get_default_interval_for_ap_message(const ap_message id, uint1
  */
 uint32_t GCS_MAVLINK::correct_offboard_timestamp_usec_to_ms(uint64_t offboard_usec, uint16_t payload_size)
 {
+    return correct_offboard_timestamp_usec_to_ms_inst(0, offboard_usec, payload_size);
+}
+
+uint32_t GCS_MAVLINK::correct_offboard_timestamp_usec_to_ms_inst(uint8_t inst, uint64_t offboard_usec, uint16_t payload_size)
+{
     uint64_t local_us;
     // if the HAL supports it then constrain the latest possible time
     // the packet could have been sent by the uart receive time and
@@ -7498,7 +7517,8 @@ uint32_t GCS_MAVLINK::correct_offboard_timestamp_usec_to_ms(uint64_t offboard_us
     } else {
         local_us = AP_HAL::micros64();
     }
-    uint64_t corrected_us = lag_correction.correct_offboard_timestamp_usec(offboard_usec, local_us);
+    JitterCorrection &jc = (inst == 1) ? lag_correction_lio2 : lag_correction;
+    uint64_t corrected_us = jc.correct_offboard_timestamp_usec(offboard_usec, local_us);
 
     return corrected_us / 1000U;
 }

@@ -6,7 +6,9 @@
 #define LOG_IDS_FROM_VISUALODOM \
     LOG_VISUALODOM_MSG, \
     LOG_VISUALPOS_MSG, \
-    LOG_VISUALVEL_MSG
+    LOG_VISUALVEL_MSG, \
+    LOG_LIOPOS_MSG, \
+    LOG_LIOVEL_MSG
 
 // @LoggerMessage: VISO
 // @Description: Visual Odometry
@@ -99,7 +101,11 @@ struct PACKED log_VisualVelocity {
     { LOG_VISUALPOS_MSG, sizeof(log_VisualPosition), \
       "VISP", "QQIffffffffBBb", "TimeUS,RTimeUS,CTimeMS,PX,PY,PZ,R,P,Y,PErr,AErr,Rst,Ign,Q", "sssmmmddhmd--%", "FFC00000000--0" }, \
     { LOG_VISUALVEL_MSG, sizeof(log_VisualVelocity), \
-      "VISV", "QQIffffBBb", "TimeUS,RTimeUS,CTimeMS,VX,VY,VZ,VErr,Rst,Ign,Q", "sssnnnn--%", "FFC0000--0" },
+      "VISV", "QQIffffBBb", "TimeUS,RTimeUS,CTimeMS,VX,VY,VZ,VErr,Rst,Ign,Q", "sssnnnn--%", "FFC0000--0" }, \
+    { LOG_LIOPOS_MSG, sizeof(log_VisualPosition), \
+      "LIOP", "QQIffffffffBBb", "TimeUS,RTimeUS,CTimeMS,PX,PY,PZ,R,P,Y,PErr,AErr,Rst,Ign,Q", "sssmmmddhmd--%", "FFC00000000--0" }, \
+    { LOG_LIOVEL_MSG, sizeof(log_VisualVelocity), \
+      "LIOV", "QQIffffBBb", "TimeUS,RTimeUS,CTimeMS,VX,VY,VZ,VErr,Rst,Ign,Q", "sssnnnn--%", "FFC0000--0" },
 #else
 #define LOG_STRUCTURE_FROM_VISUALODOM
 #endif

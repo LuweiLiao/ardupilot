@@ -501,19 +501,24 @@ void NavEKF3_core::setAidingMode()
 #endif  // EK3_FEATURE_BEACON_FUSION
 #if EK3_FEATURE_EXTERNAL_NAV
             } else if (readyToUseExtNav()) {
-                // we are commencing aiding using external nav
-                posResetSource = resetDataSource::EXTNAV;
-                GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF3 IMU%u is using external nav data",(unsigned)imu_index);
-                GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF3 IMU%u initial pos NED = %3.1f,%3.1f,%3.1f (m)",(unsigned)imu_index,(double)extNav.dataDelayed.pos.x,(double)extNav.dataDelayed.pos.y,(double)extNav.dataDelayed.pos.z);
-                if (extNav.useVel) {
-                    velResetSource = resetDataSource::EXTNAV;
-                    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF3 IMU%u initial vel NED = %3.1f,%3.1f,%3.1f (m/s)",(unsigned)imu_index,(double)extNav.velDelayed.vel.x,(double)extNav.velDelayed.vel.y,(double)extNav.velDelayed.vel.z);
-                }
-                // handle height reset as special case
-                if (frontend->sources.getPosZSource(core_index) == AP_NavEKF_Source::SourceZ::EXTNAV) {
-                    hgtMea = -extNav.dataDelayed.pos.z;
-                    posDownObsNoise = sq(constrain_ftype(extNav.dataDelayed.posErr, 0.1f, 10.0f));
-                    ResetHeight();
+                // we are commencing aiding using external nav (VISO or LIO2)
+                const int8_t idx = extNavIdx(frontend->sources.getPosXYSource(core_index));
+                if (idx >= 0) {
+                    const resetDataSource src = (idx == 1) ? resetDataSource::LIO2 : resetDataSource::EXTNAV;
+                    posResetSource = src;
+                    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF3 IMU%u is using %s data", (unsigned)imu_index, (idx == 1) ? "LIO2" : "external nav");
+                    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF3 IMU%u initial pos NED = %3.1f,%3.1f,%3.1f (m)",(unsigned)imu_index,(double)extNav[idx].dataDelayed.pos.x,(double)extNav[idx].dataDelayed.pos.y,(double)extNav[idx].dataDelayed.pos.z);
+                    if (extNav[idx].useVel) {
+                        velResetSource = src;
+                        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF3 IMU%u initial vel NED = %3.1f,%3.1f,%3.1f (m/s)",(unsigned)imu_index,(double)extNav[idx].velDelayed.vel.x,(double)extNav[idx].velDelayed.vel.y,(double)extNav[idx].velDelayed.vel.z);
+                    }
+                    // handle height reset as special case
+                    const int8_t hgtIdx = extNavIdx(frontend->sources.getPosZSource(core_index));
+                    if (hgtIdx >= 0 && extNav[hgtIdx].dataToFuse) {
+                        hgtMea = -extNav[hgtIdx].dataDelayed.pos.z;
+                        posDownObsNoise = sq(constrain_ftype(extNav[hgtIdx].dataDelayed.posErr, 0.1f, 10.0f));
+                        ResetHeight();
+                    }
                 }
 #endif // EK3_FEATURE_EXTERNAL_NAV
             }
@@ -651,11 +656,12 @@ bool NavEKF3_core::readyToUseRangeBeacon(void) const
 bool NavEKF3_core::readyToUseExtNav(void) const
 {
 #if EK3_FEATURE_EXTERNAL_NAV
-    if (frontend->sources.getPosXYSource(core_index) != AP_NavEKF_Source::SourceXY::EXTNAV) {
+    const int8_t idx = extNavIdx(frontend->sources.getPosXYSource(core_index));
+    if (idx < 0) {
         return false;
     }
 
-    return tiltAlignComplete && extNav.dataToFuse;
+    return tiltAlignComplete && extNav[idx].dataToFuse;
 #else
     return false;
 #endif // EK3_FEATURE_EXTERNAL_NAV
@@ -685,7 +691,8 @@ bool NavEKF3_core::recentYawFusion(void) const
         return true;
     }
 #if EK3_FEATURE_EXTERNAL_NAV
-    if (extNav.lastYawFuseTime_ms != 0 && imuSampleTime_ms - extNav.lastYawFuseTime_ms < 5000) {
+    const int8_t yawIdx = extNavIdx(yaw_source_last);
+    if (yawIdx >= 0 && extNav[yawIdx].lastYawFuseTime_ms != 0 && imuSampleTime_ms - extNav[yawIdx].lastYawFuseTime_ms < 5000) {
         return true;
     }
 #endif
@@ -696,8 +703,9 @@ bool NavEKF3_core::recentYawFusion(void) const
 bool NavEKF3_core::using_noncompass_for_yaw(void) const
 {
 #if EK3_FEATURE_EXTERNAL_NAV
-    if (yaw_source_last == AP_NavEKF_Source::SourceYaw::EXTNAV) {
-        return ((imuSampleTime_ms - extNav.lastYawUseTime_ms < 5000) || (imuSampleTime_ms - lastSynthYawTime_ms < 5000));
+    const int8_t yawIdx = extNavIdx(yaw_source_last);
+    if (yawIdx >= 0) {
+        return ((imuSampleTime_ms - extNav[yawIdx].lastYawUseTime_ms < 5000) || (imuSampleTime_ms - lastSynthYawTime_ms < 5000));
     }
 #endif
     if (yaw_source_last == AP_NavEKF_Source::SourceYaw::GPS || yaw_source_last == AP_NavEKF_Source::SourceYaw::GPS_COMPASS_FALLBACK ||
@@ -711,8 +719,9 @@ bool NavEKF3_core::using_noncompass_for_yaw(void) const
 bool NavEKF3_core::using_extnav_for_yaw() const
 {
 #if EK3_FEATURE_EXTERNAL_NAV
-    if (yaw_source_last == AP_NavEKF_Source::SourceYaw::EXTNAV) {
-        return ((imuSampleTime_ms - extNav.lastYawUseTime_ms < 5000) || (imuSampleTime_ms - lastSynthYawTime_ms < 5000));
+    const int8_t yawIdx = extNavIdx(yaw_source_last);
+    if (yawIdx >= 0) {
+        return ((imuSampleTime_ms - extNav[yawIdx].lastYawUseTime_ms < 5000) || (imuSampleTime_ms - lastSynthYawTime_ms < 5000));
     }
 #endif
     return false;
@@ -800,7 +809,7 @@ void NavEKF3_core::checkGyroCalStatus(void)
     const ftype delAngBiasVarMax = sq(radians(0.15 * dtEkfAvg));
     if (!recentYawFusion() ||
         (!use_compass() && (yaw_source_last != AP_NavEKF_Source::SourceYaw::GPS) && (yaw_source_last != AP_NavEKF_Source::SourceYaw::GPS_COMPASS_FALLBACK) &&
-         (yaw_source_last != AP_NavEKF_Source::SourceYaw::EXTNAV))) {
+         !isExtNavYaw(yaw_source_last))) {
         // rotate the variances into earth frame and evaluate horizontal terms only as yaw component is poorly observable without a yaw reference
         // which can make this check fail. A configured yaw source that is not being fused is no reference either
         const Vector3F delAngBiasVarVec { P[10][10], P[11][11], P[12][12] };
@@ -824,7 +833,9 @@ void  NavEKF3_core::updateFilterStatus(void)
     bool doingFlowNav = (PV_AidingMode != AID_NONE) && flowDataValid;
     bool doingWindRelNav = (!tasTimeout && assume_zero_sideslip()) || !dragTimeout;
     bool doingNormalGpsNav = !posTimeout && (PV_AidingMode == AID_ABSOLUTE);
-    bool someVertRefData = (!velTimeout && (useGpsVertVel || extNav.useVel)) || !hgtTimeout;
+    const int8_t vzIdx = getActiveExtNavVelZIdx();
+    const bool extNavUseVel = (vzIdx >= 0 && extNav[vzIdx].useVel);
+    bool someVertRefData = (!velTimeout && (useGpsVertVel || extNavUseVel)) || !hgtTimeout;
     bool someHorizRefData = !(velTimeout && posTimeout && tasTimeout && dragTimeout) || doingFlowNav || doingBodyVelNav;
     bool filterHealthy = healthy() && tiltAlignComplete && (yawAlignComplete || (!use_compass() && (PV_AidingMode != AID_ABSOLUTE)));
 

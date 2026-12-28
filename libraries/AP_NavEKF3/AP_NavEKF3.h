@@ -267,6 +267,11 @@ public:
     */
     void writeExtNavVelData(const Vector3f &vel, float err, uint32_t timeStamp_ms, uint16_t delay_ms);
 
+    // Write position/attitude/velocity data from secondary LIO2 external navigation system
+    void writeExtNav2Data(const Vector3f &pos, const Quaternion &quat, float posErr, float angErr, uint32_t timeStamp_ms, uint16_t delay_ms, uint32_t resetTime_ms);
+    void writeExtNav2VelData(const Vector3f &vel, float err, uint32_t timeStamp_ms, uint16_t delay_ms);
+    bool ext_nav_active(uint8_t inst) const;
+
     /*
      * Write terrain altitude (derived from SRTM) in meters above the origin
      * only used by optical flow when out of rangefinder range

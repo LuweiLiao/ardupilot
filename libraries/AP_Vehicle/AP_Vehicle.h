@@ -447,7 +447,8 @@ protected:
 #endif
 
 #if HAL_VISUALODOM_ENABLED
-    AP_VisualOdom visual_odom;
+    AP_VisualOdom visual_odom{0};
+    AP_VisualOdom lio2_odom{1};
 #endif
 
 #if HAL_WITH_ESC_TELEM

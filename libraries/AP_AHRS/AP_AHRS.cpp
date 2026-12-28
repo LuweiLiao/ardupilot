@@ -1496,6 +1496,29 @@ void AP_AHRS::writeExtNavVelData(const Vector3f &vel, float err, uint32_t timeSt
 #endif
 }
 
+void AP_AHRS::writeExtNav2Data(const Vector3f &pos, const Quaternion &quat, float posErr, float angErr, uint32_t timeStamp_ms, uint16_t delay_ms, uint32_t resetTime_ms)
+{
+#if HAL_NAVEKF3_AVAILABLE
+    ekf3.EKF3.writeExtNav2Data(pos, quat, posErr, angErr, timeStamp_ms, delay_ms, resetTime_ms);
+#endif
+}
+
+void AP_AHRS::writeExtNav2VelData(const Vector3f &vel, float err, uint32_t timeStamp_ms, uint16_t delay_ms)
+{
+#if HAL_NAVEKF3_AVAILABLE
+    ekf3.EKF3.writeExtNav2VelData(vel, err, timeStamp_ms, delay_ms);
+#endif
+}
+
+bool AP_AHRS::ext_nav_active(uint8_t inst) const
+{
+#if HAL_NAVEKF3_AVAILABLE
+    return ekf3.EKF3.ext_nav_active(inst);
+#else
+    return inst == 0;
+#endif
+}
+
 // set the terrain SRTM altitude in meters above sea level
 // only used by optical flow when out of rangefinder range
 // Write terrain (derived from SRTM) altitude in meters above sea level

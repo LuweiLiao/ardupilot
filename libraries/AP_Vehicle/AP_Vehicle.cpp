@@ -312,6 +312,12 @@ const AP_Param::GroupInfo AP_Vehicle::var_info[] = {
     AP_SUBGROUPINFO(vesc_can, "VESC_", 35, AP_Vehicle, AP_VESC_CAN),
 #endif
 
+#if HAL_VISUALODOM_ENABLED
+    // @Group: LIO2
+    // @Path: ../AP_VisualOdom/AP_VisualOdom.cpp
+    AP_SUBGROUPINFO(lio2_odom, "LIO2", 36, AP_Vehicle, AP_VisualOdom),
+#endif
+
     AP_GROUPEND
 };
 
@@ -504,8 +510,9 @@ void AP_Vehicle::setup()
     hott_telem.init();
 #endif
 #if HAL_VISUALODOM_ENABLED
-    // init library used for visual position estimation
+    // init primary visual odom (VISO) and secondary LIO2 external nav
     visual_odom.init();
+    lio2_odom.init();
 #endif
 
 #if AP_VIDEOTX_ENABLED

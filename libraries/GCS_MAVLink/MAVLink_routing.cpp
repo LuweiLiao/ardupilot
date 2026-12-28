@@ -135,8 +135,10 @@ bool MAVLink_routing::check_and_forward(uint8_t framing_status,
     learn_route(in_link, msg);
 
     if (msg.msgid == MAVLINK_MSG_ID_RADIO ||
-        msg.msgid == MAVLINK_MSG_ID_RADIO_STATUS) {
-        // don't forward RADIO packets
+        msg.msgid == MAVLINK_MSG_ID_RADIO_STATUS ||
+        msg.msgid == MAVLINK_MSG_ID_VISION_POSITION_ESTIMATE ||
+        msg.msgid == MAVLINK_MSG_ID_VISION_SPEED_ESTIMATE) {
+        // don't forward RADIO or high-rate external nav feeds onto GCS/radio links
         return true;
     }
 

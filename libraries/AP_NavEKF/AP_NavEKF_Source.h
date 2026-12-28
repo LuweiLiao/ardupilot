@@ -22,7 +22,8 @@ public:
         BEACON = 4,
         OPTFLOW = 5,
         EXTNAV = 6,
-        WHEEL_ENCODER = 7
+        WHEEL_ENCODER = 7,
+        LIO2 = 9
     };
 
     enum class SourceZ : uint8_t {
@@ -32,8 +33,9 @@ public:
         GPS = 3,
         BEACON = 4,
         // OPTFLOW = 5 (not applicable, optical flow can be used for terrain alt but not relative or absolute alt)
-        EXTNAV = 6
+        EXTNAV = 6,
         // WHEEL_ENCODER = 7 (not applicable)
+        LIO2 = 9
     };
 
     enum class SourceYaw : uint8_t {
@@ -42,7 +44,8 @@ public:
         GPS = 2,
         GPS_COMPASS_FALLBACK = 3,
         EXTNAV = 6,
-        GSF = 8
+        GSF = 8,
+        LIO2 = 9
     };
 
     // enum for OPTIONS parameter
@@ -115,8 +118,10 @@ public:
     // requires_position should be true if horizontal position configuration should be checked
     bool pre_arm_check(bool requires_position, char *failure_msg, uint8_t failure_msg_len) const;
 
-    // return true if ext nav is enabled on any source
+    // return true if ext nav (VISO or LIO2) is enabled on any source
     bool ext_nav_enabled(void) const;
+    bool ext_nav_inst_enabled(uint8_t inst) const;
+    bool ext_nav_active(uint8_t inst, uint8_t num_cores = 0) const;
 
     // return true if GPS yaw is enabled on any source
     bool gps_yaw_enabled(void) const;

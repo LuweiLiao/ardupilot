@@ -27,35 +27,35 @@ const AP_Param::GroupInfo AP_NavEKF_Source::var_info[] = {
     // @Param: 1_POSXY
     // @DisplayName: Position Horizontal Source (Primary)
     // @Description: Position Horizontal Source (Primary)
-    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav
+    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("1_POSXY", 1, AP_NavEKF_Source, _source_set[0].posxy, (int8_t)AP_NavEKF_Source::SourceXY::GPS),
 
     // @Param: 1_VELXY
     // @DisplayName: Velocity Horizontal Source
     // @Description: Velocity Horizontal Source
-    // @Values: 0:None, 3:GPS, 4:Beacon, 5:OpticalFlow, 6:ExternalNav, 7:WheelEncoder
+    // @Values: 0:None, 3:GPS, 4:Beacon, 5:OpticalFlow, 6:ExternalNav, 7:WheelEncoder, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("1_VELXY", 2, AP_NavEKF_Source, _source_set[0].velxy, (int8_t)AP_NavEKF_Source::SourceXY::GPS),
 
     // @Param: 1_POSZ
     // @DisplayName: Position Vertical Source
     // @Description: Position Vertical Source
-    // @Values: 0:None, 1:Baro, 2:RangeFinder, 3:GPS, 4:Beacon, 6:ExternalNav
+    // @Values: 0:None, 1:Baro, 2:RangeFinder, 3:GPS, 4:Beacon, 6:ExternalNav, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("1_POSZ", 3, AP_NavEKF_Source, _source_set[0].posz, (int8_t)AP_NavEKF_Source::SourceZ::BARO),
 
     // @Param: 1_VELZ
     // @DisplayName: Velocity Vertical Source
     // @Description: Velocity Vertical Source
-    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav
+    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("1_VELZ", 4, AP_NavEKF_Source, _source_set[0].velz, (int8_t)AP_NavEKF_Source::SourceZ::GPS),
 
     // @Param: 1_YAW
     // @DisplayName: Yaw Source
     // @Description: Yaw Source
-    // @Values: 0:None, 1:Compass, 2:GPS, 3:GPS with Compass Fallback, 6:ExternalNav, 8:GSF
+    // @Values: 0:None, 1:Compass, 2:GPS, 3:GPS with Compass Fallback, 6:ExternalNav, 8:GSF, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("1_YAW", 5, AP_NavEKF_Source, _source_set[0].yaw, (int8_t)AP_NavEKF_Source::SourceYaw::COMPASS),
 
@@ -63,35 +63,35 @@ const AP_Param::GroupInfo AP_NavEKF_Source::var_info[] = {
     // @Param: 2_POSXY
     // @DisplayName: Position Horizontal Source (Secondary)
     // @Description: Position Horizontal Source (Secondary)
-    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav
+    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("2_POSXY", 6, AP_NavEKF_Source, _source_set[1].posxy, (int8_t)AP_NavEKF_Source::SourceXY::NONE),
 
     // @Param: 2_VELXY
     // @DisplayName: Velocity Horizontal Source (Secondary)
     // @Description: Velocity Horizontal Source (Secondary)
-    // @Values: 0:None, 3:GPS, 4:Beacon, 5:OpticalFlow, 6:ExternalNav, 7:WheelEncoder
+    // @Values: 0:None, 3:GPS, 4:Beacon, 5:OpticalFlow, 6:ExternalNav, 7:WheelEncoder, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("2_VELXY", 7, AP_NavEKF_Source, _source_set[1].velxy, (int8_t)AP_NavEKF_Source::SourceXY::NONE),
 
     // @Param: 2_POSZ
     // @DisplayName: Position Vertical Source (Secondary)
     // @Description: Position Vertical Source (Secondary)
-    // @Values: 0:None, 1:Baro, 2:RangeFinder, 3:GPS, 4:Beacon, 6:ExternalNav
+    // @Values: 0:None, 1:Baro, 2:RangeFinder, 3:GPS, 4:Beacon, 6:ExternalNav, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("2_POSZ", 8, AP_NavEKF_Source, _source_set[1].posz, (int8_t)AP_NavEKF_Source::SourceZ::BARO),
 
     // @Param: 2_VELZ
     // @DisplayName: Velocity Vertical Source (Secondary)
     // @Description: Velocity Vertical Source (Secondary)
-    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav
+    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("2_VELZ", 9, AP_NavEKF_Source, _source_set[1].velz, (int8_t)AP_NavEKF_Source::SourceZ::NONE),
 
     // @Param: 2_YAW
     // @DisplayName: Yaw Source (Secondary)
     // @Description: Yaw Source (Secondary)
-    // @Values: 0:None, 1:Compass, 2:GPS, 3:GPS with Compass Fallback, 6:ExternalNav, 8:GSF
+    // @Values: 0:None, 1:Compass, 2:GPS, 3:GPS with Compass Fallback, 6:ExternalNav, 8:GSF, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("2_YAW", 10, AP_NavEKF_Source, _source_set[1].yaw, (int8_t)AP_NavEKF_Source::SourceYaw::NONE),
 #endif
@@ -100,35 +100,35 @@ const AP_Param::GroupInfo AP_NavEKF_Source::var_info[] = {
     // @Param: 3_POSXY
     // @DisplayName: Position Horizontal Source (Tertiary)
     // @Description: Position Horizontal Source (Tertiary)
-    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav
+    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("3_POSXY", 11, AP_NavEKF_Source, _source_set[2].posxy, (int8_t)AP_NavEKF_Source::SourceXY::NONE),
 
     // @Param: 3_VELXY
     // @DisplayName: Velocity Horizontal Source (Tertiary)
     // @Description: Velocity Horizontal Source (Tertiary)
-    // @Values: 0:None, 3:GPS, 4:Beacon, 5:OpticalFlow, 6:ExternalNav, 7:WheelEncoder
+    // @Values: 0:None, 3:GPS, 4:Beacon, 5:OpticalFlow, 6:ExternalNav, 7:WheelEncoder, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("3_VELXY", 12, AP_NavEKF_Source, _source_set[2].velxy, (int8_t)AP_NavEKF_Source::SourceXY::NONE),
 
     // @Param: 3_POSZ
     // @DisplayName: Position Vertical Source (Tertiary)
     // @Description: Position Vertical Source (Tertiary)
-    // @Values: 0:None, 1:Baro, 2:RangeFinder, 3:GPS, 4:Beacon, 6:ExternalNav
+    // @Values: 0:None, 1:Baro, 2:RangeFinder, 3:GPS, 4:Beacon, 6:ExternalNav, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("3_POSZ", 13, AP_NavEKF_Source, _source_set[2].posz, (int8_t)AP_NavEKF_Source::SourceZ::BARO),
 
     // @Param: 3_VELZ
     // @DisplayName: Velocity Vertical Source (Tertiary)
     // @Description: Velocity Vertical Source (Tertiary)
-    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav
+    // @Values: 0:None, 3:GPS, 4:Beacon, 6:ExternalNav, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("3_VELZ", 14, AP_NavEKF_Source, _source_set[2].velz, (int8_t)AP_NavEKF_Source::SourceZ::NONE),
 
     // @Param: 3_YAW
     // @DisplayName: Yaw Source (Tertiary)
     // @Description: Yaw Source (Tertiary)
-    // @Values: 0:None, 1:Compass, 2:GPS, 3:GPS with Compass Fallback, 6:ExternalNav, 8:GSF
+    // @Values: 0:None, 1:Compass, 2:GPS, 3:GPS with Compass Fallback, 6:ExternalNav, 8:GSF, 9:LIO2
     // @User: Advanced
     AP_GROUPINFO("3_YAW", 15, AP_NavEKF_Source, _source_set[2].yaw, (int8_t)AP_NavEKF_Source::SourceYaw::NONE),
 #endif
@@ -375,6 +375,7 @@ bool AP_NavEKF_Source::pre_arm_check(bool requires_position, char *failure_msg, 
     bool gps_required = false;
     bool rangefinder_required = false;
     bool visualodom_required = false;
+    bool lio2_required = false;
     bool optflow_required = false;
     bool wheelencoder_required = false;
 
@@ -394,6 +395,9 @@ bool AP_NavEKF_Source::pre_arm_check(bool requires_position, char *failure_msg, 
                 break;
             case SourceXY::EXTNAV:
                 visualodom_required = true;
+                break;
+            case SourceXY::LIO2:
+                lio2_required = true;
                 break;
             case SourceXY::OPTFLOW:
             case SourceXY::WHEEL_ENCODER:
@@ -415,6 +419,9 @@ bool AP_NavEKF_Source::pre_arm_check(bool requires_position, char *failure_msg, 
                 break;
             case SourceXY::EXTNAV:
                 visualodom_required = true;
+                break;
+            case SourceXY::LIO2:
+                lio2_required = true;
                 break;
             case SourceXY::WHEEL_ENCODER:
                 wheelencoder_required = true;
@@ -443,6 +450,9 @@ bool AP_NavEKF_Source::pre_arm_check(bool requires_position, char *failure_msg, 
             case SourceZ::EXTNAV:
                 visualodom_required = true;
                 break;
+            case SourceZ::LIO2:
+                lio2_required = true;
+                break;
             case SourceZ::NONE:
                 break;
             default:
@@ -460,6 +470,9 @@ bool AP_NavEKF_Source::pre_arm_check(bool requires_position, char *failure_msg, 
                 break;
             case SourceZ::EXTNAV:
                 visualodom_required = true;
+                break;
+            case SourceZ::LIO2:
+                lio2_required = true;
                 break;
             case SourceZ::BARO:
             case SourceZ::RANGEFINDER:
@@ -485,6 +498,9 @@ bool AP_NavEKF_Source::pre_arm_check(bool requires_position, char *failure_msg, 
             break;
         case SourceYaw::EXTNAV:
             visualodom_required = true;
+            break;
+        case SourceYaw::LIO2:
+            lio2_required = true;
             break;
         case SourceYaw::GSF:
             gps_required = true;
@@ -545,11 +561,23 @@ bool AP_NavEKF_Source::pre_arm_check(bool requires_position, char *failure_msg, 
     if (visualodom_required) {
         bool visualodom_available = false;
 #if HAL_VISUALODOM_ENABLED
-        auto *vo = AP::dal().visualodom();
+        auto *vo = AP::dal().visualodom(0);
         visualodom_available = vo && vo->enabled();
 #endif
         if (!visualodom_available) {
             hal.util->snprintf(failure_msg, failure_msg_len, ekf_requires_msg, "VisualOdom");
+            return false;
+        }
+    }
+
+    if (lio2_required) {
+        bool lio2_available = false;
+#if HAL_VISUALODOM_ENABLED
+        auto *vo2 = AP::dal().visualodom(1);
+        lio2_available = vo2 && vo2->enabled();
+#endif
+        if (!lio2_available) {
+            hal.util->snprintf(failure_msg, failure_msg_len, ekf_requires_msg, "LIO2");
             return false;
         }
     }
@@ -562,24 +590,40 @@ bool AP_NavEKF_Source::pre_arm_check(bool requires_position, char *failure_msg, 
     return true;
 }
 
-// return true if ext nav is enabled on any source
-bool AP_NavEKF_Source::ext_nav_enabled(void) const
+// return true if ext nav instance (0=EXTNAV, 1=LIO2) is enabled on any source
+bool AP_NavEKF_Source::ext_nav_inst_enabled(uint8_t inst) const
 {
+    const SourceXY xy_want = (inst == 1) ? SourceXY::LIO2 : SourceXY::EXTNAV;
+    const SourceZ z_want = (inst == 1) ? SourceZ::LIO2 : SourceZ::EXTNAV;
+    const SourceYaw yaw_want = (inst == 1) ? SourceYaw::LIO2 : SourceYaw::EXTNAV;
     for (uint8_t i=0; i<AP_NAKEKF_SOURCE_SET_MAX; i++) {
         const auto &src = _source_set[i];
-        if (src.posxy == SourceXY::EXTNAV) {
+        if (src.posxy == xy_want || src.posz == z_want ||
+            src.velxy == xy_want || src.velz == z_want ||
+            src.yaw == yaw_want) {
             return true;
         }
-        if (src.posz == SourceZ::EXTNAV) {
-            return true;
-        }
-        if (src.velxy == SourceXY::EXTNAV) {
-            return true;
-        }
-        if (src.velz == SourceZ::EXTNAV) {
-            return true;
-        }
-        if (src.yaw == SourceYaw::EXTNAV) {
+    }
+    return false;
+}
+
+// return true if ext nav (VISO or LIO2) is enabled on any source
+bool AP_NavEKF_Source::ext_nav_enabled(void) const
+{
+    return ext_nav_inst_enabled(0) || ext_nav_inst_enabled(1);
+}
+
+// return true if ext nav instance (0=EXTNAV, 1=LIO2) is active on any EKF core
+bool AP_NavEKF_Source::ext_nav_active(uint8_t inst, uint8_t num_cores) const
+{
+    const SourceXY xy_want = (inst == 1) ? SourceXY::LIO2 : SourceXY::EXTNAV;
+    const SourceZ z_want = (inst == 1) ? SourceZ::LIO2 : SourceZ::EXTNAV;
+    const SourceYaw yaw_want = (inst == 1) ? SourceYaw::LIO2 : SourceYaw::EXTNAV;
+    const uint8_t max_c = (num_cores > 0) ? MIN(num_cores, (uint8_t)MAX_EKF_CORES) : (uint8_t)MAX_EKF_CORES;
+    for (uint8_t c = 0; c < max_c; c++) {
+        if (getPosXYSource(c) == xy_want || getPosZSource(c) == z_want ||
+            getVelXYSource(c) == xy_want || getVelZSource(c) == z_want ||
+            getYawSource(c) == yaw_want) {
             return true;
         }
     }

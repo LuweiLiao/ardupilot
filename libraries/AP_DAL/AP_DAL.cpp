@@ -107,8 +107,10 @@ void AP_DAL::start_frame(AP_DAL::FrameType frametype)
     }
 #endif
 #if HAL_VISUALODOM_ENABLED
-    if (_visualodom) {
-        _visualodom->start_frame();
+    for (uint8_t i = 0; i < AP_VisualOdom::MAX_INSTANCES; i++) {
+        if (_visualodom[i]) {
+            _visualodom[i]->start_frame();
+        }
     }
 #endif
 
@@ -163,9 +165,11 @@ void AP_DAL::init_sensors(void)
 #endif
 
 #if HAL_VISUALODOM_ENABLED
-    auto *vodom = AP::visualodom();
-    if (vodom != nullptr && vodom->enabled()) {
-        alloc_failed |= (_visualodom = NEW_NOTHROW AP_DAL_VisualOdom) == nullptr;
+    for (uint8_t i = 0; i < AP_VisualOdom::MAX_INSTANCES; i++) {
+        auto *vodom = AP::visualodom(i);
+        if (vodom != nullptr && vodom->enabled()) {
+            alloc_failed |= (_visualodom[i] = NEW_NOTHROW AP_DAL_VisualOdom(i)) == nullptr;
+        }
     }
 #endif
 

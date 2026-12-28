@@ -360,7 +360,7 @@ void NavEKF3_core::SelectMagFusion()
         (!use_compass() &&
          yaw_source_last != AP_NavEKF_Source::SourceYaw::GPS &&
          yaw_source_last != AP_NavEKF_Source::SourceYaw::GPS_COMPASS_FALLBACK &&
-         yaw_source_last != AP_NavEKF_Source::SourceYaw::EXTNAV)) {
+         !isExtNavYaw(yaw_source_last))) {
 
         if ((!yawAlignComplete || yaw_source_reset) && ((yaw_source_last != AP_NavEKF_Source::SourceYaw::GSF) || (EKFGSF_yaw_valid_count >= GSF_YAW_VALID_HISTORY_THRESHOLD))) {
             realignYawGPS(false);
@@ -486,20 +486,27 @@ void NavEKF3_core::SelectMagFusion()
     }
 
 #if EK3_FEATURE_EXTERNAL_NAV
-    // Handle case where we are using an external nav for yaw
-    const bool extNavYawDataToFuse = extNav.storedYawAng.recall(extNav.yawAngDataDelayed, imuDataDelayed.time_ms);
-    if (yaw_source_last == AP_NavEKF_Source::SourceYaw::EXTNAV) {
-        if (extNavYawDataToFuse) {
+    // Handle case where we are using an external nav (VISO or LIO2) for yaw
+    bool extNavYawDataToFuse[EXTNAV_MAX_INSTANCES] {};
+    for (uint8_t idx = 0; idx < EXTNAV_MAX_INSTANCES; idx++) {
+        if (extNav[idx].buffersAllocated) {
+            extNavYawDataToFuse[idx] = extNav[idx].storedYawAng.recall(extNav[idx].yawAngDataDelayed, imuDataDelayed.time_ms);
+        }
+    }
+    const int8_t yawIdx = extNavIdx(yaw_source_last);
+    if (yawIdx >= 0) {
+        if (extNavYawDataToFuse[yawIdx]) {
             if (tiltAlignComplete && (!yawAlignComplete || yaw_source_reset)) {
-                alignYawAngle(extNav.yawAngDataDelayed);
+                alignYawAngle(extNav[yawIdx].yawAngDataDelayed);
                 yaw_source_reset = false;
-                extNav.lastYawFuseTime_ms = imuSampleTime_ms;
+                extNav[yawIdx].lastYawFuseTime_ms = imuSampleTime_ms;
             } else if (tiltAlignComplete && yawAlignComplete) {
-                if (fuseEulerYaw(yawFusionMethod::EXTNAV) && !faultStatus.bad_yaw) {
-                    extNav.lastYawFuseTime_ms = imuSampleTime_ms;
+                const yawFusionMethod method = (yawIdx == 1) ? yawFusionMethod::LIO2 : yawFusionMethod::EXTNAV;
+                if (fuseEulerYaw(method) && !faultStatus.bad_yaw) {
+                    extNav[yawIdx].lastYawFuseTime_ms = imuSampleTime_ms;
                 }
             }
-            extNav.lastYawUseTime_ms = imuSampleTime_ms;
+            extNav[yawIdx].lastYawUseTime_ms = imuSampleTime_ms;
         } else if (tiltAlignComplete && !yawAlignComplete) {
             // External yaw sources can take significant time to start providing yaw data so
             // while waiting, fuse a 'fake' yaw observation at 7Hz to keep the filter stable
@@ -999,7 +1006,10 @@ bool NavEKF3_core::fuseEulerYaw(yawFusionMethod method)
 
 #if EK3_FEATURE_EXTERNAL_NAV
     case yawFusionMethod::EXTNAV:
-        R_YAW = sq(MAX(extNav.yawAngDataDelayed.yawAngErr, 0.05f));
+        R_YAW = sq(MAX(extNav[0].yawAngDataDelayed.yawAngErr, 0.05f));
+        break;
+    case yawFusionMethod::LIO2:
+        R_YAW = sq(MAX(extNav[1].yawAngDataDelayed.yawAngErr, 0.05f));
         break;
 #endif
     }
@@ -1025,7 +1035,10 @@ bool NavEKF3_core::fuseEulerYaw(yawFusionMethod method)
 
 #if EK3_FEATURE_EXTERNAL_NAV
     case yawFusionMethod::EXTNAV:
-        order = extNav.yawAngDataDelayed.order;
+        order = extNav[0].yawAngDataDelayed.order;
+        break;
+    case yawFusionMethod::LIO2:
+        order = extNav[1].yawAngDataDelayed.order;
         break;
 #endif
     }
@@ -1186,7 +1199,10 @@ bool NavEKF3_core::fuseEulerYaw(yawFusionMethod method)
 
 #if EK3_FEATURE_EXTERNAL_NAV
     case yawFusionMethod::EXTNAV:
-        innovYaw = wrap_PI(yawAngPredicted - extNav.yawAngDataDelayed.yawAng);
+        innovYaw = wrap_PI(yawAngPredicted - extNav[0].yawAngDataDelayed.yawAng);
+        break;
+    case yawFusionMethod::LIO2:
+        innovYaw = wrap_PI(yawAngPredicted - extNav[1].yawAngDataDelayed.yawAng);
         break;
 #endif
     }

@@ -27,6 +27,9 @@ void NavEKF3_core::ResetVelocity(resetDataSource velResetSource)
         case AP_NavEKF_Source::SourceXY::EXTNAV:
             velResetSource = resetDataSource::EXTNAV;
             break;
+        case AP_NavEKF_Source::SourceXY::LIO2:
+            velResetSource = resetDataSource::LIO2;
+            break;
         case AP_NavEKF_Source::SourceXY::NONE:
         case AP_NavEKF_Source::SourceXY::OPTFLOW:
         case AP_NavEKF_Source::SourceXY::WHEEL_ENCODER:
@@ -53,12 +56,17 @@ void NavEKF3_core::ResetVelocity(resetDataSource velResetSource)
             // set the variances using the reported GPS speed accuracy
             Pmut[5][5] = Pmut[4][4] = sq(MAX(frontend->_gpsHorizVelNoise,gpsSpdAccuracy));
 #if EK3_FEATURE_EXTERNAL_NAV
-        } else if ((imuSampleTime_ms - extNav.velMeasTime_ms < 250) && (velResetSource == resetDataSource::DEFAULT || velResetSource == resetDataSource::EXTNAV)) {
+        } else if ((imuSampleTime_ms - extNav[0].velMeasTime_ms < 250) && (velResetSource == resetDataSource::DEFAULT || velResetSource == resetDataSource::EXTNAV)) {
             // use external nav data as the 2nd preference
             // already corrected for sensor position
-            stateStruct.velocity.x = extNav.velDelayed.vel.x;
-            stateStruct.velocity.y = extNav.velDelayed.vel.y;
-            Pmut[5][5] = Pmut[4][4] = sq(extNav.velDelayed.err);
+            stateStruct.velocity.x = extNav[0].velDelayed.vel.x;
+            stateStruct.velocity.y = extNav[0].velDelayed.vel.y;
+            Pmut[5][5] = Pmut[4][4] = sq(extNav[0].velDelayed.err);
+        } else if ((imuSampleTime_ms - extNav[1].velMeasTime_ms < 250) && (velResetSource == resetDataSource::DEFAULT || velResetSource == resetDataSource::LIO2)) {
+            // use LIO2 external nav velocity data
+            stateStruct.velocity.x = extNav[1].velDelayed.vel.x;
+            stateStruct.velocity.y = extNav[1].velDelayed.vel.y;
+            Pmut[5][5] = Pmut[4][4] = sq(extNav[1].velDelayed.err);
 #endif // EK3_FEATURE_EXTERNAL_NAV
         } else {
             stateStruct.velocity.x  = 0.0f;
@@ -95,6 +103,9 @@ void NavEKF3_core::ResetPosition(resetDataSource posResetSource)
             break;
         case AP_NavEKF_Source::SourceXY::EXTNAV:
             posResetSource = resetDataSource::EXTNAV;
+            break;
+        case AP_NavEKF_Source::SourceXY::LIO2:
+            posResetSource = resetDataSource::LIO2;
             break;
         case AP_NavEKF_Source::SourceXY::NONE:
         case AP_NavEKF_Source::SourceXY::OPTFLOW:
@@ -144,12 +155,17 @@ void NavEKF3_core::ResetPosition(resetDataSource posResetSource)
             Pmut[8][8] = rngBcn.receiverPosCov[1][1];
 #endif
 #if EK3_FEATURE_EXTERNAL_NAV
-        } else if ((imuSampleTime_ms - extNav.dataDelayed.time_ms < 250) && (posResetSource == resetDataSource::DEFAULT || posResetSource == resetDataSource::EXTNAV)) {
+        } else if ((imuSampleTime_ms - extNav[0].dataDelayed.time_ms < 250) && (posResetSource == resetDataSource::DEFAULT || posResetSource == resetDataSource::EXTNAV)) {
             // use external nav data as the third preference
-            stateStruct.position.x = extNav.dataDelayed.pos.x;
-            stateStruct.position.y = extNav.dataDelayed.pos.y;
+            stateStruct.position.x = extNav[0].dataDelayed.pos.x;
+            stateStruct.position.y = extNav[0].dataDelayed.pos.y;
             // set the variances as received from external nav system data
-            Pmut[7][7] = Pmut[8][8] = sq(extNav.dataDelayed.posErr);
+            Pmut[7][7] = Pmut[8][8] = sq(extNav[0].dataDelayed.posErr);
+        } else if ((imuSampleTime_ms - extNav[1].dataDelayed.time_ms < 250) && (posResetSource == resetDataSource::DEFAULT || posResetSource == resetDataSource::LIO2)) {
+            // use LIO2 external nav data
+            stateStruct.position.x = extNav[1].dataDelayed.pos.x;
+            stateStruct.position.y = extNav[1].dataDelayed.pos.y;
+            Pmut[7][7] = Pmut[8][8] = sq(extNav[1].dataDelayed.posErr);
 #endif // EK3_FEATURE_EXTERNAL_NAV
         }
     }
@@ -317,8 +333,8 @@ void NavEKF3_core::ResetHeight(void)
         (imuSampleTime_ms - gpsDataDelayed.time_ms < 500)) {
         stateStruct.velocity.z =  gpsDataNew.vel.z;
 #if EK3_FEATURE_EXTERNAL_NAV
-    } else if (inFlight && extNav.useVel && (activeHgtSource == AP_NavEKF_Source::SourceZ::EXTNAV)) {
-        stateStruct.velocity.z = extNav.velDelayed.vel.z;
+    } else if (inFlight && extNavIdx(activeHgtSource) >= 0 && extNav[extNavIdx(activeHgtSource)].useVel) {
+        stateStruct.velocity.z = extNav[extNavIdx(activeHgtSource)].velDelayed.vel.z;
 #endif
     } else if (onGround) {
         stateStruct.velocity.z = 0.0f;
@@ -335,8 +351,9 @@ void NavEKF3_core::ResetHeight(void)
 
     // set the variances to the measurement variance
 #if EK3_FEATURE_EXTERNAL_NAV
-    if (extNav.useVel) {
-        Pmut[6][6] = sq(extNav.velDelayed.err);
+    const int8_t vzIdx = getActiveExtNavVelZIdx();
+    if (vzIdx >= 0 && extNav[vzIdx].useVel) {
+        Pmut[6][6] = sq(extNav[vzIdx].velDelayed.err);
     } else
 #endif
     {
@@ -434,8 +451,66 @@ void NavEKF3_core::CorrectGPSForAntennaOffset(gps_elements &gps_data) const
     gps_data.hgt += posOffsetEarth.z;
 }
 
+int8_t NavEKF3_core::getActiveExtNavVelXYIdx() const
+{
+    const int8_t direct = extNavIdx(frontend->sources.getVelXYSource(core_index));
+    if (direct >= 0) {
+        return direct;
+    }
+#if EK3_FEATURE_EXTERNAL_NAV
+    if (frontend->sources.useVelXYSource(AP_NavEKF_Source::SourceXY::EXTNAV, core_index) && extNav[0].velToFuse) {
+        return 0;
+    }
+    if (frontend->sources.useVelXYSource(AP_NavEKF_Source::SourceXY::LIO2, core_index) && extNav[1].velToFuse) {
+        return 1;
+    }
+#endif
+    if (frontend->sources.useVelXYSource(AP_NavEKF_Source::SourceXY::EXTNAV, core_index)) {
+        return 0;
+    }
+    if (frontend->sources.useVelXYSource(AP_NavEKF_Source::SourceXY::LIO2, core_index)) {
+        return 1;
+    }
+    return -1;
+}
+
+int8_t NavEKF3_core::getActiveExtNavVelZIdx() const
+{
+    const int8_t direct = extNavIdx(frontend->sources.getVelZSource(core_index));
+    if (direct >= 0) {
+        return direct;
+    }
+#if EK3_FEATURE_EXTERNAL_NAV
+    if (frontend->sources.useVelZSource(AP_NavEKF_Source::SourceZ::EXTNAV, core_index) && extNav[0].velToFuse) {
+        return 0;
+    }
+    if (frontend->sources.useVelZSource(AP_NavEKF_Source::SourceZ::LIO2, core_index) && extNav[1].velToFuse) {
+        return 1;
+    }
+#endif
+    if (frontend->sources.useVelZSource(AP_NavEKF_Source::SourceZ::EXTNAV, core_index)) {
+        return 0;
+    }
+    if (frontend->sources.useVelZSource(AP_NavEKF_Source::SourceZ::LIO2, core_index)) {
+        return 1;
+    }
+    return -1;
+}
+
+int8_t NavEKF3_core::getUsedExtNavPosIdx() const
+{
+#if EK3_FEATURE_EXTERNAL_NAV
+    for (uint8_t idx = 0; idx < EXTNAV_MAX_INSTANCES; idx++) {
+        if (extNav[idx].usedForPos) {
+            return (int8_t)idx;
+        }
+    }
+#endif
+    return -1;
+}
+
 // correct external navigation earth-frame position using sensor body-frame offset
-void NavEKF3_core::CorrectExtNavForSensorOffset(ext_nav_elements &ext_nav_data)
+void NavEKF3_core::CorrectExtNavForSensorOffset(uint8_t inst, ext_nav_elements &ext_nav_data)
 {
     // return immediately if already corrected
     if (ext_nav_data.corrected) {
@@ -447,7 +522,7 @@ void NavEKF3_core::CorrectExtNavForSensorOffset(ext_nav_elements &ext_nav_data)
     ext_nav_data.pos.xy() += EKF_origin.get_distance_NE_ftype(public_origin);
 
 #if HAL_VISUALODOM_ENABLED
-    const auto *visual_odom = dal.visualodom();
+    const auto *visual_odom = dal.visualodom(inst);
     if (visual_odom == nullptr) {
         return;
     }
@@ -463,7 +538,7 @@ void NavEKF3_core::CorrectExtNavForSensorOffset(ext_nav_elements &ext_nav_data)
 }
 
 // correct external navigation earth-frame velocity using sensor body-frame offset
-void NavEKF3_core::CorrectExtNavVelForSensorOffset(ext_nav_vel_elements &ext_nav_vel_data) const
+void NavEKF3_core::CorrectExtNavVelForSensorOffset(uint8_t inst, ext_nav_vel_elements &ext_nav_vel_data) const
 {
     // return immediately if already corrected
     if (ext_nav_vel_data.corrected) {
@@ -472,7 +547,7 @@ void NavEKF3_core::CorrectExtNavVelForSensorOffset(ext_nav_vel_elements &ext_nav
     ext_nav_vel_data.corrected = true;
 
 #if HAL_VISUALODOM_ENABLED
-    const auto *visual_odom = dal.visualodom();
+    const auto *visual_odom = dal.visualodom(inst);
     if (visual_odom == nullptr) {
         return;
     }
@@ -517,20 +592,27 @@ void NavEKF3_core::SelectVelPosFusion()
     }
 
 #if EK3_FEATURE_EXTERNAL_NAV
-    // Check for data at the fusion time horizon
-    extNav.dataToFuse = extNav.stored.recall(extNav.dataDelayed, imuDataDelayed.time_ms);
-    if (extNav.dataToFuse) {
-        CorrectExtNavForSensorOffset(extNav.dataDelayed);
-    }
-    extNav.velToFuse = extNav.storedVel.recall(extNav.velDelayed, imuDataDelayed.time_ms);
-    if (extNav.velToFuse) {
-        CorrectExtNavVelForSensorOffset(extNav.velDelayed);
+    // Check for data at the fusion time horizon for both VISO (0) and LIO2 (1)
+    for (uint8_t idx = 0; idx < EXTNAV_MAX_INSTANCES; idx++) {
+        if (!extNav[idx].buffersAllocated) {
+            extNav[idx].dataToFuse = false;
+            extNav[idx].velToFuse = false;
+            continue;
+        }
+        extNav[idx].dataToFuse = extNav[idx].stored.recall(extNav[idx].dataDelayed, imuDataDelayed.time_ms);
+        if (extNav[idx].dataToFuse) {
+            CorrectExtNavForSensorOffset(idx, extNav[idx].dataDelayed);
+        }
+        extNav[idx].velToFuse = extNav[idx].storedVel.recall(extNav[idx].velDelayed, imuDataDelayed.time_ms);
+        if (extNav[idx].velToFuse) {
+            CorrectExtNavVelForSensorOffset(idx, extNav[idx].velDelayed);
 
-        // calculate innovations and variances for reporting purposes only
-        CalculateVelInnovationsAndVariances(extNav.velDelayed.vel, extNav.velDelayed.err, frontend->extNavVelVarAccScale, extNav.velInnov, extNav.velVarInnov);
+            // calculate innovations and variances for reporting purposes only
+            CalculateVelInnovationsAndVariances(extNav[idx].velDelayed.vel, extNav[idx].velDelayed.err, frontend->extNavVelVarAccScale, extNav[idx].velInnov, extNav[idx].velVarInnov);
 
-        // record time innovations were calculated (for timeout checks)
-        extNav.velInnovTime_ms = dal.millis();
+            // record time innovations were calculated (for timeout checks)
+            extNav[idx].velInnovTime_ms = dal.millis();
+        }
     }
 #endif // EK3_FEATURE_EXTERNAL_NAV
 
@@ -559,6 +641,12 @@ void NavEKF3_core::SelectVelPosFusion()
     // initialise all possible data we may fuse
     fusePosData = false;
     fuseVelData = false;
+#if EK3_FEATURE_EXTERNAL_NAV
+    for (uint8_t idx = 0; idx < EXTNAV_MAX_INSTANCES; idx++) {
+        extNav[idx].usedForPos = false;
+    }
+    const int8_t extNavPosIdx = extNavIdx(posxy_source);
+#endif
 
     // Determine if we need to fuse position and velocity data on this time step
     if (gpsDataToFuse && (PV_AidingMode == AID_ABSOLUTE) && (posxy_source == AP_NavEKF_Source::SourceXY::GPS)) {
@@ -567,9 +655,6 @@ void NavEKF3_core::SelectVelPosFusion()
         fuseVelData = frontend->sources.useVelXYSource(AP_NavEKF_Source::SourceXY::GPS, core_index);
         fuseVelVertData = frontend->sources.useVelZSource(AP_NavEKF_Source::SourceZ::GPS, core_index) && useGpsVertVel;
         fusePosData = true;
-#if EK3_FEATURE_EXTERNAL_NAV
-        extNav.usedForPos = false;
-#endif
 
         // copy corrected GPS data to observation vector
         if (fuseVelData) {
@@ -584,26 +669,28 @@ void NavEKF3_core::SelectVelPosFusion()
         velPosObs[3] = posxy.x;
         velPosObs[4] = posxy.y;
 #if EK3_FEATURE_EXTERNAL_NAV
-    } else if (extNav.dataToFuse && (PV_AidingMode == AID_ABSOLUTE) && (posxy_source == AP_NavEKF_Source::SourceXY::EXTNAV)) {
-        // use external nav system for horizontal position
-        extNav.usedForPos = true;
+    } else if (extNavPosIdx >= 0 && extNav[extNavPosIdx].dataToFuse && (PV_AidingMode == AID_ABSOLUTE)) {
+        // use external nav system (VISO or LIO2) for horizontal position
+        extNav[extNavPosIdx].usedForPos = true;
         fusePosData = true;
-        velPosObs[3] = extNav.dataDelayed.pos.x;
-        velPosObs[4] = extNav.dataDelayed.pos.y;
+        velPosObs[3] = extNav[extNavPosIdx].dataDelayed.pos.x;
+        velPosObs[4] = extNav[extNavPosIdx].dataDelayed.pos.y;
 #endif // EK3_FEATURE_EXTERNAL_NAV
     }
 
 #if EK3_FEATURE_EXTERNAL_NAV
     // fuse external navigation velocity data if available
-    // extNav.velDelayed is already corrected for sensor position
-    if (extNav.velToFuse && frontend->sources.useVelXYSource(AP_NavEKF_Source::SourceXY::EXTNAV, core_index)) {
+    // extNav[idx].velDelayed is already corrected for sensor position
+    const int8_t extNavVelXYIdx = getActiveExtNavVelXYIdx();
+    if (extNavVelXYIdx >= 0 && extNav[extNavVelXYIdx].velToFuse) {
         fuseVelData = true;
-        velPosObs[0] = extNav.velDelayed.vel.x;
-        velPosObs[1] = extNav.velDelayed.vel.y;
+        velPosObs[0] = extNav[extNavVelXYIdx].velDelayed.vel.x;
+        velPosObs[1] = extNav[extNavVelXYIdx].velDelayed.vel.y;
     }
-    if (extNav.velToFuse && frontend->sources.useVelZSource(AP_NavEKF_Source::SourceZ::EXTNAV, core_index)) {
+    const int8_t extNavVelZIdx = getActiveExtNavVelZIdx();
+    if (extNavVelZIdx >= 0 && extNav[extNavVelZIdx].velToFuse) {
         fuseVelVertData = true;
-        velPosObs[2] = extNav.velDelayed.vel.z;
+        velPosObs[2] = extNav[extNavVelZIdx].velDelayed.vel.z;
     }
 #endif
 
@@ -635,12 +722,12 @@ void NavEKF3_core::SelectVelPosFusion()
     }
 
 #if EK3_FEATURE_EXTERNAL_NAV
-    // check for external nav position reset
-    if (extNav.dataToFuse && (PV_AidingMode == AID_ABSOLUTE) && (posxy_source == AP_NavEKF_Source::SourceXY::EXTNAV) && (extNav.dataDelayed.posReset || posxy_source_reset)) {
+    // check for external nav position reset (VISO or LIO2)
+    if (extNavPosIdx >= 0 && extNav[extNavPosIdx].dataToFuse && (PV_AidingMode == AID_ABSOLUTE) && (extNav[extNavPosIdx].dataDelayed.posReset || posxy_source_reset)) {
         // mark a source reset as consumed
         posxy_source_reset = false;
-        ResetPositionNE(extNav.dataDelayed.pos.x, extNav.dataDelayed.pos.y);
-        if (activeHgtSource == AP_NavEKF_Source::SourceZ::EXTNAV) {
+        ResetPositionNE(extNav[extNavPosIdx].dataDelayed.pos.x, extNav[extNavPosIdx].dataDelayed.pos.y);
+        if (extNavIdx(activeHgtSource) == extNavPosIdx) {
             ResetPositionD(-hgtMea);
         }
     }
@@ -801,8 +888,9 @@ void NavEKF3_core::FuseVelPosNED()
             R_OBS[2] = R_OBS[0];
             for (uint8_t i=0; i<=2; i++) R_OBS_DATA_CHECKS[i] = R_OBS[i];
 #if EK3_FEATURE_EXTERNAL_NAV
-            if (extNav.usedForPos) {
-                R_OBS[3] = sq(constrain_ftype(extNav.dataDelayed.posErr, 0.01f, 10.0f));
+            const int8_t extNavPosUsedIdx = getUsedExtNavPosIdx();
+            if (extNavPosUsedIdx >= 0) {
+                R_OBS[3] = sq(constrain_ftype(extNav[extNavPosUsedIdx].dataDelayed.posErr, 0.01f, 10.0f));
             } else
 #endif
             if (gpsPosAccuracy > 0.0f) {
@@ -813,9 +901,12 @@ void NavEKF3_core::FuseVelPosNED()
             R_OBS[4] = R_OBS[3];
         } else {
 #if EK3_FEATURE_EXTERNAL_NAV
-            const bool extNavUsedForVel = extNav.velToFuse && frontend->sources.useVelXYSource(AP_NavEKF_Source::SourceXY::EXTNAV, core_index);
+            const int8_t extNavVelIdx = getActiveExtNavVelXYIdx();
+            const bool extNavUsedForVel = (extNavVelIdx >= 0) && extNav[extNavVelIdx].velToFuse;
+            const int8_t extNavVelZNoiseIdx = getActiveExtNavVelZIdx();
+            const bool extNavUsedForVelZ = (extNavVelZNoiseIdx >= 0) && extNav[extNavVelZNoiseIdx].velToFuse;
             if (extNavUsedForVel) {
-                R_OBS[2] = R_OBS[0] = sq(constrain_ftype(extNav.velDelayed.err, 0.05f, 50.0f));
+                R_OBS[2] = R_OBS[0] = sq(constrain_ftype(extNav[extNavVelIdx].velDelayed.err, 0.05f, 50.0f));
             } else
 #endif
             if (gpsSpdAccuracy > 0.0f) {
@@ -827,11 +918,17 @@ void NavEKF3_core::FuseVelPosNED()
                 R_OBS[0] = sq(constrain_ftype(frontend->_gpsHorizVelNoise, 0.05f, 5.0f)) + sq(frontend->gpsNEVelVarAccScale * accNavMag);
                 R_OBS[2] = sq(constrain_ftype(frontend->_gpsVertVelNoise,  0.05f, 5.0f)) + sq(frontend->gpsDVelVarAccScale  * accNavMag);
             }
+#if EK3_FEATURE_EXTERNAL_NAV
+            if (extNavUsedForVelZ) {
+                R_OBS[2] = sq(constrain_ftype(extNav[extNavVelZNoiseIdx].velDelayed.err, 0.05f, 50.0f));
+            }
+#endif
             R_OBS[1] = R_OBS[0];
             // Use GPS reported position accuracy if available and floor at value set by GPS position noise parameter
 #if EK3_FEATURE_EXTERNAL_NAV
-            if (extNav.usedForPos) {
-                R_OBS[3] = sq(constrain_ftype(extNav.dataDelayed.posErr, 0.01f, 100.0f));
+            const int8_t extNavPosUsedIdx = getUsedExtNavPosIdx();
+            if (extNavPosUsedIdx >= 0) {
+                R_OBS[3] = sq(constrain_ftype(extNav[extNavPosUsedIdx].dataDelayed.posErr, 0.01f, 100.0f));
             } else
 #endif
             if (gpsPosAccuracy > 0.0f) {
@@ -848,7 +945,7 @@ void NavEKF3_core::FuseVelPosNED()
             ftype obs_data_chk;
 #if EK3_FEATURE_EXTERNAL_NAV
             if (extNavUsedForVel) {
-                obs_data_chk = sq(constrain_ftype(extNav.velDelayed.err, 0.05f, 5.0f)) + sq(frontend->extNavVelVarAccScale * accNavMag);
+                obs_data_chk = sq(constrain_ftype(extNav[extNavVelIdx].velDelayed.err, 0.05f, 5.0f)) + sq(frontend->extNavVelVarAccScale * accNavMag);
             } else
 #endif
             {
@@ -963,7 +1060,8 @@ void NavEKF3_core::FuseVelPosNED()
         if (fuseVelData) {
             uint8_t imax = 2;
             // Don't fuse vertical velocity observations if disabled in sources or not available
-            const bool fuse_extnav_vz = frontend->sources.useVelZSource(AP_NavEKF_Source::SourceZ::EXTNAV, core_index) && extNav.useVel;
+            const int8_t extNavVzIdx = getActiveExtNavVelZIdx();
+            const bool fuse_extnav_vz = (extNavVzIdx >= 0) && extNav[extNavVzIdx].useVel;
             if ((PV_AidingMode != AID_ABSOLUTE || !fuse_gps_vz) && !fuse_extnav_vz) {
                 imax = 1;
             }
@@ -1250,7 +1348,10 @@ void NavEKF3_core::selectHeightForFusion()
 
     bool rangeFinderDataIsFresh = (imuSampleTime_ms - rngValidMeaTime_ms < 500);
 #if EK3_FEATURE_EXTERNAL_NAV
-    const bool extNavDataIsFresh = (imuSampleTime_ms - extNav.measTime_ms < 500);
+    bool extNavDataIsFresh[EXTNAV_MAX_INSTANCES];
+    for (uint8_t idx = 0; idx < EXTNAV_MAX_INSTANCES; idx++) {
+        extNavDataIsFresh[idx] = (extNav[idx].measTime_ms != 0) && (imuSampleTime_ms - extNav[idx].measTime_ms < 500);
+    }
 #endif
     // select height source
     if ((frontend->sources.getPosZSource(core_index) == AP_NavEKF_Source::SourceZ::NONE)) {
@@ -1308,8 +1409,8 @@ void NavEKF3_core::selectHeightForFusion()
         activeHgtSource = AP_NavEKF_Source::SourceZ::BEACON;
 #endif
 #if EK3_FEATURE_EXTERNAL_NAV
-    } else if ((frontend->sources.getPosZSource(core_index) == AP_NavEKF_Source::SourceZ::EXTNAV) && extNavDataIsFresh) {
-        activeHgtSource = AP_NavEKF_Source::SourceZ::EXTNAV;
+    } else if (extNavIdx(frontend->sources.getPosZSource(core_index)) >= 0 && extNavDataIsFresh[extNavIdx(frontend->sources.getPosZSource(core_index))]) {
+        activeHgtSource = frontend->sources.getPosZSource(core_index);
 #endif
     }
 
@@ -1327,12 +1428,17 @@ void NavEKF3_core::selectHeightForFusion()
 #endif
         ;
 #if EK3_FEATURE_EXTERNAL_NAV
-    bool lostExtNavHgt = ((activeHgtSource == AP_NavEKF_Source::SourceZ::EXTNAV) && !extNavDataIsFresh);
+    const AP_NavEKF_Source::SourceZ reqPosZ = frontend->sources.getPosZSource(core_index);
+    int8_t activeExtNavHgtIdx = extNavIdx(activeHgtSource);
+    bool lostExtNavHgt = (activeExtNavHgtIdx >= 0) && ((activeHgtSource != reqPosZ) || !extNavDataIsFresh[activeExtNavHgtIdx]);
     fallback_to_baro |= lostExtNavHgt;
 #endif
     if (fallback_to_baro) {
         activeHgtSource = AP_NavEKF_Source::SourceZ::BARO;
     }
+#if EK3_FEATURE_EXTERNAL_NAV
+    activeExtNavHgtIdx = extNavIdx(activeHgtSource);
+#endif
 
     // ground effect makes the baro read low while takeoff or touchdown is expected. Fixed wing
     // sets those flags for a launch rather than for rotor wash, so it is left as it was
@@ -1367,10 +1473,10 @@ void NavEKF3_core::selectHeightForFusion()
 
     // Select the height measurement source
 #if EK3_FEATURE_EXTERNAL_NAV
-    if (extNav.dataToFuse && (activeHgtSource == AP_NavEKF_Source::SourceZ::EXTNAV)) {
-        hgtMea = -extNav.dataDelayed.pos.z;
+    if (activeExtNavHgtIdx >= 0 && extNav[activeExtNavHgtIdx].dataToFuse) {
+        hgtMea = -extNav[activeExtNavHgtIdx].dataDelayed.pos.z;
         velPosObs[5] = -hgtMea;
-        posDownObsNoise = sq(constrain_ftype(extNav.dataDelayed.posErr, 0.1f, 10.0f));
+        posDownObsNoise = sq(constrain_ftype(extNav[activeExtNavHgtIdx].dataDelayed.posErr, 0.1f, 10.0f));
         fuseHgtData = true;
     } else
 #endif // EK3_FEATURE_EXTERNAL_NAV
@@ -1453,7 +1559,9 @@ void NavEKF3_core::selectHeightForFusion()
 
     // If we haven't fused height data for a while or have bad IMU data, then declare the height data as being timed out
     // set height timeout period based on whether we have vertical GPS velocity available to constrain drift
-    hgtRetryTime_ms = ((useGpsVertVel || extNav.useVel) && !velTimeout) ? frontend->hgtRetryTimeMode0_ms : frontend->hgtRetryTimeMode12_ms;
+    const int8_t extNavVzIdx = getActiveExtNavVelZIdx();
+    const bool extNavUseVel = (extNavVzIdx >= 0 && extNav[extNavVzIdx].useVel);
+    hgtRetryTime_ms = ((useGpsVertVel || extNavUseVel) && !velTimeout) ? frontend->hgtRetryTimeMode0_ms : frontend->hgtRetryTimeMode12_ms;
     if (imuSampleTime_ms - lastHgtPassTime_ms > hgtRetryTime_ms ||
         (badIMUdata &&
         (imuSampleTime_ms - goodIMUdata_ms > BAD_IMU_DATA_TIMEOUT_MS))) {
@@ -1476,6 +1584,9 @@ void NavEKF3_core::ExternalNavFusion::InitialiseVariables()
     velToFuse = false;
     useVel = false;
     velMeasTime_ms = 0;
+    velInnovTime_ms = 0;
+    lastYawUseTime_ms = 0;
+    lastYawFuseTime_ms = 0;
 }
 #endif  // EK3_FEATURE_EXTERNAL_NAV
 

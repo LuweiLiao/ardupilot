@@ -82,10 +82,12 @@ bool NavEKF3_core::setup_core(uint8_t _imu_index, uint8_t _core_index)
     }
 
 #if HAL_VISUALODOM_ENABLED
-    // include delay from visual odometry if enabled
-    const auto *visual_odom = dal.visualodom();
-    if ((visual_odom != nullptr) && visual_odom->enabled()) {
-        maxTimeDelay_ms = MAX(maxTimeDelay_ms, MIN(visual_odom->get_delay_ms(), 250));
+    // include delay from visual odometry / LIO2 if enabled
+    for (uint8_t idx = 0; idx < EXTNAV_MAX_INSTANCES; idx++) {
+        const auto *visual_odom = dal.visualodom(idx);
+        if ((visual_odom != nullptr) && visual_odom->enabled()) {
+            maxTimeDelay_ms = MAX(maxTimeDelay_ms, MIN(visual_odom->get_delay_ms(), 250));
+        }
     }
 #endif
 
@@ -149,14 +151,20 @@ bool NavEKF3_core::setup_core(uint8_t _imu_index, uint8_t _core_index)
     }
 #endif
 #if EK3_FEATURE_EXTERNAL_NAV
-    if (frontend->sources.ext_nav_enabled() && !extNav.stored.init(extnav_buffer_length)) {
-        return false;
-    }
-    if (frontend->sources.ext_nav_enabled() && !extNav.storedVel.init(extnav_buffer_length)) {
-        return false;
-    }
-    if(frontend->sources.ext_nav_enabled() && !extNav.storedYawAng.init(extnav_buffer_length)) {
-        return false;
+    for (uint8_t idx = 0; idx < EXTNAV_MAX_INSTANCES; idx++) {
+        extNav[idx].buffersAllocated = false;
+        if (frontend->sources.ext_nav_inst_enabled(idx)) {
+            if (!extNav[idx].stored.init(extnav_buffer_length)) {
+                return false;
+            }
+            if (!extNav[idx].storedVel.init(extnav_buffer_length)) {
+                return false;
+            }
+            if (!extNav[idx].storedYawAng.init(extnav_buffer_length)) {
+                return false;
+            }
+            extNav[idx].buffersAllocated = true;
+        }
     }
 #endif // EK3_FEATURE_EXTERNAL_NAV
     if(!storedIMU.init(imu_buffer_length)) {
@@ -373,8 +381,10 @@ void NavEKF3_core::InitialiseVariables()
     gpsYaw.InitialiseVariables();
 
 #if EK3_FEATURE_EXTERNAL_NAV
-    // external nav data fusion
-    extNav.InitialiseVariables();
+    // external nav data fusion (VISO + LIO2)
+    for (uint8_t idx = 0; idx < EXTNAV_MAX_INSTANCES; idx++) {
+        extNav[idx].InitialiseVariables();
+    }
 #endif
 
     // zero data buffers
@@ -394,8 +404,10 @@ void NavEKF3_core::InitialiseVariables()
     bodyOdm.storedWheel.reset();
 #endif
 #if EK3_FEATURE_EXTERNAL_NAV
-    extNav.stored.reset();
-    extNav.storedVel.reset();
+    for (uint8_t idx = 0; idx < EXTNAV_MAX_INSTANCES; idx++) {
+        extNav[idx].stored.reset();
+        extNav[idx].storedVel.reset();
+    }
 #endif
 
     // initialise pre-arm message
@@ -448,7 +460,9 @@ void NavEKF3_core::InitialiseVariablesMag()
     storedMag.reset();
     gpsYaw.stored.reset();
 #if EK3_FEATURE_EXTERNAL_NAV
-    extNav.storedYawAng.reset();
+    for (uint8_t idx = 0; idx < EXTNAV_MAX_INSTANCES; idx++) {
+        extNav[idx].storedYawAng.reset();
+    }
 #endif
     needMagBodyVarReset = false;
     needEarthBodyVarReset = false;
@@ -1901,8 +1915,9 @@ void NavEKF3_core::ConstrainVariances()
 
             // set the variances to the measurement variance
         #if EK3_FEATURE_EXTERNAL_NAV
-            if (extNav.useVel) {
-                Pmut[6][6] = sq(extNav.velDelayed.err);
+            const int8_t vzIdx = getActiveExtNavVelZIdx();
+            if (vzIdx >= 0 && extNav[vzIdx].useVel) {
+                Pmut[6][6] = sq(extNav[vzIdx].velDelayed.err);
             } else
         #endif
             {

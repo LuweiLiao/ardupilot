@@ -1094,25 +1094,39 @@ void NavEKF3_core::writeDefaultAirSpeed(float airspeed, float uncertainty)
 
 void NavEKF3_core::writeExtNavData(const Vector3f &pos, const Quaternion &quat, float posErr, float angErr, uint32_t timeStamp_ms, uint16_t delay_ms, uint32_t resetTime_ms)
 {
+    writeExtNavDataInst(0, pos, quat, posErr, angErr, timeStamp_ms, delay_ms, resetTime_ms);
+}
+
+void NavEKF3_core::writeExtNav2Data(const Vector3f &pos, const Quaternion &quat, float posErr, float angErr, uint32_t timeStamp_ms, uint16_t delay_ms, uint32_t resetTime_ms)
+{
+    writeExtNavDataInst(1, pos, quat, posErr, angErr, timeStamp_ms, delay_ms, resetTime_ms);
+}
+
+void NavEKF3_core::writeExtNavDataInst(uint8_t inst, const Vector3f &pos, const Quaternion &quat, float posErr, float angErr, uint32_t timeStamp_ms, uint16_t delay_ms, uint32_t resetTime_ms)
+{
 #if EK3_FEATURE_EXTERNAL_NAV
+    if (inst >= EXTNAV_MAX_INSTANCES || !extNav[inst].buffersAllocated) {
+        return;
+    }
     // protect against NaN
     if (pos.is_nan() || isnan(posErr)) {
         return;
     }
 
+    auto &en = extNav[inst];
     // limit update rate to maximum allowed by sensor buffers and fusion process
     // don't try to write to buffer until the filter has been initialised
-    if (((timeStamp_ms - extNav.measTime_ms) < frontend->extNavIntervalMin_ms) || !statesInitialised) {
+    if (((timeStamp_ms - en.measTime_ms) < frontend->extNavIntervalMin_ms) || !statesInitialised) {
         return;
     } else {
-        extNav.measTime_ms = timeStamp_ms;
+        en.measTime_ms = timeStamp_ms;
     }
 
     ext_nav_elements extNavDataNew {};
 
-    if (resetTime_ms != extNav.lastPosResetTime_ms) {
+    if (resetTime_ms != en.lastPosResetTime_ms) {
         extNavDataNew.posReset = true;
-        extNav.lastPosResetTime_ms = resetTime_ms;
+        en.lastPosResetTime_ms = resetTime_ms;
     } else {
         extNavDataNew.posReset = false;
     }
@@ -1129,7 +1143,7 @@ void NavEKF3_core::writeExtNavData(const Vector3f &pos, const Quaternion &quat, 
     extNavDataNew.time_ms = timeStamp_ms;
 
     // store position data to buffer
-    extNav.stored.push(extNavDataNew);
+    en.stored.push(extNavDataNew);
 
     // protect against attitude or angle being NaN
     if (!quat.is_nan() && !isnan(angErr)) {
@@ -1141,25 +1155,39 @@ void NavEKF3_core::writeExtNavData(const Vector3f &pos, const Quaternion &quat, 
         extNavYawAngDataNew.yawAngErr = MAX(angErr, radians(5.0f)); // ensure yaw accuracy is no better than 5 degrees (some callers may send zero)
         extNavYawAngDataNew.order = rotationOrder::TAIT_BRYAN_321; // Euler rotation order is 321 (ZYX)
         extNavYawAngDataNew.time_ms = timeStamp_ms;
-        extNav.storedYawAng.push(extNavYawAngDataNew);
+        en.storedYawAng.push(extNavYawAngDataNew);
     }
 #endif // EK3_FEATURE_EXTERNAL_NAV
 }
 
 void NavEKF3_core::writeExtNavVelData(const Vector3f &vel, float err, uint32_t timeStamp_ms, uint16_t delay_ms)
 {
+    writeExtNavVelDataInst(0, vel, err, timeStamp_ms, delay_ms);
+}
+
+void NavEKF3_core::writeExtNav2VelData(const Vector3f &vel, float err, uint32_t timeStamp_ms, uint16_t delay_ms)
+{
+    writeExtNavVelDataInst(1, vel, err, timeStamp_ms, delay_ms);
+}
+
+void NavEKF3_core::writeExtNavVelDataInst(uint8_t inst, const Vector3f &vel, float err, uint32_t timeStamp_ms, uint16_t delay_ms)
+{
 #if EK3_FEATURE_EXTERNAL_NAV
+    if (inst >= EXTNAV_MAX_INSTANCES || !extNav[inst].buffersAllocated) {
+        return;
+    }
     // sanity check for NaNs
     if (vel.is_nan() || isnan(err)) {
         return;
     }
 
-    if ((timeStamp_ms - extNav.velMeasTime_ms) < frontend->extNavIntervalMin_ms) {
+    auto &en = extNav[inst];
+    if ((timeStamp_ms - en.velMeasTime_ms) < frontend->extNavIntervalMin_ms) {
         return;
     }
 
-    extNav.velMeasTime_ms = timeStamp_ms;
-    extNav.useVel = true;
+    en.velMeasTime_ms = timeStamp_ms;
+    en.useVel = true;
     // calculate timestamp
     timeStamp_ms = timeStamp_ms - delay_ms;
     // Correct for the average intersampling delay due to the filter updaterate
@@ -1173,7 +1201,7 @@ void NavEKF3_core::writeExtNavVelData(const Vector3f &vel, float err, uint32_t t
     extNavVelNew.err = err;
     extNavVelNew.corrected = false;
 
-    extNav.storedVel.push(extNavVelNew);
+    en.storedVel.push(extNavVelNew);
 #endif // EK3_FEATURE_EXTERNAL_NAV
 }
 

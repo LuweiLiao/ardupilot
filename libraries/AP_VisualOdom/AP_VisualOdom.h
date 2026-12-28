@@ -34,12 +34,17 @@ class AP_VisualOdom
 {
 public:
 
-    AP_VisualOdom();
+    static constexpr uint8_t MAX_INSTANCES = 2;
 
-    // get singleton instance
-    static AP_VisualOdom *get_singleton() {
-        return _singleton;
+    explicit AP_VisualOdom(uint8_t instance = 0);
+
+    // get instance (0 = primary VISO, 1 = secondary LIO2)
+    static AP_VisualOdom *get_singleton(uint8_t instance = 0) {
+        return (instance < MAX_INSTANCES) ? _instances[instance] : nullptr;
     }
+
+    uint8_t get_instance() const { return _instance; }
+    int16_t get_compid() const { return _compid.get(); }
 
     // external position backend types (used by _TYPE parameter)
     enum class VisualOdom_Type {
@@ -125,7 +130,8 @@ public:
 
 private:
 
-    static AP_VisualOdom *_singleton;
+    static AP_VisualOdom *_instances[MAX_INSTANCES];
+    uint8_t _instance;
 
     // parameters
     AP_Enum<VisualOdom_Type> _type; // sensor type
@@ -137,13 +143,14 @@ private:
     AP_Float _pos_noise;        // position measurement noise in meters
     AP_Float _yaw_noise;        // yaw measurement noise in radians
     AP_Int8 _quality_min;       // positions and velocities will only be sent to EKF if over this value.  if 0 all values sent to EKF
+    AP_Int16 _compid;           // MAVLink source component ID routed to secondary LIO2 instance (default 191)
 
     // reference to backends
     AP_VisualOdom_Backend *_driver;
 };
 
 namespace AP {
-    AP_VisualOdom *visualodom();
+    AP_VisualOdom *visualodom(uint8_t instance = 0);
 };
 
 #endif // HAL_VISUALODOM_ENABLED

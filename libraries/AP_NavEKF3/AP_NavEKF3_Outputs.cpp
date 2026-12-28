@@ -55,6 +55,16 @@ bool NavEKF3_core::pre_arm_check(bool requires_position, char *failure_msg, uint
         }
     }
 
+#if EK3_FEATURE_EXTERNAL_NAV
+    for (uint8_t idx = 0; idx < EXTNAV_MAX_INSTANCES; idx++) {
+        if (frontend->sources.ext_nav_inst_enabled(idx) && !extNav[idx].buffersAllocated) {
+            dal.snprintf(failure_msg, failure_msg_len,
+                         "EKF3 reboot req for %s", (idx == 1) ? "LIO2" : "ExtNav");
+            return false;
+        }
+    }
+#endif
+
     // all OK
     return true;
 }
@@ -509,13 +519,15 @@ bool NavEKF3_core::getVelInnovationsAndVariancesForSource(AP_NavEKF_Source::Sour
         return true;
 #if EK3_FEATURE_EXTERNAL_NAV
     case AP_NavEKF_Source::SourceXY::EXTNAV:
-        // check for timeouts
-        if (dal.millis() - extNav.velInnovTime_ms > 500) {
+    case AP_NavEKF_Source::SourceXY::LIO2: {
+        const int8_t idx = extNavIdx(source);
+        if (idx < 0 || extNav[idx].velInnovTime_ms == 0 || dal.millis() - extNav[idx].velInnovTime_ms > 500) {
             return false;
         }
-        innovations = extNav.velInnov.tofloat();
-        variances = extNav.velVarInnov.tofloat();
+        innovations = extNav[idx].velInnov.tofloat();
+        variances = extNav[idx].velVarInnov.tofloat();
         return true;
+    }
 #endif // EK3_FEATURE_EXTERNAL_NAV
     case AP_NavEKF_Source::SourceXY::OPTFLOW:
         // check for timeouts

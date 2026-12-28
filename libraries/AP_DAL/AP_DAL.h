@@ -172,8 +172,8 @@ public:
     }
 #endif
 #if HAL_VISUALODOM_ENABLED
-    AP_DAL_VisualOdom *visualodom() {
-        return _visualodom;
+    AP_DAL_VisualOdom *visualodom(uint8_t inst = 0) {
+        return (inst < AP_VisualOdom::MAX_INSTANCES) ? _visualodom[inst] : nullptr;
     }
 #endif
 
@@ -360,10 +360,10 @@ public:
     }
     void handle_message(const log_RVOH &msg) {
 #if HAL_VISUALODOM_ENABLED
-        if (_visualodom == nullptr) {
-            _visualodom = NEW_NOTHROW AP_DAL_VisualOdom;
+        if (_visualodom[0] == nullptr) {
+            _visualodom[0] = NEW_NOTHROW AP_DAL_VisualOdom(0);
         }
-        _visualodom->handle_message(msg);
+        _visualodom[0]->handle_message(msg);
 #endif
     }
     void handle_message(const log_ROFH &msg, NavEKF2 &ekf2, NavEKF3 &ekf3);
@@ -421,7 +421,7 @@ private:
     AP_DAL_Beacon *_beacon;
 #endif
 #if HAL_VISUALODOM_ENABLED
-    AP_DAL_VisualOdom *_visualodom;
+    AP_DAL_VisualOdom *_visualodom[AP_VisualOdom::MAX_INSTANCES] {};
 #endif
 
     static bool logging_started;
