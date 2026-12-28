@@ -180,6 +180,14 @@ void Copter::failsafe_ekf_event()
     // True if no action should be taken
     const bool report_only = g.fs_ekf_action == FS_EKF_Action::REPORT_ONLY;
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // Level tilt and switch EKF3 to SRC3 (Baro+Gyro) BEFORE any early-return (e.g. already in
+    // AltHold or non-GPS Land) so vertical control never stays coupled to a diverging LIO2 Z axis.
+    if (!report_only) {
+        tritilt_on_ekf_failsafe(false);
+    }
+#endif
+
     // sometimes LAND *does* require GPS so ensure we are in non-GPS land
     const bool landing_with_position = landing_with_GPS();
     if (landing_with_position && !report_only) {
@@ -193,11 +201,6 @@ void Copter::failsafe_ekf_event()
         gcs().send_text(MAV_SEVERITY_CRITICAL, "EKF Failsafe");
         return;
     }
-
-#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
-    // Level tilt and switch EKF3 to SRC3 (Baro+Gyro) before entering AltHold/failsafe mode.
-    tritilt_on_ekf_failsafe(false);
-#endif
 
     // take action based on fs_ekf_action parameter
     switch ((FS_EKF_Action)g.fs_ekf_action) {

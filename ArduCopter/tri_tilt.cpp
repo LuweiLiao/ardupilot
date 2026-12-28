@@ -325,10 +325,17 @@ void Copter::tritilt_update()
     tritilt_update_lio2_failover(now_ms);
 
     // -----------------------------------------------------------------------
-    // MAVLink telemetry: PitOff / PitTrue / RTZCh at 5 Hz + M22EkfSrc at 1 Hz (or on change)
+    // MAVLink telemetry: PitOff / PitTrue / RTZCh at 5 Hz (PitOff boosted to 20 Hz while tilting)
+    // + M22EkfSrc at 1 Hz (or on change)
     // -----------------------------------------------------------------------
+    static uint32_t pitoff_fast_send_ms;
+    if (!is_zero(pitch_rate) && (now_ms - pitoff_fast_send_ms >= 50U)) {
+        pitoff_fast_send_ms = now_ms;
+        gcs().send_named_float("PitOff", pitch_off_deg);
+    }
     if (now_ms - _tritilt.named_float_send_ms >= 200U) {
         _tritilt.named_float_send_ms = now_ms;
+        pitoff_fast_send_ms = now_ms;
         const float pit_true = degrees(ahrs.get_pitch()) + AP::ins().get_imu_pitch_rot_deg();
         gcs().send_named_float("PitOff",  pitch_off_deg);
         gcs().send_named_float("PitTrue", pit_true);
@@ -450,10 +457,12 @@ void Copter::tritilt_on_ekf_failsafe(bool from_lio2_loss)
         return;
     }
 
-    // Cancel any pending MAVLink tilt command and automatically level the airframe to 0 deg
-    // so the pilot takes over a level craft in AltHold.
+    // Cancel any pending MAVLink tilt command, disarm manual tilt stick until re-centered,
+    // and automatically level the airframe to 0 deg so the pilot takes over a level craft in AltHold.
     _tritilt.cmd_pending = false;
-    if (_tritilt.state == TriTiltState::State::GOTO_TARGET) {
+    _tritilt.pitch_stick_armed = false;
+    if (_tritilt.state == TriTiltState::State::GOTO_TARGET ||
+        _tritilt.state == TriTiltState::State::MANUAL) {
         _tritilt.state = TriTiltState::State::HOLD;
     }
     if (!ap.land_complete && !is_zero(_tritilt.pitch_off_deg) && !_tritilt.fs_level_active) {
@@ -636,15 +645,20 @@ void Copter::tritilt_update_lio2_failover(uint32_t now_ms)
             gcs().send_text(MAV_SEVERITY_CRITICAL, "M22 EKF: LIO2 %s -> SRC2 MoCap", reason);
         }
     } else {
-        // Outside MoCap: if active LIO2 is completely lost for >=1.5s while armed,
-        // immediately switch EKF3 to SRC3 (Baro height + pure gyro yaw), level tilt to 0 deg,
-        // and trigger configured EKF failsafe (FS_EKF_ACTION=2 -> AltHold for manual pilot takeover).
-        if (armed && lio2_hard_lost && _tritilt.lio2_loss_since_ms != 0U &&
-            (now_ms - _tritilt.lio2_loss_since_ms >= 1500U) &&
+        // Outside MoCap: if active LIO2 is completely lost for >=1.5s while armed, OR if EKF3
+        // continuously rejects/falls back from LIO2 for >=2.5s while armed, switch EKF3 to SRC3
+        // (Baro height + pure gyro yaw), level tilt to 0 deg, and trigger configured EKF failsafe
+        // (FS_EKF_ACTION=2 -> AltHold for manual pilot takeover).
+        const bool hard_loss_timeout = lio2_hard_lost && _tritilt.lio2_loss_since_ms != 0U &&
+                                       (now_ms - _tritilt.lio2_loss_since_ms >= 1500U);
+        const bool ekf_reject_timeout = (bad_ms >= 2500U);
+        if (armed && (hard_loss_timeout || ekf_reject_timeout) &&
             !_tritilt.lio2_nomocap_fs_sent) {
             _tritilt.lio2_nomocap_fs_sent = true;
-            gcs().send_text(MAV_SEVERITY_CRITICAL, "M22 EKF: LIO2 lost >1.5s -> SRC3 Baro + AltHold");
-            tritilt_on_ekf_failsafe(true);
+            gcs().send_text(MAV_SEVERITY_CRITICAL,
+                            hard_loss_timeout ? "M22 EKF: LIO2 lost >1.5s -> SRC3 Baro + AltHold"
+                                              : "M22 EKF: LIO2 EKF fault >2.5s -> SRC3 Baro + AltHold");
+            tritilt_on_ekf_failsafe(lio2_hard_lost);
             failsafe_ekf_event();
         } else if (_tritilt.warn_lio2_fail_ms == 0U || (now_ms - _tritilt.warn_lio2_fail_ms >= 5000U)) {
             _tritilt.warn_lio2_fail_ms = now_ms;
