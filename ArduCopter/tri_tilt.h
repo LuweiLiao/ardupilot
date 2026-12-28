@@ -85,12 +85,17 @@ struct TriTiltState {
     uint32_t lidar_cal_lock_ms{};
     uint32_t rk_sys_st{};
     uint32_t rk_sys_st_ms{};
+    uint32_t rk_sys_st_seq{};
     uint32_t lio2_ready_since_ms{};
     uint32_t lio2_bad_since_ms{};
+    uint32_t lio2_bad_rk_seq{};
+    uint32_t viso_ok_since_ms{};
+    uint32_t lio2_loss_since_ms{};
     uint32_t warn_lio2_fail_ms{};
     bool     lio2_ever_ready{};
     bool     lio2_failover_latched{};
     bool     lio2_failover_was_ekf{};
+    bool     lio2_nomocap_fs_sent{};
 
     // Boundary notification flags (fire once on entry)
     bool upper_limit_reported;

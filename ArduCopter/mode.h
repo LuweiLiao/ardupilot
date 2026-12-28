@@ -2065,6 +2065,7 @@ private:
         float accel_d_mss;
         float jerk_d_msss;
         bool clamp_reported;
+        uint16_t ne_reset_cnt;
         uint32_t log_ms;
     } _plan;
 

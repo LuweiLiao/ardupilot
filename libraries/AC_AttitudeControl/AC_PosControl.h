@@ -677,6 +677,9 @@ public:
     // perform any required parameter conversions
     void convert_parameters();
 
+    // Synchronize NE and D desired targets to any pending EKF position reset before reading targets.
+    void handle_ekf_resets() { NE_handle_ekf_reset(); D_handle_ekf_reset(); }
+
     // Returns pointer to the global AC_PosControl singleton.
     static AC_PosControl *get_singleton(void) { return _singleton; }
 

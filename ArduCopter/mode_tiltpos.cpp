@@ -207,6 +207,9 @@ void ModeTiltPos::update_plan(float climb_rate_ms)
     _plan.accel_t_mss += accel_step;
     _plan.vel_t_ms += _plan.accel_t_mss * dt;
 
+    // Synchronize desired targets to any pending EKF NE/D reset before reading pos_ned_m.
+    pos_control->handle_ekf_resets();
+
     // Continue from the position controller's own target, not a private copy: it has already been
     // shifted by any EKF reset and limited to a bounded distance from the vehicle when blocked.
     Vector3p pos_ned_m = pos_control->get_pos_desired_NED_m();

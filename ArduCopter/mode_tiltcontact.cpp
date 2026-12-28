@@ -378,6 +378,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _plan.th_rad = th;
         _plan.psi_rad = psi;
         _plan.clamp_reported = false;
+        _plan.ne_reset_cnt = ahrs.get_position_NE_reset_count();
         _plan.accel_d_mss = (R * _plan.accel_t_mss).z;
         _plan.jerk_d_msss = 0.0f;
     }
@@ -418,6 +419,11 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         }
     }
 
+    // P0-04 fix: synchronize pos_control targets to any pending EKF NE/D reset BEFORE reading
+    // pos_ned_m and computing axial lead_m, so a source switch or EKF reset never gets double-applied
+    // after the +/-LEAD_MAX clamp!
+    pos_control->handle_ekf_resets();
+
     // Current position target & vehicle estimate
     Vector3p pos_ned_m = pos_control->get_pos_desired_NED_m();
     const Vector3p pos_act_m = pos_control->get_pos_estimate_NED_m();
@@ -429,6 +435,24 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _plan.accel_t_mss.x = 0.0f;
         _cnt.v_adm = 0.0f;
     };
+
+    // Guard 0: EKF position reset or localization loss while actively pushing a surface ->
+    // immediately unload contact force into LOST_HOLD instead of pushing blindly into the wall!
+    const uint16_t cur_ne_reset_cnt = ahrs.get_position_NE_reset_count();
+    const bool ne_reset_occurred = (cur_ne_reset_cnt != _plan.ne_reset_cnt);
+    _plan.ne_reset_cnt = cur_ne_reset_cnt;
+    const bool pos_lost = (!copter.ekf_has_relative_position() && !copter.ekf_has_absolute_position()) ||
+                          copter.tritilt_lio2_active_lost(500U);
+    if (_cnt.state == ContactState::CONTACT && (ne_reset_occurred || pos_lost)) {
+        snap_axial_target();
+        _cnt.state = ContactState::LOST_HOLD;
+        _cnt.f_des = 0.0f;
+        _cnt.f_ff = 0.0f;
+        _cnt.lost_clear_ms = 0;
+        _cnt.loss_ms = 0;
+        gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: %s - unloading",
+                        ne_reset_occurred ? "EKF reset" : "pos lost");
+    }
 
     // Guard 1: Force sensor fault / stale mid-flight -> FAULT_HOLD
     if (!sensor_ok) {
