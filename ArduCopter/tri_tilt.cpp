@@ -425,32 +425,58 @@ void Copter::tritilt_update_lio2_failover(uint32_t now_ms)
         return;
     }
 
+    const AP_VisualOdom *lio2 = AP::visualodom(1);
+    const AP_VisualOdom *viso = AP::visualodom(0);
+    const bool armed = motors->armed();
     const uint8_t active_set = ahrs.get_posvelyaw_source_set();
+    const bool lio2_stream_ok = (lio2 != nullptr && lio2->enabled() && lio2->healthy_pos() && lio2->healthy_vel());
+    const bool viso_ok = (viso != nullptr && viso->enabled() && viso->healthy_pos() && viso->healthy_vel());
+    const bool rk_fresh = (_tritilt.rk_sys_st_ms != 0) && (now_ms - _tritilt.rk_sys_st_ms < 3000U);
+    const uint32_t rk_mode = (_tritilt.rk_sys_st >> 6) & 0x7U;
+    const bool rk_cal = tritilt_lidar_cal_locked() || (rk_fresh && (rk_mode == 4U || ((_tritilt.rk_sys_st & (1UL << 19)) != 0U)));
+    const bool rk_bad = rk_fresh && ((rk_mode != 3U) || ((_tritilt.rk_sys_st & ((1UL << 16) | (1UL << 20) | (1UL << 21))) != 0U));
+
     if (active_set != 0U) {
-        _tritilt.lio2_ready_since_ms = 0;
-        _tritilt.lio2_bad_since_ms = 0;
+        _tritilt.lio2_bad_since_ms = 0U;
+        // On ground (disarmed): automatically return to SRC1 (LIO2) once LIO2 is healthy again if
+        // (a) auto-failover moved us to SRC2 due to a stream/RK restart (e.g., bench maintenance), OR
+        // (b) SRC2 (MoCap) is no longer available (e.g., vehicle carried out of the MoCap volume).
+        // While armed, never auto-return (strict anti-flap latch in flight).
+        const bool can_ground_return = !armed && active_set == 1U && lio2_stream_ok && !rk_bad && !rk_cal &&
+                                       (!viso_ok || (_tritilt.lio2_failover_latched && !_tritilt.lio2_failover_was_ekf));
+        if (can_ground_return) {
+            if (_tritilt.lio2_ready_since_ms == 0U) {
+                _tritilt.lio2_ready_since_ms = now_ms;
+            }
+            const uint32_t return_ms = viso_ok ? 3000U : 500U;
+            if (now_ms - _tritilt.lio2_ready_since_ms >= return_ms) {
+                if (ahrs.set_posvelyaw_source_set(AP_NavEKF_Source::SourceSetSelection::PRIMARY)) {
+                    _tritilt.lio2_failover_latched = false;
+                    _tritilt.lio2_failover_was_ekf = false;
+                    _tritilt.lio2_ever_ready = false;
+                    _tritilt.lio2_ready_since_ms = 0U;
+                    _tritilt.ekf_src_send_ms = 0U;
+                    gcs().send_text(MAV_SEVERITY_NOTICE, "M22 EKF: LIO2 healthy on ground -> SRC1 LIO2");
+                }
+            }
+        } else {
+            _tritilt.lio2_ready_since_ms = 0U;
+        }
         return;
     }
 
-    const bool armed = motors->armed();
     if (_tritilt.lio2_failover_latched) {
         // Pilot/GCS explicitly returned to SRC1; re-arm watchdog.
         _tritilt.lio2_failover_latched = false;
-        _tritilt.lio2_bad_since_ms = 0;
-        _tritilt.lio2_ready_since_ms = 0;
+        _tritilt.lio2_failover_was_ekf = false;
+        _tritilt.lio2_bad_since_ms = 0U;
+        _tritilt.lio2_ready_since_ms = 0U;
         if (!armed) {
             _tritilt.lio2_ever_ready = false;
         }
     }
 
-    const AP_VisualOdom *lio2 = AP::visualodom(1);
-    const AP_VisualOdom *viso = AP::visualodom(0);
     const uint32_t ekf_mask = ahrs.get_m22_ekf_src_mask();
-    const bool lio2_stream_ok = (lio2 != nullptr && lio2->enabled() && lio2->healthy_pos() && lio2->healthy_vel());
-    const bool rk_fresh = (_tritilt.rk_sys_st_ms != 0) && (now_ms - _tritilt.rk_sys_st_ms < 3000U);
-    const uint32_t rk_mode = (_tritilt.rk_sys_st >> 6) & 0x7U;
-    const bool rk_cal = tritilt_lidar_cal_locked() || (rk_fresh && (rk_mode == 4U || ((_tritilt.rk_sys_st & (1UL << 19)) != 0U)));
-    const bool rk_bad = rk_fresh && ((rk_mode != 3U) || ((_tritilt.rk_sys_st & ((1UL << 16) | (1UL << 20) | (1UL << 21))) != 0U));
     const bool ekf_fb_or_drop = (ekf_mask != 0U) && ((ekf_mask & 0x3U) == 1U) &&
                                 ((((ekf_mask >> 18) & 1U) != 0U) || (((ekf_mask >> 12) & 0x1FU) != 0x1FU));
     const bool ekf_var_bad = ekf_over_threshold();
@@ -488,11 +514,12 @@ void Copter::tritilt_update_lio2_failover(uint32_t now_ms)
         return;
     }
 
+    const bool is_ekf_fault = lio2_stream_ok && !rk_bad;
     const char *reason = !lio2_stream_ok ? "stream lost" : (rk_bad ? "RK fault" : "EKF fault");
-    const bool viso_ok = (viso != nullptr && viso->enabled() && viso->healthy_pos() && viso->healthy_vel());
     if (viso_ok) {
         if (ahrs.set_posvelyaw_source_set(AP_NavEKF_Source::SourceSetSelection::SECONDARY)) {
             _tritilt.lio2_failover_latched = true;
+            _tritilt.lio2_failover_was_ekf = is_ekf_fault;
             _tritilt.lio2_bad_since_ms = 0U;
             _tritilt.ekf_src_send_ms = 0U;
             gcs().send_text(MAV_SEVERITY_CRITICAL, "M22 EKF: LIO2 %s -> SRC2 MoCap", reason);

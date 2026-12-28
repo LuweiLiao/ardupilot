@@ -155,13 +155,13 @@ void NavEKF3_core::ResetPosition(resetDataSource posResetSource)
             Pmut[8][8] = rngBcn.receiverPosCov[1][1];
 #endif
 #if EK3_FEATURE_EXTERNAL_NAV
-        } else if ((imuSampleTime_ms - extNav[0].dataDelayed.time_ms < 250) && (posResetSource == resetDataSource::DEFAULT || posResetSource == resetDataSource::EXTNAV)) {
+        } else if ((extNav[0].dataToFuse || (imuSampleTime_ms - extNav[0].dataDelayed.time_ms < 250)) && (posResetSource == resetDataSource::DEFAULT || posResetSource == resetDataSource::EXTNAV)) {
             // use external nav data as the third preference
             stateStruct.position.x = extNav[0].dataDelayed.pos.x;
             stateStruct.position.y = extNav[0].dataDelayed.pos.y;
             // set the variances as received from external nav system data
             Pmut[7][7] = Pmut[8][8] = sq(extNav[0].dataDelayed.posErr);
-        } else if ((imuSampleTime_ms - extNav[1].dataDelayed.time_ms < 250) && (posResetSource == resetDataSource::DEFAULT || posResetSource == resetDataSource::LIO2)) {
+        } else if ((extNav[1].dataToFuse || (imuSampleTime_ms - extNav[1].dataDelayed.time_ms < 250)) && (posResetSource == resetDataSource::DEFAULT || posResetSource == resetDataSource::LIO2)) {
             // use LIO2 external nav data
             stateStruct.position.x = extNav[1].dataDelayed.pos.x;
             stateStruct.position.y = extNav[1].dataDelayed.pos.y;
@@ -793,11 +793,26 @@ void NavEKF3_core::SelectVelPosFusion()
         // mark a source reset as consumed
         posxy_source_reset = false;
         ResetPositionNE(extNav[extNavPosIdx].dataDelayed.pos.x, extNav[extNavPosIdx].dataDelayed.pos.y);
+        if (is_src_switch) {
+            zeroStatesVarCov(7, 8);
+            Pmut[7][7] = Pmut[8][8] = sq(constrain_ftype(extNav[extNavPosIdx].dataDelayed.posErr, 0.01f, 100.0f));
+            posTimeout = false;
+            lastGpsPosPassTime_ms = imuSampleTime_ms;
+            posTestRatio = 0.0f;
+            fusePosData = false;
+        }
         if (is_src_switch && (imuSampleTime_ms - extNav[extNavPosIdx].velMeasTime_ms < 250)) {
             ResetVelocity((extNavPosIdx == 1) ? resetDataSource::LIO2 : resetDataSource::EXTNAV);
+            fuseVelData = false;
+            velTestRatio = 0.0f;
         }
         if (extNavIdx(activeHgtSource) == extNavPosIdx) {
             ResetPositionD(-hgtMea);
+            if (is_src_switch) {
+                hgtTimeout = false;
+                lastHgtPassTime_ms = imuSampleTime_ms;
+                hgtTestRatio = 0.0f;
+            }
         }
     }
 #endif // EK3_FEATURE_EXTERNAL_NAV
@@ -1093,8 +1108,14 @@ void NavEKF3_core::FuseVelPosNED()
             if (posCheckPassed || posTimeout || badIMUdata) {
                 // if timed out or outside the specified uncertainty radius, reset to the external sensor
                 // if velocity drift is being constrained, dont reset until gps passes quality checks
+                // (or an active external navigation position source is being fused without GPS)
                 const bool posVarianceIsTooLarge = (frontend->_gpsGlitchRadiusMax > 0) && (P[8][8] + P[7][7]) > sq(ftype(frontend->_gpsGlitchRadiusMax));
-                if ((posTimeout || posVarianceIsTooLarge) && (!velAiding || gpsGoodToAlign)) {
+#if EK3_FEATURE_EXTERNAL_NAV
+                const bool extNavPosActive = (getUsedExtNavPosIdx() >= 0);
+#else
+                const bool extNavPosActive = false;
+#endif
+                if ((posTimeout || posVarianceIsTooLarge) && (!velAiding || gpsGoodToAlign || extNavPosActive)) {
                     // reset the position to the current external sensor position
                     ResetPosition(resetDataSource::DEFAULT);
 
