@@ -78,6 +78,10 @@ struct TriTiltState {
     uint32_t warn_switch_low_ms;
     uint32_t warn_rear_ms;
     uint32_t named_float_send_ms;
+    uint32_t ekf_src_send_ms;
+    uint32_t last_ekf_src_mask;
+    bool     lidar_cal_lock;
+    uint32_t lidar_cal_lock_ms;
 
     // Boundary notification flags (fire once on entry)
     bool upper_limit_reported;

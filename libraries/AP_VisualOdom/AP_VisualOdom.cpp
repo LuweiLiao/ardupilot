@@ -115,8 +115,8 @@ const AP_Param::GroupInfo AP_VisualOdom::var_info[] = {
     AP_GROUPINFO("_QUAL_MIN", 8, AP_VisualOdom, _quality_min, 0),
 
     // @Param: _COMPID
-    // @DisplayName: MAVLink component ID for secondary LIO2 instance
-    // @Description: MAVLink source component ID routed to LIO2 (default 191 = MAV_COMP_ID_ONBOARD_COMPUTER). Ignored for primary VISO.
+    // @DisplayName: MAVLink component ID filter for external nav instance
+    // @Description: MAVLink source component ID accepted by this instance (0 = any non-LIO2 for VISO; default 191 for LIO2, set 197 for strict Mocap VISO isolation).
     // @Range: 0 255
     // @User: Advanced
     AP_GROUPINFO("_COMPID", 9, AP_VisualOdom, _compid, 191),
@@ -128,6 +128,7 @@ AP_VisualOdom::AP_VisualOdom(uint8_t instance)
     : _instance(instance)
 {
     AP_Param::setup_object_defaults(this, var_info);
+    _compid.set_default((_instance == 1) ? 191 : 0);
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     if (_instance >= MAX_INSTANCES || _instances[_instance] != nullptr) {
         AP_HAL::panic("AP_VisualOdom duplicate or invalid instance");
@@ -169,14 +170,26 @@ bool AP_VisualOdom::enabled() const
 // return true if sensor is basically healthy (we are receiving data)
 bool AP_VisualOdom::healthy() const
 {
-    if (!enabled()) {
-        return false;
-    }
-
-    if (_driver == nullptr) {
+    if (!enabled() || _driver == nullptr) {
         return false;
     }
     return _driver->healthy();
+}
+
+bool AP_VisualOdom::healthy_pos() const
+{
+    if (!enabled() || _driver == nullptr) {
+        return false;
+    }
+    return _driver->healthy_pos();
+}
+
+bool AP_VisualOdom::healthy_vel() const
+{
+    if (!enabled() || _driver == nullptr) {
+        return false;
+    }
+    return _driver->healthy_vel();
 }
 
 // return quality as a measure from 0 ~ 100
@@ -297,9 +310,9 @@ bool AP_VisualOdom::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) co
         return false;
     }
 
-    // check healthy
-    if (!healthy()) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "not healthy");
+    // check healthy (require fresh pose/position data, not velocity-only)
+    if (!healthy_pos()) {
+        hal.util->snprintf(failure_msg, failure_msg_len, "%s", healthy() ? "no pose data" : "not healthy");
         return false;
     }
 

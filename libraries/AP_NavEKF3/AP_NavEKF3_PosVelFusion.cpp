@@ -324,8 +324,13 @@ void NavEKF3_core::ResetHeight(void)
     // set the variances to the measurement variance
     Pmut[9][9] = posDownObsNoise;
 
-    // Reset the vertical velocity state using GPS vertical velocity if we are airborne
-    // Check that GPS vertical velocity data is available and can be used
+#if EK3_FEATURE_EXTERNAL_NAV
+    const int8_t vzIdx = getActiveExtNavVelZIdx();
+    const bool extNavVzFresh = (vzIdx >= 0 && extNav[vzIdx].useVel &&
+                                extNav[vzIdx].velDelayed.err > 0.0f &&
+                                (imuSampleTime_ms - extNav[vzIdx].velMeasTime_ms < 500));
+#endif
+    // Reset the vertical velocity state using GPS or fresh active ExtNav vertical velocity if airborne
     if (inFlight &&
         (gpsIsInUse || badIMUdata) &&
         frontend->sources.useVelZSource(AP_NavEKF_Source::SourceZ::GPS, core_index) &&
@@ -333,8 +338,8 @@ void NavEKF3_core::ResetHeight(void)
         (imuSampleTime_ms - gpsDataDelayed.time_ms < 500)) {
         stateStruct.velocity.z =  gpsDataNew.vel.z;
 #if EK3_FEATURE_EXTERNAL_NAV
-    } else if (inFlight && extNavIdx(activeHgtSource) >= 0 && extNav[extNavIdx(activeHgtSource)].useVel) {
-        stateStruct.velocity.z = extNav[extNavIdx(activeHgtSource)].velDelayed.vel.z;
+    } else if (inFlight && extNavVzFresh) {
+        stateStruct.velocity.z = extNav[vzIdx].velDelayed.vel.z;
 #endif
     } else if (onGround) {
         stateStruct.velocity.z = 0.0f;
@@ -351,8 +356,7 @@ void NavEKF3_core::ResetHeight(void)
 
     // set the variances to the measurement variance
 #if EK3_FEATURE_EXTERNAL_NAV
-    const int8_t vzIdx = getActiveExtNavVelZIdx();
-    if (vzIdx >= 0 && extNav[vzIdx].useVel) {
+    if (extNavVzFresh) {
         Pmut[6][6] = sq(extNav[vzIdx].velDelayed.err);
     } else
 #endif
@@ -495,6 +499,67 @@ int8_t NavEKF3_core::getActiveExtNavVelZIdx() const
         return 1;
     }
     return -1;
+}
+
+uint32_t NavEKF3_core::getM22EkfSrcMask() const
+{
+    auto enc_xy = [](AP_NavEKF_Source::SourceXY s) -> uint32_t {
+        if (s == AP_NavEKF_Source::SourceXY::EXTNAV) { return 1U; }
+        if (s == AP_NavEKF_Source::SourceXY::LIO2)   { return 2U; }
+        if (s == AP_NavEKF_Source::SourceXY::NONE)   { return 0U; }
+        return 3U;
+    };
+    auto enc_z = [](AP_NavEKF_Source::SourceZ s) -> uint32_t {
+        if (s == AP_NavEKF_Source::SourceZ::EXTNAV) { return 1U; }
+        if (s == AP_NavEKF_Source::SourceZ::LIO2)   { return 2U; }
+        if (s == AP_NavEKF_Source::SourceZ::BARO || s == AP_NavEKF_Source::SourceZ::NONE) { return 0U; }
+        return 3U;
+    };
+    auto enc_yaw = [](AP_NavEKF_Source::SourceYaw s) -> uint32_t {
+        if (s == AP_NavEKF_Source::SourceYaw::EXTNAV) { return 1U; }
+        if (s == AP_NavEKF_Source::SourceYaw::LIO2)   { return 2U; }
+        if (s == AP_NavEKF_Source::SourceYaw::COMPASS || s == AP_NavEKF_Source::SourceYaw::NONE) { return 0U; }
+        return 3U;
+    };
+
+    const uint32_t src_set = ((uint32_t)frontend->sources.get_active_source_set() + 1U) & 0x3U;
+    const auto pxy = frontend->sources.getPosXYSource(core_index);
+    const auto vxy = frontend->sources.getVelXYSource(core_index);
+    const auto cfg_z = frontend->sources.getPosZSource(core_index);
+    const auto act_z = activeHgtSource;
+    const auto vz = frontend->sources.getVelZSource(core_index);
+    const auto yaw_s = frontend->sources.getYawSource(core_index);
+
+    uint32_t m = src_set;
+    m |= (enc_xy(pxy) << 2);
+    m |= (enc_xy(vxy) << 4);
+    m |= (enc_z(act_z) << 6);
+    m |= (enc_z(vz) << 8);
+    m |= (enc_yaw(yaw_s) << 10);
+
+    const bool pos_ok = !posTimeout && (imuSampleTime_ms - lastGpsPosPassTime_ms < 1000U);
+    const bool vel_ok = !velTimeout && (imuSampleTime_ms - lastVelPassTime_ms < 1000U);
+    const bool hgt_ok = !hgtTimeout && (imuSampleTime_ms - lastHgtPassTime_ms < 1000U);
+    bool vz_ok = vel_ok;
+    bool yaw_ok = (imuSampleTime_ms - last_mag_yaw_fuse_ms < 2000U);
+#if EK3_FEATURE_EXTERNAL_NAV
+    const int8_t vz_idx = getActiveExtNavVelZIdx();
+    if (vz_idx >= 0) {
+        vz_ok = (extNav[vz_idx].velInnovTime_ms != 0) && (dal.millis() - extNav[vz_idx].velInnovTime_ms < 1000U);
+    }
+    const int8_t yaw_idx = extNavIdx(yaw_s);
+    if (yaw_idx >= 0) {
+        yaw_ok = (extNav[yaw_idx].lastYawFuseTime_ms != 0) && (imuSampleTime_ms - extNav[yaw_idx].lastYawFuseTime_ms < 1500U);
+    }
+#endif
+    if (pos_ok) { m |= (1UL << 12); }
+    if (vel_ok) { m |= (1UL << 13); }
+    if (hgt_ok) { m |= (1UL << 14); }
+    if (vz_ok)  { m |= (1UL << 15); }
+    if (yaw_ok) { m |= (1UL << 16); }
+    if (validOrigin) { m |= (1UL << 17); }
+    if (cfg_z != act_z) { m |= (1UL << 18); }
+    return m;
 }
 
 int8_t NavEKF3_core::getUsedExtNavPosIdx() const
@@ -1560,7 +1625,8 @@ void NavEKF3_core::selectHeightForFusion()
     // If we haven't fused height data for a while or have bad IMU data, then declare the height data as being timed out
     // set height timeout period based on whether we have vertical GPS velocity available to constrain drift
     const int8_t extNavVzIdx = getActiveExtNavVelZIdx();
-    const bool extNavUseVel = (extNavVzIdx >= 0 && extNav[extNavVzIdx].useVel);
+    const bool extNavUseVel = (extNavVzIdx >= 0 && extNav[extNavVzIdx].useVel &&
+                               (imuSampleTime_ms - extNav[extNavVzIdx].velMeasTime_ms < 1000));
     hgtRetryTime_ms = ((useGpsVertVel || extNavUseVel) && !velTimeout) ? frontend->hgtRetryTimeMode0_ms : frontend->hgtRetryTimeMode12_ms;
     if (imuSampleTime_ms - lastHgtPassTime_ms > hgtRetryTime_ms ||
         (badIMUdata &&

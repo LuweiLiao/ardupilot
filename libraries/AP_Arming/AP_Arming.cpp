@@ -2154,8 +2154,7 @@ bool AP_Arming::visodom_checks(bool display_failure) const
     const auto &ahrs = AP::ahrs();
     const bool ext0_active = ahrs.ext_nav_active(0);
     const bool ext1_active = ahrs.ext_nav_active(1);
-    const bool check_ext0 = ext0_active || !ext1_active;
-    if (check_ext0) {
+    if (ext0_active) {
         AP_VisualOdom *visual_odom = AP::visualodom(0);
         if (visual_odom != nullptr) {
             char fail_msg[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1];

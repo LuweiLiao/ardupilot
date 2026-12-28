@@ -643,7 +643,6 @@ void GCS::update_sensor_status_flags()
     const bool vo1_en = (visual_odom1 != nullptr) && visual_odom1->enabled();
     if (vo0_en || vo1_en) {
         control_sensors_present |= MAV_SYS_STATUS_SENSOR_VISION_POSITION;
-        control_sensors_enabled |= MAV_SYS_STATUS_SENSOR_VISION_POSITION;
 #if AP_AHRS_ENABLED
         const bool act0 = AP::ahrs().ext_nav_active(0);
         const bool act1 = AP::ahrs().ext_nav_active(1);
@@ -651,12 +650,20 @@ void GCS::update_sensor_status_flags()
         const bool act0 = vo0_en;
         const bool act1 = false;
 #endif
-        bool vo_ok = true;
-        if (act0 || (!act0 && !act1 && vo0_en)) {
-            vo_ok &= (vo0_en && visual_odom0->healthy());
+        if ((act0 && vo0_en) || (act1 && vo1_en)) {
+            control_sensors_enabled |= MAV_SYS_STATUS_SENSOR_VISION_POSITION;
         }
-        if (act1) {
-            vo_ok &= (vo1_en && visual_odom1->healthy());
+        bool vo_ok = false;
+        if (act0 || act1) {
+            vo_ok = true;
+            if (act0) {
+                vo_ok &= (vo0_en && visual_odom0->healthy_pos());
+            }
+            if (act1) {
+                vo_ok &= (vo1_en && visual_odom1->healthy_pos());
+            }
+        } else {
+            vo_ok = (vo0_en && visual_odom0->healthy_pos()) || (vo1_en && visual_odom1->healthy_pos());
         }
         if (vo_ok) {
             control_sensors_health |= MAV_SYS_STATUS_SENSOR_VISION_POSITION;

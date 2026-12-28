@@ -1746,6 +1746,26 @@ bool NavEKF3::ext_nav_active(uint8_t inst) const
     return sources.ext_nav_active(inst, (num_cores > 0) ? num_cores : 1);
 }
 
+uint32_t NavEKF3::get_m22_ekf_src_mask() const
+{
+    if (core == nullptr || num_cores == 0 || primary >= num_cores) {
+        return 0;
+    }
+    uint32_t m = core[primary].getM22EkfSrcMask();
+    const uint32_t prim_src_bits = m & 0x0FFCU;
+    bool mismatch = false;
+    for (uint8_t i = 0; i < num_cores; i++) {
+        if (i == primary) { continue; }
+        if ((core[i].getM22EkfSrcMask() & 0x0FFCU) != prim_src_bits) {
+            mismatch = true;
+            break;
+        }
+    }
+    if (mismatch) { m |= (1UL << 19); }
+    m |= (((uint32_t)(primary & 0x7U)) << 20);
+    return m;
+}
+
 // return data for debugging optical flow fusion
 /*
  * Write body frame linear and angular displacement measurements from a visual odometry sensor

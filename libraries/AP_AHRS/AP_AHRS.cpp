@@ -1519,6 +1519,15 @@ bool AP_AHRS::ext_nav_active(uint8_t inst) const
 #endif
 }
 
+uint32_t AP_AHRS::get_m22_ekf_src_mask() const
+{
+#if HAL_NAVEKF3_AVAILABLE
+    return ekf3.EKF3.get_m22_ekf_src_mask();
+#else
+    return 0;
+#endif
+}
+
 // set the terrain SRTM altitude in meters above sea level
 // only used by optical flow when out of rangefinder range
 // Write terrain (derived from SRTM) altitude in meters above sea level

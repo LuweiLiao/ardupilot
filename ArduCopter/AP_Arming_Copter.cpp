@@ -48,6 +48,13 @@ bool AP_Arming_Copter::run_pre_arm_checks(bool display_failure)
         passed = false;
     }
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    if (copter.tritilt_lidar_cal_locked()) {
+        check_failed(display_failure, "LiDAR calibration active");
+        passed = false;
+    }
+#endif
+
     // always check motors
     char failure_msg[100] {};
     if (!copter.motors->arming_checks(ARRAY_SIZE(failure_msg), failure_msg)) {

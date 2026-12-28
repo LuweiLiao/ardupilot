@@ -67,7 +67,11 @@ void AP_VisualOdom_MAV::handle_pose_estimate(uint64_t remote_time_us, uint32_t t
 #endif
 
     // record time for health monitoring
-    _last_update_ms = AP_HAL::millis();
+    const uint32_t now_ms = AP_HAL::millis();
+    _last_update_ms = now_ms;
+    if (consume) {
+        _last_pos_update_ms = now_ms;
+    }
 }
 
 // consume vision velocity estimate data and send to EKF, velocity in NED meters per second
@@ -89,7 +93,11 @@ void AP_VisualOdom_MAV::handle_vision_speed_estimate(uint64_t remote_time_us, ui
     }
 
     // record time for health monitoring
-    _last_update_ms = AP_HAL::millis();
+    const uint32_t now_ms = AP_HAL::millis();
+    _last_update_ms = now_ms;
+    if (consume) {
+        _last_vel_update_ms = now_ms;
+    }
 
 #if HAL_LOGGING_ENABLED
     Write_VisualVelocity(remote_time_us, time_ms, vel, vel_err, reset_counter, !consume, _quality);

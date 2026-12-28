@@ -1326,6 +1326,12 @@ void GCS_MAVLINK_Copter::handle_message(const mavlink_message_t &msg)
         copter.g2.toy_mode.handle_message(msg);
         break;
 #endif
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    case MAVLINK_MSG_ID_NAMED_VALUE_FLOAT:
+        copter.tritilt_handle_named_float(msg);
+        GCS_MAVLINK::handle_message(msg);
+        break;
+#endif
     default:
         GCS_MAVLINK::handle_message(msg);
         break;

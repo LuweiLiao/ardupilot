@@ -4037,7 +4037,14 @@ static AP_VisualOdom *select_visual_odom_for_compid(uint8_t src_compid)
         }
     }
     AP_VisualOdom *viso = AP::visualodom(0);
-    return (viso != nullptr && viso->enabled()) ? viso : nullptr;
+    if (viso == nullptr || !viso->enabled()) {
+        return nullptr;
+    }
+    const int16_t viso_cid = viso->get_compid();
+    if (viso_cid > 0 && viso_cid <= 255 && src_compid != (uint8_t)viso_cid) {
+        return nullptr;
+    }
+    return viso;
 }
 
 void GCS_MAVLINK::handle_vision_position_estimate(const mavlink_message_t &msg)

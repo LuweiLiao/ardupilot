@@ -1043,6 +1043,8 @@ private:
     // tri_tilt.cpp: M22 pitch offset (virtual frame) state machine
     void tritilt_update();
     bool tritilt_level_before_landing() const;
+    void tritilt_handle_named_float(const mavlink_message_t &msg);
+    bool tritilt_lidar_cal_locked() const;
     TriTiltState _tritilt;
 #endif
 

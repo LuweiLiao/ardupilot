@@ -33,7 +33,17 @@ AP_VisualOdom_Backend::AP_VisualOdom_Backend(AP_VisualOdom &frontend) :
 bool AP_VisualOdom_Backend::healthy() const
 {
     // healthy if we have received sensor messages within the past 300ms
-    return ((AP_HAL::millis() - _last_update_ms) < AP_VISUALODOM_TIMEOUT_MS);
+    return (_last_update_ms != 0) && ((AP_HAL::millis() - _last_update_ms) < AP_VISUALODOM_TIMEOUT_MS);
+}
+
+bool AP_VisualOdom_Backend::healthy_pos() const
+{
+    return (_last_pos_update_ms != 0) && ((AP_HAL::millis() - _last_pos_update_ms) < AP_VISUALODOM_TIMEOUT_MS);
+}
+
+bool AP_VisualOdom_Backend::healthy_vel() const
+{
+    return (_last_vel_update_ms != 0) && ((AP_HAL::millis() - _last_vel_update_ms) < AP_VISUALODOM_TIMEOUT_MS);
 }
 
 #if HAL_MAVLINK_BINDINGS_ENABLED
@@ -53,6 +63,7 @@ void AP_VisualOdom_Backend::handle_vision_position_delta_msg(const mavlink_messa
 
     const uint32_t now_ms = AP_HAL::millis();
     _last_update_ms = now_ms;
+    _last_pos_update_ms = now_ms;
 
     // send to EKF
 #if AP_AHRS_ENABLED || HAL_LOGGING_ENABLED

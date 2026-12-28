@@ -304,7 +304,7 @@ void Copter::tritilt_update()
 #endif
 
     // -----------------------------------------------------------------------
-    // MAVLink telemetry: PitOff / PitTrue / RTZCh at 5 Hz
+    // MAVLink telemetry: PitOff / PitTrue / RTZCh at 5 Hz + M22EkfSrc at 1 Hz (or on change)
     // -----------------------------------------------------------------------
     if (now_ms - _tritilt.named_float_send_ms >= 200U) {
         _tritilt.named_float_send_ms = now_ms;
@@ -312,6 +312,15 @@ void Copter::tritilt_update()
         gcs().send_named_float("PitOff",  pitch_off_deg);
         gcs().send_named_float("PitTrue", pit_true);
         gcs().send_named_float("RTZCh",   return_zero_is_low ? 0.0f : 1.0f);
+        uint32_t ekf_mask = ahrs.get_m22_ekf_src_mask();
+        if (tritilt_lidar_cal_locked()) {
+            ekf_mask |= (1UL << 23);
+        }
+        if (ekf_mask != _tritilt.last_ekf_src_mask || (now_ms - _tritilt.ekf_src_send_ms >= 1000U)) {
+            _tritilt.last_ekf_src_mask = ekf_mask;
+            _tritilt.ekf_src_send_ms = now_ms;
+            gcs().send_named_float("M22EkfSrc", static_cast<float>(ekf_mask));
+        }
     }
 
 
@@ -350,6 +359,51 @@ bool Copter::tritilt_level_before_landing() const
 {
     return _tritilt.level_start_ms != 0 && fabsf(_tritilt.pitch_off_deg) > 1.0f &&
            !ap.land_complete_maybe && AP_HAL::millis() - _tritilt.level_start_ms < 40000U;
+}
+
+// Handle companion NAMED_VALUE_FLOAT (compid == LIO2_COMPID) to maintain FCU-level calibration arming interlock.
+void Copter::tritilt_handle_named_float(const mavlink_message_t &msg)
+{
+    uint8_t expect_cid = MAV_COMP_ID_ONBOARD_COMPUTER;
+#if HAL_VISUALODOM_ENABLED
+    const AP_VisualOdom *lio2 = AP::visualodom(1);
+    if (lio2 != nullptr && lio2->get_compid() > 0 && lio2->get_compid() <= 255) {
+        expect_cid = static_cast<uint8_t>(lio2->get_compid());
+    }
+#endif
+    if (msg.compid != expect_cid) {
+        return;
+    }
+    mavlink_named_value_float_t nv{};
+    mavlink_msg_named_value_float_decode(&msg, &nv);
+    if (!isfinite(nv.value)) {
+        return;
+    }
+    const uint32_t now_ms = AP_HAL::millis();
+    if (strncmp(nv.name, "LdrCalS", sizeof(nv.name)) == 0) {
+        const int code = static_cast<int>(lroundf(nv.value));
+        const bool active = ((code >= 1 && code <= 6) || (code >= 11 && code <= 14) || code == 19);
+        if (active && !motors->armed()) {
+            _tritilt.lidar_cal_lock = true;
+            _tritilt.lidar_cal_lock_ms = now_ms;
+        } else if (code == 0 || code == 20 || code == 21) {
+            _tritilt.lidar_cal_lock = false;
+        }
+    } else if (strncmp(nv.name, "RKSysSt", sizeof(nv.name)) == 0 && nv.value >= 0.0f && nv.value < 16777216.0f) {
+        const uint32_t st = static_cast<uint32_t>(lroundf(nv.value));
+        const uint32_t rk_mode = (st >> 6) & 0x7U;
+        if ((rk_mode == 4U || rk_mode == 5U) && !motors->armed()) {
+            _tritilt.lidar_cal_lock = true;
+            _tritilt.lidar_cal_lock_ms = now_ms;
+        } else if (rk_mode == 3U && _tritilt.lidar_cal_lock) {
+            _tritilt.lidar_cal_lock = false;
+        }
+    }
+}
+
+bool Copter::tritilt_lidar_cal_locked() const
+{
+    return _tritilt.lidar_cal_lock && (AP_HAL::millis() - _tritilt.lidar_cal_lock_ms < 30000U);
 }
 
 #endif  // AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED

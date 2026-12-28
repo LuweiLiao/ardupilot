@@ -28,6 +28,8 @@ public:
 
     // return true if sensor is basically healthy (we are receiving data)
     bool healthy() const;
+    bool healthy_pos() const;
+    bool healthy_vel() const;
 
     // return quality as a measure from -1 ~ 100
     // -1 means failed, 0 means unknown, 1 is worst, 100 is best
@@ -85,7 +87,9 @@ protected:
     void rotate_and_correct_position(Vector3f &position) const;
 
     AP_VisualOdom &_frontend;   // reference to frontend
-    uint32_t _last_update_ms;   // system time of last update from sensor (used by health checks)
+    uint32_t _last_update_ms;     // system time of last update from sensor (used by health checks)
+    uint32_t _last_pos_update_ms; // system time of last pose/position update
+    uint32_t _last_vel_update_ms; // system time of last velocity update
 
     // reset counter handling
     uint8_t _last_reset_counter;    // last sensor reset counter received

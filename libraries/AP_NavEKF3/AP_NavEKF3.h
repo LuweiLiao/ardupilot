@@ -271,6 +271,7 @@ public:
     void writeExtNav2Data(const Vector3f &pos, const Quaternion &quat, float posErr, float angErr, uint32_t timeStamp_ms, uint16_t delay_ms, uint32_t resetTime_ms);
     void writeExtNav2VelData(const Vector3f &vel, float err, uint32_t timeStamp_ms, uint16_t delay_ms);
     bool ext_nav_active(uint8_t inst) const;
+    uint32_t get_m22_ekf_src_mask() const;
 
     /*
      * Write terrain altitude (derived from SRTM) in meters above the origin
