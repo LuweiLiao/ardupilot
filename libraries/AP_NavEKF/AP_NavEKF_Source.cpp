@@ -630,6 +630,20 @@ bool AP_NavEKF_Source::ext_nav_active(uint8_t inst, uint8_t num_cores) const
     return false;
 }
 
+bool AP_NavEKF_Source::ext_nav_in_source_set(uint8_t set_idx, uint8_t inst) const
+{
+    if (set_idx >= AP_NAKEKF_SOURCE_SET_MAX) {
+        return false;
+    }
+    const SourceXY xy_want = (inst == 1) ? SourceXY::LIO2 : SourceXY::EXTNAV;
+    const SourceZ z_want = (inst == 1) ? SourceZ::LIO2 : SourceZ::EXTNAV;
+    const SourceYaw yaw_want = (inst == 1) ? SourceYaw::LIO2 : SourceYaw::EXTNAV;
+    const auto &src = _source_set[set_idx];
+    return src.posxy == xy_want || src.posz == z_want ||
+           src.velxy == xy_want || src.velz == z_want ||
+           src.yaw == yaw_want;
+}
+
 // return true if wheel encoder is enabled on any source
 bool AP_NavEKF_Source::wheel_encoder_enabled(void) const
 {

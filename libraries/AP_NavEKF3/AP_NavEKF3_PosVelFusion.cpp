@@ -789,9 +789,13 @@ void NavEKF3_core::SelectVelPosFusion()
 #if EK3_FEATURE_EXTERNAL_NAV
     // check for external nav position reset (VISO or LIO2)
     if (extNavPosIdx >= 0 && extNav[extNavPosIdx].dataToFuse && (PV_AidingMode == AID_ABSOLUTE) && (extNav[extNavPosIdx].dataDelayed.posReset || posxy_source_reset)) {
+        const bool is_src_switch = posxy_source_reset;
         // mark a source reset as consumed
         posxy_source_reset = false;
         ResetPositionNE(extNav[extNavPosIdx].dataDelayed.pos.x, extNav[extNavPosIdx].dataDelayed.pos.y);
+        if (is_src_switch && (imuSampleTime_ms - extNav[extNavPosIdx].velMeasTime_ms < 250)) {
+            ResetVelocity((extNavPosIdx == 1) ? resetDataSource::LIO2 : resetDataSource::EXTNAV);
+        }
         if (extNavIdx(activeHgtSource) == extNavPosIdx) {
             ResetPositionD(-hgtMea);
         }

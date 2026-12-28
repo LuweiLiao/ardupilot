@@ -1746,6 +1746,11 @@ bool NavEKF3::ext_nav_active(uint8_t inst) const
     return sources.ext_nav_active(inst, (num_cores > 0) ? num_cores : 1);
 }
 
+bool NavEKF3::ext_nav_in_source_set(uint8_t set_idx, uint8_t inst) const
+{
+    return sources.ext_nav_in_source_set(set_idx, inst);
+}
+
 uint32_t NavEKF3::get_m22_ekf_src_mask() const
 {
     if (core == nullptr || num_cores == 0 || primary >= num_cores) {

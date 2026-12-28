@@ -1519,6 +1519,15 @@ bool AP_AHRS::ext_nav_active(uint8_t inst) const
 #endif
 }
 
+bool AP_AHRS::ext_nav_in_source_set(uint8_t set_idx, uint8_t inst) const
+{
+#if HAL_NAVEKF3_AVAILABLE
+    return ekf3.EKF3.ext_nav_in_source_set(set_idx, inst);
+#else
+    return false;
+#endif
+}
+
 uint32_t AP_AHRS::get_m22_ekf_src_mask() const
 {
 #if HAL_NAVEKF3_AVAILABLE

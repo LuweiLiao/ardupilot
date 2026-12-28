@@ -35,6 +35,7 @@ struct TriTiltState {
     AP_Float frc_mass;      // TTLT_FRC_MASS: effective front probe mass for specific-force compensation (kg)
     AP_Float frc_filt;      // TTLT_FRC_FILT: LPF cutoff for body-X/Z specific force compensation (Hz)
     AP_Float frc_bz;        // TTLT_FRC_BZ: lateral body-Z bending gravity/inertia cross-talk coeff (kg)
+    AP_Int8  lio_fail;      // TTLT_LIO_FAIL: auto switch SRC1(LIO2) -> SRC2(MoCap) on LIO2 fault
 
     // M22 tilt and joint parameters, read by AP_MotorsTri_M22 (TTLT_ENABLE, TTLT_PIT_MAX, ...)
     AP_MotorsTri_M22_TiltParams m22;
@@ -78,10 +79,17 @@ struct TriTiltState {
     uint32_t warn_switch_low_ms;
     uint32_t warn_rear_ms;
     uint32_t named_float_send_ms;
-    uint32_t ekf_src_send_ms;
-    uint32_t last_ekf_src_mask;
-    bool     lidar_cal_lock;
-    uint32_t lidar_cal_lock_ms;
+    uint32_t ekf_src_send_ms{};
+    uint32_t last_ekf_src_mask{};
+    bool     lidar_cal_lock{};
+    uint32_t lidar_cal_lock_ms{};
+    uint32_t rk_sys_st{};
+    uint32_t rk_sys_st_ms{};
+    uint32_t lio2_ready_since_ms{};
+    uint32_t lio2_bad_since_ms{};
+    uint32_t warn_lio2_fail_ms{};
+    bool     lio2_ever_ready{};
+    bool     lio2_failover_latched{};
 
     // Boundary notification flags (fire once on entry)
     bool upper_limit_reported;

@@ -167,6 +167,13 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("FRC_BZ", 47, TriTiltState, frc_bz, 0.0f),
 
+    // @Param: LIO_FAIL
+    // @DisplayName: Auto failover from SRC1 LIO2 to SRC2 MoCap
+    // @Description: Automatically switch EKF3 from SRC1 (LIO2) to SRC2 (MoCap/ExternalNav) when LIO2 fails or degrades and MoCap is healthy. Latches on SRC2 until manually switched back to SRC1.
+    // @Values: 0:Disabled,1:Enabled
+    // @User: Standard
+    AP_GROUPINFO("LIO_FAIL", 48, TriTiltState, lio_fail, 1),
+
     // @Param: ENABLE
     // @DisplayName: M22 tilt enable
     // @Description: Enable fixed-point tilting: the pitch joints compensate the pitch offset and the attitude controller's forward thrust is applied. When 0 the pitch offset state machine does not run. Was MOT_TILT_EN.

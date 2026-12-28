@@ -122,6 +122,7 @@ public:
     bool ext_nav_enabled(void) const;
     bool ext_nav_inst_enabled(uint8_t inst) const;
     bool ext_nav_active(uint8_t inst, uint8_t num_cores = 0) const;
+    bool ext_nav_in_source_set(uint8_t set_idx, uint8_t inst) const;
 
     // return true if GPS yaw is enabled on any source
     bool gps_yaw_enabled(void) const;
