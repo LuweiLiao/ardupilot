@@ -120,18 +120,27 @@ void Copter::tritilt_update()
     }
 
     // Land, RTL and landings in other modes touch down on the gear, so return to level first. The descent is
-    // paused meanwhile, see tritilt_level_before_landing(). Overrides the stick, the switch and commands.
-    const bool auto_level = motors->armed() && !ap.land_complete && !is_zero(pitch_off_deg) &&
-                            (flightmode->is_landing() || flightmode->mode_number() == Mode::Number::LAND ||
-                             flightmode->mode_number() == Mode::Number::RTL || flightmode->mode_number() == Mode::Number::SMART_RTL);
-    if (auto_level) {
+    // paused meanwhile, see tritilt_level_before_landing(). EKF/LIO2 failsafe into AltHold also latches
+    // fs_level_active so a tilted airframe automatically returns to 0 deg for safe pilot takeover.
+    if (!motors->armed() || ap.land_complete || is_zero(pitch_off_deg)) {
+        _tritilt.fs_level_active = false;
+    }
+    const bool landing_level = motors->armed() && !ap.land_complete && !is_zero(pitch_off_deg) &&
+                               (flightmode->is_landing() || flightmode->mode_number() == Mode::Number::LAND ||
+                                flightmode->mode_number() == Mode::Number::RTL || flightmode->mode_number() == Mode::Number::SMART_RTL);
+    const bool fs_level = motors->armed() && !ap.land_complete && !is_zero(pitch_off_deg) && _tritilt.fs_level_active;
+    const bool auto_level = landing_level || fs_level;
+    if (landing_level) {
         if (_tritilt.level_start_ms == 0) {
             _tritilt.level_start_ms = MAX(now_ms, 1U);
             gcs().send_text(MAV_SEVERITY_WARNING, "M22: levelling before landing");
         }
-        _tritilt.state = State::RTZ_ACTIVE;
     } else {
         _tritilt.level_start_ms = 0;
+    }
+    if (auto_level) {
+        _tritilt.cmd_pending = false;
+        _tritilt.state = State::RTZ_ACTIVE;
     }
 
     // -----------------------------------------------------------------------
@@ -195,14 +204,16 @@ void Copter::tritilt_update()
         break;
 
     case State::RTZ_ACTIVE:
-        if (rtz_reset && !auto_level) {
+        if (is_zero(pitch_off_deg)) {
+            _tritilt.state           = State::HOLD;
+            _tritilt.rtz_needs_reset = true;
+            if (!_tritilt.zero_position_reported) {
+                _tritilt.zero_position_reported = true;
+                gcs().send_text(MAV_SEVERITY_NOTICE, "Tilt servo pitch at zero");
+            }
+        } else if (rtz_reset && !auto_level) {
             _tritilt.state = State::HOLD;
             gcs().send_text(MAV_SEVERITY_NOTICE, "Tilt servo return to zero cancelled");
-        } else if (is_zero(pitch_off_deg)) {
-            _tritilt.state                  = State::HOLD;
-            _tritilt.rtz_needs_reset        = true;
-            _tritilt.zero_position_reported = true;
-            gcs().send_text(MAV_SEVERITY_NOTICE, "Tilt servo pitch at zero");
         } else {
             const float rate = auto_level ? MAX(_tritilt.rtz_rate.get(), MAX(_tritilt.rate_max.get(), 5.0f)) : _tritilt.rtz_rate.get();
             pitch_rate = (pitch_off_deg > 0.0f) ? -rate : rate;
@@ -433,12 +444,49 @@ bool Copter::tritilt_lio2_active_lost(uint32_t min_ms) const
 #endif
 }
 
+void Copter::tritilt_on_ekf_failsafe(bool from_lio2_loss)
+{
+    if (!motors->armed()) {
+        return;
+    }
+
+    // Cancel any pending MAVLink tilt command and automatically level the airframe to 0 deg
+    // so the pilot takes over a level craft in AltHold.
+    _tritilt.cmd_pending = false;
+    if (_tritilt.state == TriTiltState::State::GOTO_TARGET) {
+        _tritilt.state = TriTiltState::State::HOLD;
+    }
+    if (!ap.land_complete && !is_zero(_tritilt.pitch_off_deg) && !_tritilt.fs_level_active) {
+        _tritilt.fs_level_active = true;
+        gcs().send_text(MAV_SEVERITY_WARNING, "M22: levelling to zero (EKF failsafe)");
+    }
+
+#if AP_AHRS_NAVEKF3_ENABLED && HAL_VISUALODOM_ENABLED
+    // Immediately switch EKF3 to SRC3 (Baro height + pure gyro yaw, no ExtNav/LIO2)
+    // so AltHold uses clean barometer altitude instead of dead or corrupted LiDAR Z.
+    const uint8_t active_set = ahrs.get_posvelyaw_source_set();
+    const bool src3_non_extnav = !ahrs.ext_nav_in_source_set(2, 1) && !ahrs.ext_nav_in_source_set(2, 0);
+    const bool active_uses_extnav = ahrs.ext_nav_in_source_set(active_set, 1) || ahrs.ext_nav_in_source_set(active_set, 0);
+    if (active_set != 2U && src3_non_extnav && (from_lio2_loss || active_uses_extnav)) {
+        if (ahrs.set_posvelyaw_source_set(AP_NavEKF_Source::SourceSetSelection::TERTIARY)) {
+            _tritilt.lio2_failover_latched = true;
+            _tritilt.lio2_failover_was_ekf = !from_lio2_loss;
+            _tritilt.lio2_bad_since_ms = 0U;
+            _tritilt.lio2_loss_since_ms = 0U;
+            _tritilt.ekf_src_send_ms = 0U;
+            gcs().send_text(MAV_SEVERITY_CRITICAL, "M22 EKF: switched to SRC3 Baro+Gyro");
+        }
+    }
+#else
+    (void)from_lio2_loss;
+#endif
+}
+
 void Copter::tritilt_update_lio2_failover(uint32_t now_ms)
 {
 #if AP_AHRS_NAVEKF3_ENABLED && HAL_VISUALODOM_ENABLED
     if (_tritilt.lio_fail.get() <= 0 ||
-        !ahrs.ext_nav_in_source_set(0, 1) ||
-        !ahrs.ext_nav_in_source_set(1, 0)) {
+        !ahrs.ext_nav_in_source_set(0, 1)) {
         _tritilt.lio2_ready_since_ms = 0U;
         _tritilt.lio2_bad_since_ms = 0U;
         _tritilt.viso_ok_since_ms = 0U;
@@ -451,8 +499,9 @@ void Copter::tritilt_update_lio2_failover(uint32_t now_ms)
     const AP_VisualOdom *viso = AP::visualodom(0);
     const bool armed = motors->armed();
     const uint8_t active_set = ahrs.get_posvelyaw_source_set();
+    const bool src2_has_mocap = ahrs.ext_nav_in_source_set(1, 0);
     const bool lio2_stream_ok = (lio2 != nullptr && lio2->enabled() && lio2->healthy_pos() && lio2->healthy_vel());
-    const bool viso_ok = (viso != nullptr && viso->enabled() && viso->healthy_pos() && viso->healthy_vel());
+    const bool viso_ok = src2_has_mocap && (viso != nullptr && viso->enabled() && viso->healthy_pos() && viso->healthy_vel());
     if (viso_ok) {
         if (_tritilt.viso_ok_since_ms == 0U) {
             _tritilt.viso_ok_since_ms = MAX(now_ms, 1U);
@@ -476,17 +525,20 @@ void Copter::tritilt_update_lio2_failover(uint32_t now_ms)
         _tritilt.lio2_bad_since_ms = 0U;
         _tritilt.lio2_loss_since_ms = 0U;
         _tritilt.lio2_nomocap_fs_sent = false;
-        // On ground (disarmed): automatically return to SRC1 (LIO2) once LIO2 is healthy again if
-        // (a) auto-failover moved us to SRC2 due to a stream/RK restart (e.g., bench maintenance), OR
-        // (b) SRC2 (MoCap) is no longer available (e.g., vehicle carried out of the MoCap volume).
+        // On ground (disarmed): automatically return to SRC1 (LIO2) once LIO2 is healthy again if:
+        //  (a) SRC2 (MoCap) failover was caused by a stream/RK restart, OR MoCap is no longer present, OR
+        //  (b) SRC3 (Baro+Gyro) was entered by automatic failsafe (never fight a manual pilot SRC3 selection).
         // While armed, never auto-return (strict anti-flap latch in flight).
-        const bool can_ground_return = !armed && active_set == 1U && lio2_stream_ok && !rk_hard_fault && !rk_cal &&
-                                       (!viso_ok || (_tritilt.lio2_failover_latched && !_tritilt.lio2_failover_was_ekf));
+        const bool can_return_from_src2 = (active_set == 1U) &&
+                                          (!viso_ok || (_tritilt.lio2_failover_latched && !_tritilt.lio2_failover_was_ekf));
+        const bool can_return_from_src3 = (active_set == 2U) && _tritilt.lio2_failover_latched;
+        const bool can_ground_return = !armed && lio2_stream_ok && !rk_hard_fault && !rk_cal &&
+                                       (can_return_from_src2 || can_return_from_src3);
         if (can_ground_return) {
             if (_tritilt.lio2_ready_since_ms == 0U) {
                 _tritilt.lio2_ready_since_ms = MAX(now_ms, 1U);
             }
-            const uint32_t return_ms = viso_ok ? 3000U : 500U;
+            const uint32_t return_ms = (active_set == 2U) ? 1500U : (viso_ok ? 3000U : 500U);
             if (now_ms - _tritilt.lio2_ready_since_ms >= return_ms) {
                 if (ahrs.set_posvelyaw_source_set(AP_NavEKF_Source::SourceSetSelection::PRIMARY)) {
                     _tritilt.lio2_failover_latched = false;
@@ -584,14 +636,15 @@ void Copter::tritilt_update_lio2_failover(uint32_t now_ms)
             gcs().send_text(MAV_SEVERITY_CRITICAL, "M22 EKF: LIO2 %s -> SRC2 MoCap", reason);
         }
     } else {
-        // P0-03 fix: outside MoCap, if active LIO2 is completely lost for >=1.5s while armed
-        // in a position-dependent mode (Loiter / TiltPos / TiltContact), trigger configured
-        // EKF failsafe (FS_EKF_ACTION: AltHold or Land) instead of 7-11s blind IMU dead-reckoning!
+        // Outside MoCap: if active LIO2 is completely lost for >=1.5s while armed,
+        // immediately switch EKF3 to SRC3 (Baro height + pure gyro yaw), level tilt to 0 deg,
+        // and trigger configured EKF failsafe (FS_EKF_ACTION=2 -> AltHold for manual pilot takeover).
         if (armed && lio2_hard_lost && _tritilt.lio2_loss_since_ms != 0U &&
             (now_ms - _tritilt.lio2_loss_since_ms >= 1500U) &&
-            !_tritilt.lio2_nomocap_fs_sent && flightmode->requires_position()) {
+            !_tritilt.lio2_nomocap_fs_sent) {
             _tritilt.lio2_nomocap_fs_sent = true;
-            gcs().send_text(MAV_SEVERITY_CRITICAL, "M22 EKF: LIO2 lost >1.5s (no MoCap) -> failsafe");
+            gcs().send_text(MAV_SEVERITY_CRITICAL, "M22 EKF: LIO2 lost >1.5s -> SRC3 Baro + AltHold");
+            tritilt_on_ekf_failsafe(true);
             failsafe_ekf_event();
         } else if (_tritilt.warn_lio2_fail_ms == 0U || (now_ms - _tritilt.warn_lio2_fail_ms >= 5000U)) {
             _tritilt.warn_lio2_fail_ms = now_ms;

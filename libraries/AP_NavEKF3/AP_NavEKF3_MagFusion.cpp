@@ -521,6 +521,12 @@ void NavEKF3_core::SelectMagFusion()
                 }
                 lastSynthYawTime_ms = imuSampleTime_ms;
             }
+        } else if (tiltAlignComplete && yawAlignComplete && onGround && !motorsArmed &&
+                   extNav[yawIdx].lastYawFuseTime_ms != 0 &&
+                   (imuSampleTime_ms - extNav[yawIdx].lastYawFuseTime_ms > 5000)) {
+            // On ground and disarmed: re-align yaw on next valid LIO2/ExtNav sample after
+            // >5s outage or rejection (e.g. companion restart or rotating vehicle while stopped).
+            yaw_source_reset = true;
         }
     }
 #endif // EK3_FEATURE_EXTERNAL_NAV

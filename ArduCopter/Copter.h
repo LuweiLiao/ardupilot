@@ -1046,6 +1046,7 @@ private:
     void tritilt_handle_named_float(const mavlink_message_t &msg);
     bool tritilt_lidar_cal_locked() const;
     bool tritilt_lio2_active_lost(uint32_t min_ms) const;
+    void tritilt_on_ekf_failsafe(bool from_lio2_loss);
     void tritilt_update_lio2_failover(uint32_t now_ms);
     TriTiltState _tritilt;
 #endif

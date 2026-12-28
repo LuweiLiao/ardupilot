@@ -194,6 +194,11 @@ void Copter::failsafe_ekf_event()
         return;
     }
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // Level tilt and switch EKF3 to SRC3 (Baro+Gyro) before entering AltHold/failsafe mode.
+    tritilt_on_ekf_failsafe(false);
+#endif
+
     // take action based on fs_ekf_action parameter
     switch ((FS_EKF_Action)g.fs_ekf_action) {
         case FS_EKF_Action::REPORT_ONLY:

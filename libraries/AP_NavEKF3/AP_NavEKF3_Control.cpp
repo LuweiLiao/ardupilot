@@ -412,8 +412,15 @@ void NavEKF3_core::setAidingMode()
                     (imuSampleTime_ms - lastGpsPosPassTime_ms > maxLossTime_ms);
             }
 
-            if (attAidLossCritical) {
-                // if the loss of attitude data is critical, then put the filter into a constant position mode
+            const bool noHorizSourceConfigured =
+                (frontend->sources.getPosXYSource(core_index) == AP_NavEKF_Source::SourceXY::NONE) &&
+                (frontend->sources.getVelXYSource(core_index) == AP_NavEKF_Source::SourceXY::NONE) &&
+                !assume_zero_sideslip() && !drag.fusionEnabled;
+
+            if (attAidLossCritical || noHorizSourceConfigured) {
+                // if the loss of attitude data is critical, or active source set explicitly has
+                // no horizontal pos/vel source (e.g. Baro+Gyro AltHold fallback SRC3), immediately
+                // enter constant-position mode so roll/pitch tilt stays constrained without a 15s wait.
                 PV_AidingMode = AID_NONE;
                 posTimeout = true;
                 velTimeout = true;
@@ -455,8 +462,12 @@ void NavEKF3_core::setAidingMode()
                 // baro height is fused with the EKF origin height correction applied to the measurement
                 meaHgtAtTakeOff += (ftype)(ekfGpsRefHgt - 0.01 * (double)EKF_origin.alt);
             }
-            // reset the vertical position state to faster recover from baro errors experienced during touchdown
-            stateStruct.position.z = -meaHgtAtTakeOff;
+            // reset the vertical position state on ground to faster recover from baro errors
+            // experienced during touchdown; in flight let selectHeightForFusion() handle any
+            // height source switch atomically via ResetPositionD() so posDResetCount stays exact.
+            if (onGround) {
+                stateStruct.position.z = -meaHgtAtTakeOff;
+            }
             // store the current height to be used to keep reporting
             // the last known position
             lastKnownPositionD = stateStruct.position.z;

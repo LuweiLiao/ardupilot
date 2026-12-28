@@ -579,10 +579,11 @@ bool AP_Arming_Copter::arm_checks(AP_Arming::Method method)
         return false;
     }
 
-    // if non-compass is source of heading we can skip compass health check
+    // if compass is disabled or non-compass is source of heading we can skip compass health check
+    const Compass &_compass = AP::compass();
     if (check_enabled(Check::COMPASS) &&
+        _compass.use_for_yaw(0) &&
         !ahrs.using_noncompass_for_yaw()) {
-        const Compass &_compass = AP::compass();
         // check compass health
         if (!_compass.healthy()) {
             check_failed(true, "Compass %d not healthy", _compass.get_first_usable() + 1);

@@ -96,6 +96,7 @@ struct TriTiltState {
     bool     lio2_failover_latched{};
     bool     lio2_failover_was_ekf{};
     bool     lio2_nomocap_fs_sent{};
+    bool     fs_level_active{};
 
     // Boundary notification flags (fire once on entry)
     bool upper_limit_reported;
