@@ -752,6 +752,20 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
     }
 #endif
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    case AUX_FUNC::AVOID_PROXIMITY: {
+        if (!copter.m22_safety_shield.handle_aux_avoid_switch(ch_flag, trigger.source)) {
+            return false;
+        }
+#if AP_AVOIDANCE_ENABLED
+        if (copter.avoid.proximity_avoidance_enabled() != (ch_flag != AuxSwitchPos::LOW)) {
+            copter.avoid.proximity_avoidance_enable(ch_flag != AuxSwitchPos::LOW);
+        }
+#endif
+        return true;
+    }
+#endif
+
     default:
         return RC_Channel::do_aux_function(trigger);
     }

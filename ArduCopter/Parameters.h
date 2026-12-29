@@ -753,6 +753,9 @@ public:
 #if MODE_TILTCONTACT_ENABLED
     void *mode_tiltcontact_ptr;
 #endif
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    void *m22_safety_shield_ptr;
+#endif
 
 };
 

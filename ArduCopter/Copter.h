@@ -175,6 +175,7 @@
 #include "UserParameters.h"
 #endif
 #include "mode.h"
+#include "m22_safety_shield.h"
 #include "m22_cg_estimator.h"
 
 class Copter : public AP_Vehicle {
@@ -202,6 +203,7 @@ public:
     friend class AutoTune;
 
     friend class Mode;
+    friend class M22SafetyShield;
     friend class ModeAcro;
     friend class ModeAcro_Heli;
     friend class ModeAltHold;
@@ -1064,6 +1066,9 @@ private:
 #endif
 #if AP_M22_CG_ESTIMATOR_ENABLED
     M22CgEstimator cg_estimator;
+#endif
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    M22SafetyShield m22_safety_shield;
 #endif
 
     // UserCode.cpp

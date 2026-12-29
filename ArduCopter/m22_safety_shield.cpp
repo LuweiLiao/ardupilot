@@ -1,0 +1,391 @@
+#include "Copter.h"
+#include "m22_safety_shield.h"
+
+const AP_Param::GroupInfo M22SafetyShield::var_info[] = {
+
+    // @Param: ENABLE
+    // @DisplayName: M22 3D obstacle guard and top-contact safety shield enable
+    // @Description: 0=Shadow/Disabled (safe default), 1=Active post-shaper shield in Mode 29/30
+    // @Values: 0:Disabled,1:Enabled
+    // @User: Advanced
+    AP_GROUPINFO("ENABLE", 1, M22SafetyShield, _enable, 0),
+
+    // @Param: TIMEOUT_MS
+    // @DisplayName: M22 shield timeout before GUARD_LOST
+    // @Units: ms
+    // @Range: 200 1500
+    // @User: Advanced
+    AP_GROUPINFO("TIMEOUT_MS", 2, M22SafetyShield, _timeout_ms, 500),
+
+    // @Param: SAFE_LAT_M
+    // @DisplayName: M22 lateral obstacle braking stop margin from airframe envelope
+    // @Units: m
+    // @Range: 0.20 1.50
+    // @User: Advanced
+    AP_GROUPINFO("SAFE_LAT_M", 3, M22SafetyShield, _safe_lat_m, 0.35f),
+
+    // @Param: HARD_STOP_M
+    // @DisplayName: M22 Mode 30 CONTACT lateral hard intrusion threshold
+    // @Units: m
+    // @Range: 0.15 0.60
+    // @User: Advanced
+    AP_GROUPINFO("HARD_STOP_M", 4, M22SafetyShield, _hard_stop_m, 0.25f),
+
+    // @Param: BRK_ACCEL
+    // @DisplayName: M22 shield braking deceleration
+    // @Units: m/s/s
+    // @Range: 0.5 4.0
+    // @User: Advanced
+    AP_GROUPINFO("BRK_ACCEL", 5, M22SafetyShield, _brk_accel_mss, 1.5f),
+
+    // @Param: APP_PHI_MAX
+    // @DisplayName: M22 Mode 30 APPROACH max target surface tilt angle for soft-touch exemption
+    // @Units: deg
+    // @Range: 5 35
+    // @User: Advanced
+    AP_GROUPINFO("APP_PHI_MAX", 6, M22SafetyShield, _app_phi_max_deg, 20.0f),
+
+    // @Param: D_MIN_CEIL
+    // @DisplayName: M22 absolute axial rotor clearance floor during flat top contact
+    // @Units: m
+    // @Range: 0.18 0.45
+    // @User: Advanced
+    AP_GROUPINFO("D_MIN_CEIL", 7, M22SafetyShield, _d_min_ceil_m, 0.22f),
+
+    // @Param: WITNESS_HZ
+    // @DisplayName: M22 Track-2 physical FRD IMU witness rate to companion (DATA64 type=222)
+    // @Units: Hz
+    // @Range: 0 50
+    // @User: Advanced
+    AP_GROUPINFO("WITNESS_HZ", 8, M22SafetyShield, _witness_hz, 50),
+
+    AP_GROUPEND
+};
+
+M22SafetyShield::M22SafetyShield()
+{
+    AP_Param::setup_object_defaults(this, var_info);
+}
+
+void M22SafetyShield::note_companion_chan(mavlink_channel_t chan, uint32_t now_ms)
+{
+    _companion_chan = chan;
+    _companion_seen_ms = MAX(now_ms, 1U);
+}
+
+void M22SafetyShield::handle_shield_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms)
+{
+    (void)sysid;
+    if (compid != MAV_COMP_ID_ONBOARD_COMPUTER && compid != MAV_COMP_ID_MISSIONPLANNER) {
+        _rx_drop_count++;
+        return;
+    }
+    M22ShieldMath::UnpackedShield u{};
+    if (!M22ShieldMath::unpack_shield_wire(raw, u)) {
+        _rx_drop_count++;
+        return;
+    }
+    if (_has_seq) {
+        const int16_t dseq = int16_t(u.seq - _last_seq);
+        if (dseq <= 0) {
+            _rx_drop_count++;
+            return;
+        }
+    }
+    _has_seq = true;
+    _last_seq = u.seq;
+    _sh = u;
+    _has_rx = true;
+    _last_rx_ms = MAX(now_ms, 1U);
+    if (copter.pos_control != nullptr) {
+        _pos_at_rx_ned_m = copter.pos_control->get_pos_estimate_NED_m();
+    }
+    _rx_count++;
+}
+
+bool M22SafetyShield::estop_or_i4_active(uint32_t now_ms) const
+{
+    if (!_has_rx || _last_rx_ms == 0U || (now_ms - _last_rx_ms) > 1000U) {
+        return false;
+    }
+    return ((_sh.flags & M22ShieldMath::FLAG_ESTOP) != 0U) ||
+           ((_sh.flags & M22ShieldMath::FLAG_IMU_2OO3_OK) == 0U);
+}
+
+void M22SafetyShield::update_50hz()
+{
+    const uint32_t now_ms = AP_HAL::millis();
+
+    const bool r_mid = (copter.channel_roll == nullptr) || fabsf(copter.channel_roll->norm_input_dz()) < 0.10f;
+    const bool p_mid = (copter.channel_pitch == nullptr) || fabsf(copter.channel_pitch->norm_input_dz()) < 0.10f;
+    const bool y_mid = (copter.channel_yaw == nullptr) || fabsf(copter.channel_yaw->norm_input_dz()) < 0.10f;
+    const bool t_mid = (copter.channel_throttle == nullptr) || fabsf(copter.channel_throttle->norm_input() - 0.5f) < 0.10f;
+    if (r_mid && p_mid && y_mid && t_mid) {
+        if (_sticks_centered_since_ms == 0U) {
+            _sticks_centered_since_ms = MAX(now_ms, 1U);
+        }
+    } else {
+        _sticks_centered_since_ms = 0U;
+    }
+
+    const int8_t whz = constrain_int16(_witness_hz.get(), 0, 50);
+    if (whz > 0 && _companion_seen_ms != 0U && (now_ms - _companion_seen_ms) < 10000U) {
+        const uint32_t period_ms = MAX(20U, uint32_t(1000U / uint32_t(whz)));
+        if (now_ms - _witness_last_ms >= period_ms) {
+            GCS_MAVLINK *link = gcs().chan(uint8_t(_companion_chan));
+            if (link != nullptr && link->is_active() && HAVE_PAYLOAD_SPACE(_companion_chan, DATA64)) {
+                Vector3f g_frd, a_frd;
+                uint64_t sample_us = 0ULL;
+                uint8_t imu_id = 0U;
+                if (AP::ins().get_physical_imu_witness(g_frd, a_frd, sample_us, imu_id)) {
+                    M22ShieldMath::PhysImuWitnessWire w{};
+                    w.sample_us = sample_us;
+                    w.gx_frd = g_frd.x;
+                    w.gy_frd = g_frd.y;
+                    w.gz_frd = g_frd.z;
+                    w.ax_frd = a_frd.x;
+                    w.ay_frd = a_frd.y;
+                    w.az_frd = a_frd.z;
+                    w.imu_id = imu_id;
+                    w.flags = 0x01U;
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+                    if (copter.tritilt_body_frame_active()) {
+                        w.flags |= 0x02U;
+                    }
+#endif
+                    w.seq = ++_witness_seq;
+                    uint8_t payload64[64]{};
+                    memcpy(payload64, &w, sizeof(w));
+                    mavlink_msg_data64_send(_companion_chan, M22ShieldMath::DATA64_TYPE_PHYS_WITNESS,
+                                            sizeof(w), payload64);
+                    _witness_last_ms = now_ms;
+                }
+            }
+        }
+    }
+
+    if (now_ms - _last_stat_ms >= 1000U) {
+        _last_stat_ms = now_ms;
+        uint32_t mask = 0U;
+        if (_enable.get() != 0) mask |= (1U << 0);
+        if (_pilot_enable) mask |= (1U << 1);
+        if (_last_tier == FreshTier::FRESH) mask |= (1U << 2);
+        if (_last_tier == FreshTier::EXTRAP) mask |= (1U << 3);
+        if (_last_tier == FreshTier::GUARD_LOST) mask |= (1U << 4);
+        if (_last_clamped) mask |= (1U << 5);
+        if (_has_rx && (_sh.flags & M22ShieldMath::FLAG_PROBE_PLANE_VALID) != 0U) mask |= (1U << 6);
+        if (_has_rx && (_sh.flags & M22ShieldMath::FLAG_PROBE_NON_PLANAR) != 0U) mask |= (1U << 7);
+        if (estop_or_i4_active(now_ms)) mask |= (1U << 8);
+        if (_companion_seen_ms != 0U && (now_ms - _companion_seen_ms) < 10000U) mask |= (1U << 9);
+        gcs().send_named_float("ObsGrdSt", float(mask));
+    }
+}
+
+M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ned_from_tfru,
+                                                            const Vector3f &xT_ned,
+                                                            const Vector3p &pos_act_m,
+                                                            Vector3p &pos_ned_m,
+                                                            Vector3f &vel_t_ms,
+                                                            Vector3f &accel_t_mss,
+                                                            bool in_approach,
+                                                            bool in_contact)
+{
+    ShieldAction act{};
+    const uint32_t now_ms = AP_HAL::millis();
+    act.enabled = is_enabled();
+    act.rear_clear = true;
+    act.min_clear_m = 30.0f;
+    act.estop_or_i4 = estop_or_i4_active(now_ms);
+
+    if (!act.enabled) {
+        _last_tier = FreshTier::OFF;
+        _last_clamped = false;
+        _last_min_clear_m = 30.0f;
+        return act;
+    }
+
+    const uint32_t timeout_ms = uint32_t(constrain_int16(_timeout_ms.get(), 200, 1500));
+    const uint32_t rx_age_ms = (_has_rx && _last_rx_ms != 0U) ? (now_ms - _last_rx_ms) : 99999U;
+    const uint32_t eff_age_ms = rx_age_ms + (_has_rx ? uint32_t(_sh.age_ms) : 0U);
+    const bool pkt_guard_ok = _has_rx && ((_sh.flags & M22ShieldMath::FLAG_GUARD_OK) != 0U);
+
+    if (!_has_rx || rx_age_ms > timeout_ms || !pkt_guard_ok) {
+        act.tier = FreshTier::GUARD_LOST;
+        act.guard_lost = true;
+        _last_tier = FreshTier::GUARD_LOST;
+    } else if (eff_age_ms <= 150U) {
+        act.tier = FreshTier::FRESH;
+        _last_tier = FreshTier::FRESH;
+    } else if (rx_age_ms <= timeout_ms) {
+        act.tier = FreshTier::EXTRAP;
+        _last_tier = FreshTier::EXTRAP;
+    } else {
+        act.tier = FreshTier::GUARD_LOST;
+        act.guard_lost = true;
+        _last_tier = FreshTier::GUARD_LOST;
+    }
+
+    const Matrix3f Rt = R_ned_from_tfru.transposed();
+    Vector3f v_ned = R_ned_from_tfru * vel_t_ms;
+    Vector3f a_ned = R_ned_from_tfru * accel_t_mss;
+
+    if (act.guard_lost) {
+        const float vx = v_ned * xT_ned;
+        if (vx > 0.0f) {
+            v_ned -= xT_ned * vx;
+            const float ax = a_ned * xT_ned;
+            if (ax > 0.0f) {
+                a_ned -= xT_ned * ax;
+            }
+            act.clamped = true;
+        }
+        const float spd = v_ned.length();
+        if (spd > 0.15f) {
+            v_ned *= (0.15f / spd);
+            act.clamped = true;
+        }
+        vel_t_ms = Rt * v_ned;
+        accel_t_mss = Rt * a_ned;
+        _last_clamped = act.clamped;
+        _last_min_clear_m = 0.0f;
+    } else {
+        M22ShieldMath::PlaneLimitCfg pcfg{};
+        pcfg.safe_lat_m = constrain_float(_safe_lat_m.get(), 0.20f, 1.50f);
+        pcfg.hard_stop_m = constrain_float(_hard_stop_m.get(), 0.15f, pcfg.safe_lat_m);
+        pcfg.brk_accel_mss = constrain_float(_brk_accel_mss.get(), 0.5f, 4.0f);
+        pcfg.app_phi_max_deg = constrain_float(_app_phi_max_deg.get(), 5.0f, 35.0f);
+        pcfg.d_min_ceil_m = constrain_float(_d_min_ceil_m.get(), 0.18f, 0.45f);
+        pcfg.kp_brk = 2.0f;
+
+        const Vector3f dp_extrap = (pos_act_m - _pos_at_rx_ned_m).tofloat();
+        const bool stale_extrap = (act.tier == FreshTier::EXTRAP);
+        const auto ev = M22ShieldMath::evaluate_plane_limits(
+            _sh, xT_ned, dp_extrap, in_approach, in_contact, stale_extrap, pcfg);
+
+        act.hard_intrusion = ev.hard_intrusion;
+        act.rear_clear = ev.rear_clear;
+        act.min_clear_m = ev.min_clear_m;
+        _last_min_clear_m = ev.min_clear_m;
+
+        const bool proj_clamped = M22ShieldMath::project_vel_accel_dykstra(
+            v_ned, a_ned, _sh.planes, _sh.num_planes, ev.v_max, ev.a_max);
+        act.clamped = proj_clamped;
+        _last_clamped = proj_clamped;
+
+        if (_sh.num_planes > 0) {
+            const Vector3f pos_err = (pos_ned_m - pos_act_m).tofloat();
+            Vector3f pullback(0.0f, 0.0f, 0.0f);
+            for (uint8_t k = 0; k < _sh.num_planes; k++) {
+                if (!_sh.planes[k].valid || ev.exempt[k]) {
+                    continue;
+                }
+                const Vector3f &n = _sh.planes[k].n_ned;
+                if (in_contact && !ev.hard_intrusion && fabsf(n * xT_ned) > 0.35f) {
+                    continue;
+                }
+                const float err_n = pos_err * n;
+                const float d_allow = MAX(0.025f, MAX(0.0f, ev.d_eff[k] - pcfg.safe_lat_m) * 0.5f + 0.025f);
+                if (err_n > d_allow) {
+                    pullback += n * (err_n - d_allow);
+                }
+            }
+            if (pullback.length_squared() > 1.0e-8f) {
+                pos_ned_m -= pullback.topostype();
+            }
+        }
+
+        vel_t_ms = Rt * v_ned;
+        accel_t_mss = Rt * a_ned;
+    }
+
+#if HAL_LOGGING_ENABLED
+    if (now_ms - _last_log_ms >= 40U) {
+        _last_log_ms = now_ms;
+        const float d0 = (_has_rx && _sh.num_planes > 0) ? _sh.planes[0].d_margin_m : 30.0f;
+        const float dprb = _has_rx ? _sh.d_probe_safe_m : 30.0f;
+        const float phi = _has_rx ? _sh.probe_phi_deg : 90.0f;
+        const float ycw = _has_rx ? degrees(_sh.yaw_cw_lim_rads) : 45.0f;
+        const float yccw = _has_rx ? degrees(_sh.yaw_ccw_lim_rads) : -45.0f;
+        const uint8_t clmp_bits = (act.clamped ? 1U : 0U) |
+                                  (act.hard_intrusion ? 2U : 0U) |
+                                  (act.guard_lost ? 4U : 0U) |
+                                  (act.estop_or_i4 ? 8U : 0U);
+        AP::logger().WriteStreaming("M22G", "TimeUS,St,Flg,NPl,D0,DPrb,Phi,YCw,YCcw,Clmp", "QBHBBfffffB",
+                                    AP_HAL::micros64(), uint8_t(act.tier), _has_rx ? _sh.flags : uint16_t(0),
+                                    _has_rx ? _sh.num_planes : uint8_t(0),
+                                    d0, dprb, phi, ycw, yccw, clmp_bits);
+    }
+#endif
+
+    return act;
+}
+
+float M22SafetyShield::clamp_yaw_rate_rads(float yaw_rate_rads) const
+{
+    if (!is_enabled() || !_has_rx || _last_tier == FreshTier::OFF) {
+        return yaw_rate_rads;
+    }
+    if (_last_tier == FreshTier::GUARD_LOST) {
+        const float lim = radians(15.0f);
+        return constrain_float(yaw_rate_rads, -lim, lim);
+    }
+    return constrain_float(yaw_rate_rads, _sh.yaw_ccw_lim_rads, _sh.yaw_cw_lim_rads);
+}
+
+bool M22SafetyShield::handle_aux_avoid_switch(RC_Channel::AuxSwitchPos ch_flag, RC_Channel::AuxFuncTrigger::Source src)
+{
+    if (ch_flag != RC_Channel::AuxSwitchPos::LOW) {
+        _pilot_enable = true;
+        if (src != RC_Channel::AuxFuncTrigger::Source::INIT) {
+            gcs().send_text(MAV_SEVERITY_INFO, "M22 Guard: ENABLED by RC");
+        }
+        return true;
+    }
+
+    if (src == RC_Channel::AuxFuncTrigger::Source::INIT && !copter.motors->armed()) {
+        _pilot_enable = false;
+        return true;
+    }
+
+    const bool in_m22_mode =
+#if MODE_TILTPOS_ENABLED
+        (copter.flightmode == &copter.mode_tiltpos) ||
+#endif
+#if MODE_TILTCONTACT_ENABLED
+        (copter.flightmode == &copter.mode_tiltcontact) ||
+#endif
+        false;
+
+    if (!copter.motors->armed() || !in_m22_mode || _enable.get() == 0) {
+        _pilot_enable = false;
+        if (src != RC_Channel::AuxFuncTrigger::Source::INIT) {
+            gcs().send_text(MAV_SEVERITY_WARNING, "M22 Guard: DISABLED by RC");
+        }
+        return true;
+    }
+
+    const uint32_t now_ms = AP_HAL::millis();
+    const bool lock1_not_contact =
+#if MODE_TILTCONTACT_ENABLED
+        !(copter.flightmode == &copter.mode_tiltcontact && copter.mode_tiltcontact.contact_active());
+#else
+        true;
+#endif
+    const bool lock2_clear = !_last_clamped && (_last_min_clear_m > 0.50f);
+    const bool lock3_sticks = (_sticks_centered_since_ms != 0U) && ((now_ms - _sticks_centered_since_ms) >= 200U);
+
+    if (lock1_not_contact && lock2_clear && lock3_sticks) {
+        _pilot_enable = false;
+        gcs().send_text(MAV_SEVERITY_WARNING, "M22 Guard: DISABLED by RC (3-lock OK)");
+        return true;
+    }
+
+    if (now_ms - _last_switch_warn_ms >= 1000U) {
+        _last_switch_warn_ms = now_ms;
+        gcs().send_text(MAV_SEVERITY_WARNING, "M22 Guard: RC OFF blocked (%s%s%s)",
+                        lock1_not_contact ? "" : "CONTACT ",
+                        lock2_clear ? "" : "OBST ",
+                        lock3_sticks ? "" : "STICKS");
+    }
+    return false;
+}

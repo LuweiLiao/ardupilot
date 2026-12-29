@@ -342,11 +342,12 @@ void ModeTiltContact::run()
 
     case AltHoldModeState::Flying:
         update_contact(target_climb_rate_ms);
-        if (_cnt.state == ContactState::CONTACT) {
-            // Limit yaw rate while pressing a surface so the 0.68 m boom is not pried sideways.
+        if (_cnt.state == ContactState::CONTACT || _cnt.unload_ramping) {
+            // Limit yaw rate while pressing or unloading a surface so the 0.68 m boom is not pried sideways.
             const float yaw_lim = radians(20.0f);
             target_yaw_rate_rads = constrain_float(target_yaw_rate_rads, -yaw_lim, yaw_lim);
         }
+        target_yaw_rate_rads = copter.m22_safety_shield.clamp_yaw_rate_rads(target_yaw_rate_rads);
         break;
     }
 
@@ -448,17 +449,32 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     const uint16_t cur_ne_reset_cnt = ahrs.get_position_NE_reset_count();
     const bool ne_reset_occurred = (cur_ne_reset_cnt != _plan.ne_reset_cnt);
     _plan.ne_reset_cnt = cur_ne_reset_cnt;
-    const bool pos_lost = (!copter.ekf_has_relative_position() && !copter.ekf_has_absolute_position()) ||
-                          copter.tritilt_lio2_active_lost(500U);
-    if (_cnt.state == ContactState::CONTACT && (ne_reset_occurred || pos_lost)) {
-        snap_axial_target();
-        _cnt.state = ContactState::LOST_HOLD;
-        _cnt.f_des = 0.0f;
-        _cnt.f_ff = 0.0f;
-        _cnt.lost_clear_ms = 0;
+    auto start_ramped_unload = [&](bool allow_retract, bool to_lost_hold, const char *reason) {
+        _cnt.state = ContactState::DETACH;
+        _cnt.unload_ramping = true;
+        _cnt.unload_retract_allow = allow_retract;
+        _cnt.unload_to_lost_hold = to_lost_hold;
+        _cnt.unload_start_f = MAX(_cnt.f_des, 0.1f);
+        _cnt.unload_start_lead = (pos_ned_m - pos_act_m).tofloat() * xT;
+        _cnt.unload_retract_origin_ned = pos_act_m;
+        _cnt.v_adm = 0.0f;
+        _plan.vel_t_ms.x = 0.0f;
+        _plan.accel_t_mss.x = 0.0f;
+        _cnt.detach_clear_ms = 0;
         _cnt.loss_ms = 0;
-        gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: %s - unloading",
-                        ne_reset_occurred ? "EKF reset" : "pos lost");
+        gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: %s - ramped unload", reason);
+    };
+
+    // Track-2 P1-A3 / AGY Redline #11: tightened 250 ms LIO2/I4 short timeout + DATA64 kFlagEstop/!kFlagImu2oo3Ok.
+    // Localization-fault unload NEVER performs closed-loop -xT retract!
+    const bool i4_estop = copter.m22_safety_shield.estop_or_i4_active(now_ms);
+    const bool pos_lost = (!copter.ekf_has_relative_position() && !copter.ekf_has_absolute_position()) ||
+                          copter.tritilt_lio2_active_lost(250U) || i4_estop;
+    if (_cnt.state == ContactState::CONTACT && (ne_reset_occurred || pos_lost)) {
+        if (ne_reset_occurred) {
+            snap_axial_target();
+        }
+        start_ramped_unload(false, true, ne_reset_occurred ? "EKF reset" : (i4_estop ? "I4 estop" : "pos lost"));
     }
 
     // Guard 1: Force sensor fault / stale mid-flight -> FAULT_HOLD
@@ -529,6 +545,9 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         if (pitch_fwd < -0.15f) {
             snap_axial_target();
             _cnt.state = ContactState::DETACH;
+            _cnt.unload_ramping = false;
+            _cnt.unload_retract_allow = false;
+            _cnt.unload_to_lost_hold = false;
             _cnt.f_des = 0.0f;
             _cnt.f_ff = 0.0f;
             _cnt.detach_clear_ms = 0;
@@ -595,10 +614,53 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         break;
 
     case ContactState::DETACH:
-        _cnt.f_des = 0.0f;
-        _cnt.f_ff = 0.0f;
         _cnt.v_adm = 0.0f;
-        if (sensor_ok && f_raw_comp < f_loss) {
+        if (_cnt.unload_ramping) {
+            // Smooth controlled force ramp down at max(2*f_slew, 30 N/s) -> ZERO 1-tick force step! (AGY Redline #9)
+            const float unload_rate = MAX(2.0f * f_slew, 30.0f);
+            _cnt.f_des = MAX(0.0f, _cnt.f_des - unload_rate * dt);
+            _cnt.f_ff = ff_gain * _cnt.f_des;
+            // Decay axial lead_m proportionally with f_des so stored position spring unwinds smoothly without jump
+            const float frac = constrain_float(_cnt.f_des / MAX(_cnt.unload_start_f, 0.1f), 0.0f, 1.0f);
+            const float target_lead = _cnt.unload_start_lead * frac;
+            const float cur_lead = (pos_ned_m - pos_act_m).tofloat() * xT;
+            if (cur_lead > target_lead) {
+                pos_ned_m -= (xT * (cur_lead - target_lead)).topostype();
+            }
+            if (_cnt.f_des <= 0.05f) {
+                _cnt.f_des = 0.0f;
+                _cnt.f_ff = 0.0f;
+                _cnt.unload_ramping = false;
+                _cnt.unload_retract_origin_ned = pos_act_m;
+                if (!_cnt.unload_retract_allow && _cnt.unload_to_lost_hold) {
+                    snap_axial_target();
+                    _cnt.state = ContactState::LOST_HOLD;
+                    _cnt.lost_clear_ms = 0;
+                    break;
+                }
+            }
+        } else {
+            _cnt.f_des = 0.0f;
+            _cnt.f_ff = 0.0f;
+            // Bounded safe -xT retract (<= 0.12 m, -0.15 m/s) ONLY after force unloaded & rear clear (AGY Redline #10)
+            if (_cnt.unload_retract_allow) {
+                const float retracted_m = -((pos_act_m - _cnt.unload_retract_origin_ned).tofloat() * xT);
+                if (retracted_m < 0.12f && (!sensor_ok || f_raw_comp >= f_loss)) {
+                    _plan.vel_t_ms.x = -0.15f;
+                    _plan.accel_t_mss.x = 0.0f;
+                } else {
+                    _plan.vel_t_ms.x = 0.0f;
+                    _cnt.unload_retract_allow = false;
+                    if (_cnt.unload_to_lost_hold) {
+                        snap_axial_target();
+                        _cnt.state = ContactState::LOST_HOLD;
+                        _cnt.lost_clear_ms = 0;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!_cnt.unload_ramping && !_cnt.unload_retract_allow && sensor_ok && f_raw_comp < f_loss) {
             if (_cnt.detach_clear_ms == 0) {
                 _cnt.detach_clear_ms = MAX(now_ms, 1U);
             }
@@ -639,7 +701,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         break;
     }
 
-    const bool in_contact = (_cnt.state == ContactState::CONTACT);
+    bool in_contact = (_cnt.state == ContactState::CONTACT);
 
     // Build pilot tangential & free-flight axial velocity command in T frame
     const float tang_lim = in_contact ? (0.5f * v_tang) : v_tang;
@@ -747,12 +809,27 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         }
     }
 
+    // Track-3 M22SafetyShield post-shaper projection + Mode 30 CONTACT hard-intrusion / GUARD_LOST ramped unload
+    {
+        const bool is_approach = (_cnt.state == ContactState::APPROACH);
+        const auto sact = copter.m22_safety_shield.apply_shield(
+            R, xT, pos_act_m, pos_ned_m, _plan.vel_t_ms, _plan.accel_t_mss, is_approach, in_contact);
+        if (in_contact) {
+            _cnt.v_adm = _plan.vel_t_ms.x;
+            if (sact.enabled && (sact.hard_intrusion || sact.guard_lost)) {
+                const bool allow_ret = sact.hard_intrusion && !sact.guard_lost && !pos_lost && sact.rear_clear;
+                start_ramped_unload(allow_ret, true, sact.hard_intrusion ? "guard intrusion" : "guard lost");
+                in_contact = false;
+            }
+        }
+    }
+
+    const bool contact_or_unloading = in_contact || _cnt.unload_ramping;
     // Virtual target velocity (drives pos_ned_m; includes axial admittance v_adm in CONTACT)
     const Vector3f vel_ned_pos = R * _plan.vel_t_ms;
-    // Inner velocity-loop feedforward: zero axial velocity feedforward during CONTACT so the
-    // 400 Hz velocity controller acts as a pure passive skyhook damper (suppressing impact
-    // rebound and stiff-wall oscillation) instead of injecting phase-lagged v_adm directly.
-    const Vector3f vel_t_ctrl {in_contact ? 0.0f : _plan.vel_t_ms.x, _plan.vel_t_ms.y, _plan.vel_t_ms.z};
+    // Inner velocity-loop feedforward: zero axial velocity feedforward during CONTACT and unload_ramping
+    // so the 400 Hz velocity controller acts as a passive damper during smooth force ramp-down (AGY Redline #9).
+    const Vector3f vel_t_ctrl {contact_or_unloading ? 0.0f : _plan.vel_t_ms.x, _plan.vel_t_ms.y, _plan.vel_t_ms.z};
     const Vector3f vel_ned = R * vel_t_ctrl;
     Vector3f accel_ned = R * _plan.accel_t_mss;
 
@@ -816,8 +893,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     // the observer never mistakes wall reaction force for wind!
     const float f_eso = (sensor_ok && _cnt.f_filt > 0.10f) ? constrain_float(_cnt.f_filt, 0.0f, f_over) : 0.0f;
     const Vector2f accel_ff_eso_ne = accel_drag_ne + xT.xy() * (f_eso / mass);
-    const bool freeze_ne_i = in_contact;
-    const bool freeze_d_i = in_contact && (fabsf(sth) > 0.05f);
+    const bool freeze_ne_i = contact_or_unloading;
+    const bool freeze_d_i = contact_or_unloading && (fabsf(sth) > 0.05f);
 
     if (!copter.ap.land_complete_maybe) {
         pos_control->NE_set_disturbance_rejection(copter._tritilt.bf_vp, copter._tritilt.bf_vi,

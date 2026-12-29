@@ -1204,6 +1204,12 @@ const AP_Param::GroupInfo ParametersG2::var_info2[] = {
     AP_SUBGROUPPTR(mode_tiltcontact_ptr, "TCNT_", 26, ParametersG2, ModeTiltContact),
 #endif
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // @Group: M22O_
+    // @Path: m22_safety_shield.cpp
+    AP_SUBGROUPPTR(m22_safety_shield_ptr, "M22O_", 27, ParametersG2, M22SafetyShield),
+#endif
+
     // ID 62 is reserved for the AP_SUBGROUPEXTENSION
 
     AP_GROUPEND
@@ -1279,6 +1285,9 @@ ParametersG2::ParametersG2(void) :
 #endif
 #if MODE_TILTCONTACT_ENABLED
     ,mode_tiltcontact_ptr(&copter.mode_tiltcontact)
+#endif
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    ,m22_safety_shield_ptr(&copter.m22_safety_shield)
 #endif
 
 {

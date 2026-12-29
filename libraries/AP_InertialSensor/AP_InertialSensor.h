@@ -41,6 +41,7 @@
 #include <AP_HAL/AP_HAL_Boards.h>
 
 #include <stdint.h>
+#include <atomic>
 
 #include <AP_AccelCal/AP_AccelCal.h>
 #include <AP_HAL/utility/RingBuffer.h>
@@ -359,6 +360,10 @@ public:
     // rate of that rotation (degrees per second), removed from gyro Y
     void set_imu_pitch_rot_rate_deg_per_sec(float pitch_rate_deg_per_sec) { _imu_pitch_rot_rate_deg_per_sec = pitch_rate_deg_per_sec; }
     float get_imu_pitch_rot_rate_deg_per_sec() const { return _imu_pitch_rot_rate_deg_per_sec; }
+
+    // M22 Track-2 I4: lock-free read of unrotated physical FRD IMU witness captured BEFORE virtual-frame rotation.
+    // Prefers rigid-board IMU 2 (IIM42653_2 on CUAV-X25-EVO) with automatic fallback to primary usable IMU in SITL.
+    bool get_physical_imu_witness(Vector3f &gyro_frd, Vector3f &accel_frd, uint64_t &sample_us, uint8_t &imu_id) const;
 
     // for killing an IMU for testing purposes
     void kill_imu(uint8_t imu_idx, bool kill_it);
@@ -793,6 +798,20 @@ private:
     // additional IMU rotation (degrees, around Y axis) and its rate (deg/s)
     float _imu_pitch_rot_deg = 0.0f;
     float _imu_pitch_rot_rate_deg_per_sec = 0.0f;
+
+    // M22 Track-2 I4 lock-free seqlock witness table (written in backend thread before virtual rotation, read in 50 Hz scheduler)
+    struct PhysWitnessSlot {
+        std::atomic<uint32_t> seq{0};
+        Vector3f gyro_frd;
+        Vector3f accel_frd;
+        uint64_t gyro_us;
+        uint64_t accel_us;
+        bool gyro_valid;
+        bool accel_valid;
+    };
+    PhysWitnessSlot _phys_witness[INS_MAX_INSTANCES];
+    void _record_physical_accel(uint8_t instance, const Vector3f &accel_frd);
+    void _record_physical_gyro(uint8_t instance, const Vector3f &gyro_frd);
 
     bool _accel_cal_requires_reboot;
 

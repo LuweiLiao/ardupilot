@@ -67,7 +67,7 @@ void ModeTiltPos::run()
     get_pilot_desired_lean_angles_rad(target_roll_rad, target_pitch_rad, loiter_nav->get_angle_max_rad(), attitude_control->get_althold_lean_angle_max_rad());
     loiter_nav->set_pilot_desired_acceleration_rad(target_roll_rad, target_pitch_rad);
 
-    const float target_yaw_rate_rads = get_pilot_desired_yaw_rate_rads();
+    float target_yaw_rate_rads = get_pilot_desired_yaw_rate_rads();
     float target_climb_rate_ms = get_pilot_desired_climb_rate_ms();
 
     // relax the horizontal target if we might be landed
@@ -117,6 +117,7 @@ void ModeTiltPos::run()
 
     case AltHoldModeState::Flying:
         update_plan(target_climb_rate_ms);
+        target_yaw_rate_rads = copter.m22_safety_shield.clamp_yaw_rate_rads(target_yaw_rate_rads);
         break;
     }
 
@@ -241,6 +242,17 @@ void ModeTiltPos::update_plan(float climb_rate_ms)
             }
         } else if (h_target > hmin + 0.3f) {
             _plan.clamp_reported = false;
+        }
+    }
+
+    // Track-3 M22SafetyShield post-shaper NED 3D half-space projection + spring pullback (Mode 29)
+    {
+        const Vector3p pos_act_m = pos_control->get_pos_estimate_NED_m();
+        const Vector3f xT = R.colx();
+        const auto sact = copter.m22_safety_shield.apply_shield(
+            R, xT, pos_act_m, pos_ned_m, _plan.vel_t_ms, _plan.accel_t_mss, false, false);
+        if (sact.clamped) {
+            clamped = true;
         }
     }
 

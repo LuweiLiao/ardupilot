@@ -2079,6 +2079,12 @@ private:
         bool filt_init;
         bool overload;
         bool lead_clamped;
+        bool unload_ramping;
+        bool unload_retract_allow;
+        bool unload_to_lost_hold;
+        float unload_start_f;
+        float unload_start_lead;
+        Vector3p unload_retract_origin_ned;
         uint32_t touch_ms;
         uint32_t touch_seq;
         uint8_t touch_samples;

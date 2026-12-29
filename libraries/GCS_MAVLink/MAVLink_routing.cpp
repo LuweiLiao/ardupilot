@@ -112,7 +112,10 @@ bool MAVLink_routing::check_and_forward(uint8_t framing_status,
         if (in_link.option_enabled(GCS_MAVLINK::Option::FORWARD_BAD_CRC) &&
             msg.msgid != MAVLINK_MSG_ID_RADIO &&
             msg.msgid != MAVLINK_MSG_ID_RADIO_STATUS &&
-            msg.msgid != MAVLINK_MSG_ID_ADSB_VEHICLE) {
+            msg.msgid != MAVLINK_MSG_ID_ADSB_VEHICLE &&
+            msg.msgid != MAVLINK_MSG_ID_TIMESYNC &&
+            msg.msgid != MAVLINK_MSG_ID_DATA64 &&
+            msg.msgid != MAVLINK_MSG_ID_ODOMETRY) {
             forward(in_link, msg);
         }
         return false;  // do not process locally
@@ -137,8 +140,11 @@ bool MAVLink_routing::check_and_forward(uint8_t framing_status,
     if (msg.msgid == MAVLINK_MSG_ID_RADIO ||
         msg.msgid == MAVLINK_MSG_ID_RADIO_STATUS ||
         msg.msgid == MAVLINK_MSG_ID_VISION_POSITION_ESTIMATE ||
-        msg.msgid == MAVLINK_MSG_ID_VISION_SPEED_ESTIMATE) {
-        // don't forward RADIO or high-rate external nav feeds onto GCS/radio links
+        msg.msgid == MAVLINK_MSG_ID_VISION_SPEED_ESTIMATE ||
+        msg.msgid == MAVLINK_MSG_ID_ODOMETRY ||
+        msg.msgid == MAVLINK_MSG_ID_TIMESYNC ||
+        msg.msgid == MAVLINK_MSG_ID_DATA64) {
+        // don't forward RADIO, high-rate external nav/shield feeds, or peer TIMESYNC onto GCS/G20 links
         return true;
     }
 

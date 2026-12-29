@@ -1341,9 +1341,32 @@ void GCS_MAVLINK_Copter::handle_message(const mavlink_message_t &msg)
 #endif
 #if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
     case MAVLINK_MSG_ID_NAMED_VALUE_FLOAT:
+        if (msg.compid == MAV_COMP_ID_ONBOARD_COMPUTER) {
+            copter.m22_safety_shield.note_companion_chan(chan, AP_HAL::millis());
+        }
         copter.tritilt_handle_named_float(msg);
         GCS_MAVLINK::handle_message(msg);
         break;
+    case MAVLINK_MSG_ID_TIMESYNC:
+        if (msg.compid == MAV_COMP_ID_ONBOARD_COMPUTER || msg.compid == MAV_COMP_ID_MISSIONPLANNER) {
+            copter.m22_safety_shield.note_companion_chan(chan, AP_HAL::millis());
+        }
+        GCS_MAVLINK::handle_message(msg);
+        break;
+    case MAVLINK_MSG_ID_ODOMETRY:
+    case MAVLINK_MSG_ID_VISION_POSITION_ESTIMATE:
+        copter.m22_safety_shield.note_companion_chan(chan, AP_HAL::millis());
+        GCS_MAVLINK::handle_message(msg);
+        break;
+    case MAVLINK_MSG_ID_DATA64: {
+        mavlink_data64_t d64;
+        mavlink_msg_data64_decode(&msg, &d64);
+        if (d64.type == M22ShieldMath::DATA64_TYPE_SHIELD && d64.len >= 64U) {
+            copter.m22_safety_shield.note_companion_chan(chan, AP_HAL::millis());
+            copter.m22_safety_shield.handle_shield_wire(msg.sysid, msg.compid, d64.data, AP_HAL::millis());
+        }
+        break;
+    }
 #endif
     default:
         GCS_MAVLINK::handle_message(msg);

@@ -2838,3 +2838,81 @@ AP_InertialSensor &ins()
 };
 
 #endif  // AP_INERTIALSENSOR_ENABLED
+
+// M22 Track-2 I4: lock-free seqlock capture of physical FRD IMU witness (before M22 virtual pitch rotation)
+void AP_InertialSensor::_record_physical_accel(uint8_t instance, const Vector3f &accel_frd)
+{
+    if (instance >= INS_MAX_INSTANCES) {
+        return;
+    }
+    PhysWitnessSlot &slot = _phys_witness[instance];
+    const uint32_t s0 = slot.seq.load(std::memory_order_relaxed);
+    slot.seq.store(s0 + 1U, std::memory_order_release);
+    slot.accel_frd = accel_frd;
+    slot.accel_us = AP_HAL::micros64();
+    slot.accel_valid = true;
+    slot.seq.store(s0 + 2U, std::memory_order_release);
+}
+
+void AP_InertialSensor::_record_physical_gyro(uint8_t instance, const Vector3f &gyro_frd)
+{
+    if (instance >= INS_MAX_INSTANCES) {
+        return;
+    }
+    PhysWitnessSlot &slot = _phys_witness[instance];
+    const uint32_t s0 = slot.seq.load(std::memory_order_relaxed);
+    slot.seq.store(s0 + 1U, std::memory_order_release);
+    slot.gyro_frd = gyro_frd;
+    slot.gyro_us = AP_HAL::micros64();
+    slot.gyro_valid = true;
+    slot.seq.store(s0 + 2U, std::memory_order_release);
+}
+
+bool AP_InertialSensor::get_physical_imu_witness(Vector3f &gyro_frd, Vector3f &accel_frd,
+                                                 uint64_t &sample_us, uint8_t &imu_id) const
+{
+    uint8_t inst = _first_usable_gyro;
+    if (get_gyro_count() >= 3U && get_accel_count() >= 3U &&
+        get_gyro_health(2U) && get_accel_health(2U)) {
+        inst = 2U;
+    } else if (!get_gyro_health(inst) || !get_accel_health(inst)) {
+        return false;
+    }
+    if (inst >= INS_MAX_INSTANCES) {
+        return false;
+    }
+    const PhysWitnessSlot &slot = _phys_witness[inst];
+    for (uint8_t tries = 0; tries < 4U; tries++) {
+        const uint32_t s0 = slot.seq.load(std::memory_order_acquire);
+        if ((s0 & 1U) != 0U) {
+            continue;
+        }
+        const Vector3f g = slot.gyro_frd;
+        const Vector3f a = slot.accel_frd;
+        const uint64_t gus = slot.gyro_us;
+        const uint64_t aus = slot.accel_us;
+        const bool gv = slot.gyro_valid;
+        const bool av = slot.accel_valid;
+        const uint32_t s1 = slot.seq.load(std::memory_order_acquire);
+        if (s0 != s1) {
+            continue;
+        }
+        if (!gv || !av || gus == 0ULL || aus == 0ULL) {
+            return false;
+        }
+        if (!isfinite(g.x) || !isfinite(g.y) || !isfinite(g.z) ||
+            !isfinite(a.x) || !isfinite(a.y) || !isfinite(a.z)) {
+            return false;
+        }
+        const uint64_t now_us = AP_HAL::micros64();
+        if (now_us > gus + 100000ULL || now_us > aus + 100000ULL) {
+            return false;
+        }
+        gyro_frd = g;
+        accel_frd = a;
+        sample_us = gus;
+        imu_id = inst;
+        return true;
+    }
+    return false;
+}

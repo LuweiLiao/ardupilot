@@ -1,6 +1,7 @@
 #include <AP_gtest.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Math/m22_route2_math.h>
+#include <AP_Math/m22_safety_shield_math.h>
 #include <AP_HAL/AP_HAL.h>
 #include <cmath>
 #include <cstdio>
@@ -503,6 +504,73 @@ TEST(M22Route2, T19_UpsetSmoothnessAndSingularityGuards)
     const Vector3f l1 = quat_log_shortest(Quaternion(1.0e-4f, 0.0f, 1.0f, 0.0f), &prev_ax);
     const Vector3f l2 = quat_log_shortest(Quaternion(1.0e-4f, 0.0f, -1.0f, 0.0f), &prev_ax);
     EXPECT_GT(l1 * l2, 0.0f);
+}
+
+
+TEST(M22Route2, T20_SafetyShieldDykstraAndContactExemption)
+{
+    using namespace M22ShieldMath;
+
+    // 1. 22-deg sharp corner convergence: Dykstra MUST satisfy BOTH half-spaces simultaneously with zero residual penetration
+    ShieldPlane planes[4]{};
+    const float ang = radians(22.0f);
+    planes[0] = { Vector3f(1.0f, 0.0f, 0.0f), 0.35f, 1, 0.0f, true };
+    planes[1] = { Vector3f(cosf(ang), sinf(ang), 0.0f), 0.35f, 1, 0.0f, true };
+    const float vmax[4] = { 0.0f, 0.0f, 10.0f, 10.0f };
+    const float amax[4] = { 0.0f, 0.0f, 10.0f, 10.0f };
+    Vector3f v(1.5f, 1.0f, 0.0f);
+    Vector3f a(2.0f, 1.0f, 0.0f);
+    const bool clmp = project_vel_accel_dykstra(v, a, planes, 2, vmax, amax);
+    EXPECT_TRUE(clmp);
+    EXPECT_LE(v * planes[0].n_ned, 1.0e-3f);
+    EXPECT_LE(v * planes[1].n_ned, 1.0e-3f);
+    EXPECT_LE(a * planes[0].n_ned, 1.0e-3f);
+    EXPECT_LE(a * planes[1].n_ned, 1.0e-3f);
+
+    // 2. Infeasible squeeze (opposing walls): reverse-order sweep guarantees nearest wall planes[0] ALWAYS wins!
+    ShieldPlane opp[4]{};
+    opp[0] = { Vector3f( 1.0f, 0.0f, 0.0f), 0.20f, 1, 0.0f, true };
+    opp[1] = { Vector3f(-1.0f, 0.0f, 0.0f), 0.40f, 1, 0.0f, true };
+    const float vmax_opp[4] = { -0.10f, -0.10f, 10.0f, 10.0f };
+    Vector3f v2(0.5f, 0.0f, 0.0f), a2(1.0f, 0.0f, 0.0f);
+    EXPECT_TRUE(project_vel_accel_dykstra(v2, a2, opp, 2, vmax_opp, amax));
+    EXPECT_LE(v2 * opp[0].n_ned, vmax_opp[0] + 1.0e-3f);
+
+    // 3. Mode 30 APPROACH +90 deg verified flat ceiling: soft-touch exemption lets probe reach contact!
+    ShieldWire w{};
+    w.seq = 10;
+    w.flags = FLAG_GUARD_OK | FLAG_LIO_OK | FLAG_CLOUD_L_OK | FLAG_CLOUD_R_OK | FLAG_PROBE_PLANE_VALID | FLAG_IMU_2OO3_OK;
+    w.num_planes = 1;
+    w.d_probe_core_cm = 12;
+    w.d_probe_plane_cm = 12;
+    w.probe_phi_cdeg = 200; // 2.0 deg
+    w.planes[0].nx_q14 = 0; w.planes[0].ny_q14 = 0; w.planes[0].nz_q14 = -16384; // UP (-D NED)
+    w.planes[0].d_margin_cm = 42; // 42 cm rotor clearance (>= d_probe+25cm & >= 22cm floor!)
+    uint8_t raw[64];
+    memcpy(raw, &w, 64);
+    UnpackedShield u{};
+    ASSERT_TRUE(unpack_shield_wire(raw, u));
+    const PlaneLimitCfg cfg{ 0.35f, 0.25f, 1.5f, 20.0f, 0.22f, 2.0f };
+    const Vector3f xT_up(0.0f, 0.0f, -1.0f);
+    const auto ev_flat = evaluate_plane_limits(u, xT_up, Vector3f(), true, false, false, cfg);
+    EXPECT_TRUE(ev_flat.exempt[0]);
+    EXPECT_GT(ev_flat.v_max[0], 0.15f);
+
+    // 4. Anti-side-beam check: low overhang beam hitting rotor at 0.20 m (< D_MIN_CEIL 0.22 m) MUST NOT be exempt!
+    w.planes[0].d_margin_cm = 20;
+    memcpy(raw, &w, 64);
+    ASSERT_TRUE(unpack_shield_wire(raw, u));
+    const auto ev_beam = evaluate_plane_limits(u, xT_up, Vector3f(), true, false, false, cfg);
+    EXPECT_FALSE(ev_beam.exempt[0]);
+    EXPECT_FLOAT_EQ(ev_beam.v_max[0], 0.0f);
+
+    // 5. Mode 30 CONTACT lateral intrusion < 0.25 m triggers hard_intrusion!
+    w.planes[0].nx_q14 = 16384; w.planes[0].ny_q14 = 0; w.planes[0].nz_q14 = 0; // Lateral North wall
+    w.planes[0].d_margin_cm = 20;
+    memcpy(raw, &w, 64);
+    ASSERT_TRUE(unpack_shield_wire(raw, u));
+    const auto ev_lat = evaluate_plane_limits(u, xT_up, Vector3f(), false, true, false, cfg);
+    EXPECT_TRUE(ev_lat.hard_intrusion);
 }
 
 AP_GTEST_MAIN()
