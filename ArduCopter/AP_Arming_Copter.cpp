@@ -89,7 +89,7 @@ bool AP_Arming_Copter::run_pre_arm_checks(bool display_failure)
                 in_any_src = in_any_src || copter.ahrs.ext_nav_in_source_set(s, inst);
             }
             if (in_any_src && !vo->get_pos_offset().is_zero()) {
-                check_failed(display_failure, "M22 body-frame: VISO/LIO2 POS offset must be 0");
+                check_failed(display_failure, "M22 body-frame: VISO/LIO2 POS must be 0");
                 passed = false;
             }
             if (copter.ahrs.ext_nav_active(inst)) {

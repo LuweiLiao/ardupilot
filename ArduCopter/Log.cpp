@@ -662,7 +662,7 @@ const struct LogStructure Copter::log_structure[] = {
     { LOG_TRITILT_MSG, sizeof(log_TriTilt),
       "TTLT", "Qffffff", "TimeUS,PitOff,PitVirt,PitAHRS,PitTrue,PitRate,GyroPit", "sddddkk", "F000000" , true },
     { LOG_M22_BODY_MSG, sizeof(log_M22Body),
-      "M22B", "QBbBfffffffBB", "TimeUS,Frm,Fst,Up,R312,P312,Y312,TE,KTot,ThrO,Sig,MA,Sat",
+      "M22E", "QBbBfffffffBB", "TimeUS,Frm,Fst,Up,R312,P312,Y312,TE,KTot,ThrO,Sig,MA,Sat",
       "s---dddd-----", "F---0000000--", true },
 
 };
