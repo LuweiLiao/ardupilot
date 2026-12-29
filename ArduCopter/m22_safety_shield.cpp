@@ -119,7 +119,7 @@ void M22SafetyShield::update_50hz()
     const bool r_mid = (copter.channel_roll == nullptr) || fabsf(copter.channel_roll->norm_input_dz()) < 0.10f;
     const bool p_mid = (copter.channel_pitch == nullptr) || fabsf(copter.channel_pitch->norm_input_dz()) < 0.10f;
     const bool y_mid = (copter.channel_yaw == nullptr) || fabsf(copter.channel_yaw->norm_input_dz()) < 0.10f;
-    const bool t_mid = (copter.channel_throttle == nullptr) || fabsf(copter.channel_throttle->norm_input() - 0.5f) < 0.10f;
+    const bool t_mid = (copter.channel_throttle == nullptr) || fabsf(float(copter.channel_throttle->get_control_in()) - 500.0f) <= 100.0f;
     if (r_mid && p_mid && y_mid && t_mid) {
         if (_sticks_centered_since_ms == 0U) {
             _sticks_centered_since_ms = MAX(now_ms, 1U);
