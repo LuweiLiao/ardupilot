@@ -16,6 +16,7 @@ public:
 
     // Apply thrust curve and voltage scaling with an explicit curve_expo override
     float apply_thrust_curve_and_volt_scaling_with_expo(float thrust, float expo) const;
+    float remove_thrust_curve_and_volt_scaling_with_expo(float throttle, float expo) const;
 
     // Inverse of above
     float remove_thrust_curve_and_volt_scaling(float throttle) const;

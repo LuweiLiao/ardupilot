@@ -1,4 +1,5 @@
 #include "Copter.h"
+#include <AP_InertialSensor/AP_InertialSensor_rate_config.h>
 
 #if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
 
@@ -12,8 +13,39 @@ static void throttled_warn(uint32_t &last_ms, const char *msg)
     }
 }
 
+void Copter::tritilt_update_frame_latch()
+{
+    // Only refresh frame mode while disarmed on the ground; locked once armed.
+    if (!motors->armed() && ap.land_complete) {
+        const bool want_body = (_tritilt.frame_mode.get() == 1);
+        _tritilt.body_frame_active = want_body;
+#if defined(AP_INERTIALSENSOR_FAST_SAMPLE_WINDOW_ENABLED) && AP_INERTIALSENSOR_FAST_SAMPLE_WINDOW_ENABLED
+        _tritilt.fstrate_compiled = true;
+        _tritilt.fstrate_latched = g2.att_enable.get();
+#else
+        _tritilt.fstrate_compiled = false;
+        _tritilt.fstrate_latched = 0;
+#endif
+        if (_tritilt.body_frame_active != _tritilt.body_frame_prev) {
+            _tritilt.body_frame_prev = _tritilt.body_frame_active;
+            // Clear any residual virtual rotation and filter states on 0 <-> 1 transition
+            AP::ins().set_imu_pitch_rot_rate_deg_per_sec(0.0f);
+            AP::ins().set_imu_pitch_rot_deg(0.0f);
+            AP::compass().set_imu_pitch_rot_deg(0.0f);
+            _tritilt.bias_rot_prev_deg = 0.0f;
+            if (ahrs_view != nullptr) {
+                ahrs_view->set_pitch_trim(0.0f);
+            }
+            attitude_control->reset_target_and_rate(true);
+        }
+        // P1-V3-7: propagate atomically to AP_AHRS and all NavEKF3 cores
+        ahrs.set_body_frame_euler312_only(_tritilt.body_frame_active);
+    }
+}
+
 void Copter::tritilt_update()
 {
+    tritilt_update_frame_latch();
     using State = TriTiltState::State;
 
     // Early exit: only run for the M22 frame with tilt enabled
@@ -348,6 +380,12 @@ void Copter::tritilt_update()
             _tritilt.last_ekf_src_mask = ekf_mask;
             _tritilt.ekf_src_send_ms = now_ms;
             gcs().send_named_float("M22EkfSrc", static_cast<float>(ekf_mask));
+        }
+        const int8_t cur_frm = _tritilt.body_frame_active ? 1 : 0;
+        if (cur_frm != _tritilt.last_frame_sent || (now_ms - _tritilt.frame_float_send_ms >= 1000U)) {
+            _tritilt.last_frame_sent = cur_frm;
+            _tritilt.frame_float_send_ms = now_ms;
+            gcs().send_named_float("M22Frm", static_cast<float>(cur_frm));
         }
     }
 

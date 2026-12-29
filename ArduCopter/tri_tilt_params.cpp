@@ -282,6 +282,13 @@ const AP_Param::GroupInfo TriTiltState::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("SVO_LR_OFF", 17, TriTiltState, m22.svo_off[3], 0),
 
+    // @Param: FRAME
+    // @DisplayName: Tilt control coordinate frame architecture
+    // @Description: 0=Legacy Scheme-A virtual IMU/compass rotation; 1=Pure fixed physical body frame (zero IMU/compass rotation, 312/SO(3) attitude control, body-frame wrench allocation). Latched on ground while disarmed only.
+    // @Values: 0:LegacyVirtualFrame,1:FixedBodyFrame
+    // @User: Advanced
+    AP_GROUPINFO("FRAME", 49, TriTiltState, frame_mode, 0),
+
     AP_GROUPEND
 };
 

@@ -248,6 +248,39 @@ Vector2f AP_AHRS::body_to_earth2D(const Vector2f &bf) const
                     bf.x * _sin_yaw + bf.y * _cos_yaw);
 }
 
+Vector3f AP_AHRS::get_euler312_rad() const
+{
+    return get_rotation_body_to_ned().to_euler312();
+}
+
+float AP_AHRS::get_heading_312_rad() const
+{
+    return get_rotation_body_to_ned().to_euler312().z;
+}
+
+void AP_AHRS::get_heading_312_trig(float &cos_psi, float &sin_psi) const
+{
+    const float psi = get_heading_312_rad();
+    cos_psi = cosf(psi);
+    sin_psi = sinf(psi);
+}
+
+Vector2f AP_AHRS::body_to_earth2D_312(const Vector2f &bf) const
+{
+    float cy, sy;
+    get_heading_312_trig(cy, sy);
+    return Vector2f(bf.x * cy - bf.y * sy,
+                    bf.x * sy + bf.y * cy);
+}
+
+Vector2f AP_AHRS::earth_to_body2D_312(const Vector2f &ef) const
+{
+    float cy, sy;
+    get_heading_312_trig(cy, sy);
+    return Vector2f(ef.x * cy + ef.y * sy,
+                    -ef.x * sy + ef.y * cy);
+}
+
 // rotate a 2D vector from body frame to earth frame
 Vector2p AP_AHRS::body_to_earth2D_p(const Vector2p &bf) const
 {

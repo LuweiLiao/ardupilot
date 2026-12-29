@@ -273,6 +273,8 @@ public:
     bool ext_nav_active(uint8_t inst) const;
     bool ext_nav_in_source_set(uint8_t set_idx, uint8_t inst) const;
     uint32_t get_m22_ekf_src_mask() const;
+    void set_body_frame_euler312_only(bool enable) { _body_frame_euler312_only = enable; }
+    bool get_body_frame_euler312_only() const { return _body_frame_euler312_only; }
 
     /*
      * Write terrain altitude (derived from SRTM) in meters above the origin
@@ -595,4 +597,7 @@ private:
 
     // position, velocity and yaw source control
     AP_NavEKF_Source sources;
+
+    // M22 Route-2 fixed physical body-frame unified TAIT_BRYAN_312 yaw flag (latched on ground/arming)
+    bool _body_frame_euler312_only;
 };

@@ -166,6 +166,23 @@ float Thrust_Linearization::remove_thrust_curve_and_volt_scaling(float throttle)
     return constrain_float(thrust, 0.0, 1.0);
 }
 
+// symmetric inverse of apply_thrust_curve_and_volt_scaling_with_expo()
+float Thrust_Linearization::remove_thrust_curve_and_volt_scaling_with_expo(float throttle, float expo) const
+{
+    const float v = batt_voltage_filt.get();
+    const float battery_scale = is_positive(v) ? (1.0f / v) : 1.0f;
+    const float thrust_curve_expo = constrain_float(expo, -1.0f, 1.0f);
+    const float lift_max_local = is_positive(v) ? (v * (1.0f - thrust_curve_expo) + thrust_curve_expo * v * v) : 1.0f;
+    throttle = constrain_float(throttle, 0.0f, 1.0f);
+    if (is_zero(thrust_curve_expo)) {
+        return constrain_float(throttle / MAX(lift_max_local * battery_scale, 1.0e-6f), 0.0f, 1.0f);
+    }
+    float thrust = ((throttle / battery_scale) * (2.0f * thrust_curve_expo)) - (thrust_curve_expo - 1.0f);
+    thrust = (thrust * thrust) - ((1.0f - thrust_curve_expo) * (1.0f - thrust_curve_expo));
+    thrust /= MAX(4.0f * thrust_curve_expo * lift_max_local, 1.0e-6f);
+    return constrain_float(thrust, 0.0f, 1.0f);
+}
+
 // update_lift_max from battery voltage - used for voltage compensation
 void Thrust_Linearization::update_lift_max_from_batt_voltage()
 {

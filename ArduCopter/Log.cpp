@@ -446,6 +446,60 @@ void Copter::Log_Write_TriTilt(float pitch_off_deg, float pitch_virt_deg,
     logger.WriteBlock(&pkt, sizeof(pkt));
 }
 
+struct PACKED log_M22Body {
+    LOG_PACKET_HEADER;
+    uint64_t time_us;
+    uint8_t frame_active;
+    int8_t fstrate_val;
+    uint8_t in_upset;
+    float r312_deg;
+    float p312_deg;
+    float y312_deg;
+    float tilt_err_deg;
+    float k_tot;
+    float thr_out;
+    float sigma_min;
+    float tdx;
+    float tdy;
+    float tdz;
+    float tax;
+    float tay;
+    float taz;
+    uint8_t meas_ang_ok;
+    uint8_t sat_mask;
+};
+
+void Copter::Log_Write_M22Body(uint8_t frame_active, int8_t fstrate_val, uint8_t in_upset,
+                               float r312_deg, float p312_deg, float y312_deg, float tilt_err_deg,
+                               float k_tot, float thr_out, float sigma_min,
+                               const Vector3f &tau_des, const Vector3f &tau_ach,
+                               uint8_t meas_ang_ok, uint8_t sat_mask)
+{
+    struct log_M22Body pkt = {
+        LOG_PACKET_HEADER_INIT(LOG_M22_BODY_MSG),
+        time_us      : AP_HAL::micros64(),
+        frame_active : frame_active,
+        fstrate_val  : fstrate_val,
+        in_upset     : in_upset,
+        r312_deg     : r312_deg,
+        p312_deg     : p312_deg,
+        y312_deg     : y312_deg,
+        tilt_err_deg : tilt_err_deg,
+        k_tot        : k_tot,
+        thr_out      : thr_out,
+        sigma_min    : sigma_min,
+        tdx          : tau_des.x,
+        tdy          : tau_des.y,
+        tdz          : tau_des.z,
+        tax          : tau_ach.x,
+        tay          : tau_ach.y,
+        taz          : tau_ach.z,
+        meas_ang_ok  : meas_ang_ok,
+        sat_mask     : sat_mask,
+    };
+    logger.WriteBlock(&pkt, sizeof(pkt));
+}
+
 // type and unit information can be found in
 // libraries/AP_Logger/Logstructure.h; search for "log_Units" for
 // units and "Format characters" for field type information
@@ -611,6 +665,9 @@ const struct LogStructure Copter::log_structure[] = {
 // @Field: GyroPit: AHRS gyro pitch rate
     { LOG_TRITILT_MSG, sizeof(log_TriTilt),
       "TTLT", "Qffffff", "TimeUS,PitOff,PitVirt,PitAHRS,PitTrue,PitRate,GyroPit", "sddddkk", "F000000" , true },
+    { LOG_M22_BODY_MSG, sizeof(log_M22Body),
+      "M22B", "QBbBfffffffffffffBB", "TimeUS,Frm,FstE,InUp,R312,P312,Y312,TiltE,KTot,ThrO,SigM,Tdx,Tdy,Tdz,Tax,Tay,Taz,MAng,SatM",
+      "s---dddd-----------", "F---0000000000000--", true },
 
 };
 

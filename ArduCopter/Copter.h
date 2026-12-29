@@ -947,6 +947,11 @@ private:
     void Log_Write_Rate_Thread_Dt(float dt, float dtAvg, float dtMax, float dtMin);
     void Log_Write_TriTilt(float pitch_off_deg, float pitch_virt_deg, float pitch_ahrs_deg,
                            float pitch_true_deg, float pitch_rate_degs, float gyro_pitch_degs);
+    void Log_Write_M22Body(uint8_t frame_active, int8_t fstrate_val, uint8_t in_upset,
+                           float r312_deg, float p312_deg, float y312_deg, float tilt_err_deg,
+                           float k_tot, float thr_out, float sigma_min,
+                           const Vector3f &tau_des, const Vector3f &tau_ach,
+                           uint8_t meas_ang_ok, uint8_t sat_mask);
 #endif  // HAL_LOGGING_ENABLED
 
     // mode.cpp
@@ -1042,6 +1047,8 @@ private:
 #if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
     // tri_tilt.cpp: M22 pitch offset (virtual frame) state machine
     void tritilt_update();
+    void tritilt_update_frame_latch();
+    bool tritilt_body_frame_active() const { return _tritilt.body_frame_active; }
     bool tritilt_level_before_landing() const;
     void tritilt_handle_named_float(const mavlink_message_t &msg);
     bool tritilt_lidar_cal_locked() const;

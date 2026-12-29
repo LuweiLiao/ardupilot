@@ -120,6 +120,8 @@ public:
 
     // 实测输出端角度（度）；没有有效数据时返回 false
     bool get_angle_deg(uint8_t i, float &deg) const;
+    // P1-V3-4: 严格检查 STATE_ON、无故障字且收包年龄 < max_age_ms 的实测输出端角度
+    bool get_angle_deg_checked(uint8_t i, float &deg, uint32_t max_age_ms = 50U) const;
 
     static AP_LKJoint *get_singleton() { return _singleton; }
 

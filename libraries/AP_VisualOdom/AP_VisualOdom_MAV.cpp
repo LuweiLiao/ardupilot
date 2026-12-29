@@ -62,8 +62,18 @@ void AP_VisualOdom_MAV::handle_pose_estimate(uint64_t remote_time_us, uint32_t t
     attitude.to_euler(roll, pitch, yaw);
 
 #if HAL_LOGGING_ENABLED
-    // log sensor data
+    // log sensor data (legacy VISP preserved in 321)
     Write_VisualPosition(remote_time_us, time_ms, pos.x, pos.y, pos.z, degrees(roll), degrees(pitch), degrees(yaw), posErr, angErr, reset_counter, !consume, _quality);
+    if (AP::ahrs().get_body_frame_euler312_only()) {
+        const Vector3f e312 = attitude.to_vector312();
+        AP::logger().WriteStreaming("V312", "TimeUS,Inst,R312,P312,Y312,PErr,AErr,Qual,Rst,Ign",
+                                    "s-dddmr---", "F-00000---", "QBfffffbBB",
+                                    AP_HAL::micros64(),
+                                    _frontend.get_instance(),
+                                    degrees(e312.x), degrees(e312.y), degrees(e312.z),
+                                    posErr, angErr,
+                                    _quality, reset_counter, uint8_t(!consume));
+    }
 #endif
 
     // record time for health monitoring

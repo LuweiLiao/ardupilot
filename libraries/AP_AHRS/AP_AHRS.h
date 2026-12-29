@@ -323,6 +323,8 @@ public:
     bool ext_nav_active(uint8_t inst) const;
     bool ext_nav_in_source_set(uint8_t set_idx, uint8_t inst) const;
     uint32_t get_m22_ekf_src_mask() const;
+    void set_body_frame_euler312_only(bool enable);
+    bool get_body_frame_euler312_only() const { return _body_frame_euler312_only; }
 
     // Write terrain (derived from SRTM) altitude in meters above sea level
     void writeTerrainAMSL(float alt_amsl_m);
@@ -690,6 +692,12 @@ public:
     // rotate a 2D vector from body frame to earth frame
     // in input, x is forward, y is right
     Vector2f body_to_earth2D(const Vector2f &bf) const WARN_IF_UNUSED;
+    // M22 Route-2 explicit Tait-Bryan 312 (Z-X-Y) attitude/heading accessors (never alters legacy 321 accessors)
+    Vector3f get_euler312_rad() const;
+    float get_heading_312_rad() const;
+    void get_heading_312_trig(float &cos_psi, float &sin_psi) const;
+    Vector2f body_to_earth2D_312(const Vector2f &bf) const WARN_IF_UNUSED;
+    Vector2f earth_to_body2D_312(const Vector2f &ef) const;
     Vector2p body_to_earth2D_p(const Vector2p &bf) const WARN_IF_UNUSED;
 
     // convert a vector from body to earth frame
@@ -1150,6 +1158,7 @@ private:
     // Note that these pointers *must* be nullptr-checked before use!
     // AP_AHRS_Backend *secondary_backend;
     AP_AHRS_Backend::Estimates *secondary_estimates;
+    bool _body_frame_euler312_only;
 };
 
 namespace AP {

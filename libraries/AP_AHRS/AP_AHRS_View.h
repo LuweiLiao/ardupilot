@@ -164,6 +164,11 @@ public:
     // rotate a 2D vector from body frame to earth frame
     // in input, x is forward, y is right
     Vector2f body_to_earth2D(const Vector2f &bf) const;
+    Vector3f get_euler312_rad() const;
+    float get_heading_312_rad() const;
+    void get_heading_312_trig(float &cos_psi, float &sin_psi) const;
+    Vector2f body_to_earth2D_312(const Vector2f &bf) const;
+    Vector2f earth_to_body2D_312(const Vector2f &ef) const;
 
     // return the average size of the roll/pitch error estimate
     // since last call

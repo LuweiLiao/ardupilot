@@ -477,6 +477,22 @@ bool AP_LKJoint::get_angle_deg(uint8_t i, float &deg) const
     return true;
 }
 
+bool AP_LKJoint::get_angle_deg_checked(uint8_t i, float &deg, uint32_t max_age_ms) const
+{
+    if (_driver == nullptr || i >= AP_LKJOINT_MAX_JOINTS) {
+        return false;
+    }
+    WITH_SEMAPHORE(_driver->sem);
+    const auto &j = _driver->joints[i];
+    if (j.node == 0 || !j.turns_ok || j.rx_count == 0 ||
+        j.state != AP_LKJoint_Driver::STATE_ON || j.err != 0 ||
+        (AP_HAL::millis() - j.last_rx_ms) >= max_age_ms) {
+        return false;
+    }
+    deg = j.angle_deg;
+    return true;
+}
+
 //////////////////////////////////////////////////////////////////////////////
 // 驱动
 //////////////////////////////////////////////////////////////////////////////

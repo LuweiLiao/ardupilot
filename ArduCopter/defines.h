@@ -82,7 +82,8 @@ enum LoggingParameters {
      LOG_SYSIDS_MSG,
      LOG_GUIDED_ATTITUDE_TARGET_MSG,
      LOG_RATE_THREAD_DT_MSG,
-     LOG_TRITILT_MSG
+     LOG_TRITILT_MSG,
+     LOG_M22_BODY_MSG
 };
 
 #define MASK_LOG_ATTITUDE_FAST          (1<<0)

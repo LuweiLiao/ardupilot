@@ -36,6 +36,7 @@ struct TriTiltState {
     AP_Float frc_filt;      // TTLT_FRC_FILT: LPF cutoff for body-X/Z specific force compensation (Hz)
     AP_Float frc_bz;        // TTLT_FRC_BZ: lateral body-Z bending gravity/inertia cross-talk coeff (kg)
     AP_Int8  lio_fail;      // TTLT_LIO_FAIL: auto switch SRC1(LIO2) -> SRC2(MoCap) on LIO2 fault
+    AP_Int8  frame_mode;    // TTLT_FRAME: 0=LegacyVirtualFrame, 1=FixedBodyFrame (slot 49, latched on ground)
 
     // M22 tilt and joint parameters, read by AP_MotorsTri_M22 (TTLT_ENABLE, TTLT_PIT_MAX, ...)
     AP_MotorsTri_M22_TiltParams m22;
@@ -97,6 +98,12 @@ struct TriTiltState {
     bool     lio2_failover_was_ekf{};
     bool     lio2_nomocap_fs_sent{};
     bool     fs_level_active{};
+    bool     body_frame_active{};
+    bool     body_frame_prev{};
+    bool     fstrate_compiled{};
+    int8_t   fstrate_latched{};
+    uint32_t frame_float_send_ms{};
+    int8_t   last_frame_sent{-1};
 
     // Boundary notification flags (fire once on entry)
     bool upper_limit_reported;

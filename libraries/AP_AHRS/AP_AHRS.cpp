@@ -1537,6 +1537,14 @@ uint32_t AP_AHRS::get_m22_ekf_src_mask() const
 #endif
 }
 
+void AP_AHRS::set_body_frame_euler312_only(bool enable)
+{
+    _body_frame_euler312_only = enable;
+#if HAL_NAVEKF3_AVAILABLE
+    ekf3.EKF3.set_body_frame_euler312_only(enable);
+#endif
+}
+
 // set the terrain SRTM altitude in meters above sea level
 // only used by optical flow when out of rangefinder range
 // Write terrain (derived from SRTM) altitude in meters above sea level

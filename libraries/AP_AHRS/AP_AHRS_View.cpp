@@ -101,6 +101,39 @@ Vector2f AP_AHRS_View::body_to_earth2D(const Vector2f &bf) const
                     bf.x * trig.sin_yaw + bf.y * trig.cos_yaw);
 }
 
+Vector3f AP_AHRS_View::get_euler312_rad() const
+{
+    return get_rotation_body_to_ned().to_euler312();
+}
+
+float AP_AHRS_View::get_heading_312_rad() const
+{
+    return get_rotation_body_to_ned().to_euler312().z;
+}
+
+void AP_AHRS_View::get_heading_312_trig(float &cos_psi, float &sin_psi) const
+{
+    const float psi = get_heading_312_rad();
+    cos_psi = cosf(psi);
+    sin_psi = sinf(psi);
+}
+
+Vector2f AP_AHRS_View::body_to_earth2D_312(const Vector2f &bf) const
+{
+    float cy, sy;
+    get_heading_312_trig(cy, sy);
+    return Vector2f(bf.x * cy - bf.y * sy,
+                    bf.x * sy + bf.y * cy);
+}
+
+Vector2f AP_AHRS_View::earth_to_body2D_312(const Vector2f &ef) const
+{
+    float cy, sy;
+    get_heading_312_trig(cy, sy);
+    return Vector2f(ef.x * cy + ef.y * sy,
+                    -ef.x * sy + ef.y * cy);
+}
+
 // Rotate vector from AHRS reference frame to AHRS view reference frame
 void AP_AHRS_View::rotate(Vector3f &vec) const
 {
