@@ -247,6 +247,7 @@ def main():
     cov_vel_body = [0.0] * 21
     cov_vel_body[0] = cov_vel_body[6] = cov_vel_body[11] = 0.05 * 0.05
     fcu_frame_mode = None
+    fcu_frame_rx_t = 0.0
     last_frm_warn = 0.0
     last_tx_usec = 0
     latest_R_nf = np.eye(3, dtype=np.float64)
@@ -330,6 +331,7 @@ def main():
                 nm = msg.name.rstrip("\x00") if isinstance(msg.name, str) else msg.name.decode(errors="ignore").rstrip("\x00")
                 if nm == "M22Frm" and math.isfinite(msg.value):
                     fcu_frame_mode = 1 if msg.value >= 0.5 else 0
+                    fcu_frame_rx_t = now
             elif mt == "ATTITUDE":
                 if last_boot_ms is not None and msg.time_boot_ms + 5000 < last_boot_ms:
                     origin_ack = False
@@ -415,10 +417,13 @@ def main():
                             reset_counter = (reset_counter + 1) & 0xFF
                             stale_dropped = False
                         want_body = (args.frame_mode == "body")
-                        if fcu_frame_mode is not None and fcu_frame_mode != (1 if want_body else 0):
+                        fcu_frm_fresh = (fcu_frame_mode is not None and (now - fcu_frame_rx_t) < 5.0)
+                        body_unconfirmed = want_body and (not fcu_frm_fresh or fcu_frame_mode != 1)
+                        virtual_mismatch = (not want_body) and fcu_frm_fresh and (fcu_frame_mode != 0)
+                        if body_unconfirmed or virtual_mismatch:
                             if now - last_frm_warn >= 2.0:
                                 last_frm_warn = now
-                                print(f"[BRIDGE WARN] Frame mismatch: bridge={args.frame_mode} vs FCU M22Frm={fcu_frame_mode}, TX paused", flush=True)
+                                print(f"[BRIDGE WARN] Frame gate blocked TX (fail-closed): bridge={args.frame_mode} fresh={fcu_frm_fresh} FCU M22Frm={fcu_frame_mode}", flush=True)
                         elif fcu_seen and (now - last_pos_send >= send_period):
                             usec = max(last_tx_usec + 1, int(time.monotonic() * 1e6))
                             last_tx_usec = usec

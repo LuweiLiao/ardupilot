@@ -1480,6 +1480,11 @@ bool NavEKF3_core::learnMagBiasFromGPS(void)
     }
 
     // combine yaw with current quaternion to get yaw corrected quaternion
+    if (frontend->_body_frame_euler312_only) {
+        if (gpsYaw.dataDelayed.order != rotationOrder::TAIT_BRYAN_312 || fabsf(prevTnb[1][2]) > 0.85f) {
+            return false;
+        }
+    }
     QuaternionF quat = stateStruct.quat;
     if (gpsYaw.dataDelayed.order == rotationOrder::TAIT_BRYAN_321) {
         Vector3F euler321;

@@ -4159,32 +4159,51 @@ void GCS_MAVLINK::handle_odometry(const mavlink_message_t &msg)
         return;
     }
     q.normalize();
-    // Step 7: finite non-negative covariance diagonals (pose & velocity)
+    // Step 7: strict covariance contract — either ALL diagonals NaN (unprovided -> default noise)
+    // or ALL diagonals finite & >= 0; reject any partial-NaN, Inf, or negative diagonal
     float posErr = 0.0f;
     float angErr = 0.0f;
-    if (!isnan(m.pose_covariance[0])) {
+    {
         const uint8_t pidx[6] = {0, 6, 11, 15, 18, 20};
+        uint8_t nan_cnt = 0;
         for (uint8_t k = 0; k < 6; k++) {
             const float v = m.pose_covariance[pidx[k]];
-            if (!isfinite(v) || v < 0.0f) {
+            if (isnan(v)) {
+                nan_cnt++;
+            } else if (!isfinite(v) || v < 0.0f) {
                 visual_odom->mark_body_odom_unhealthy(false);
                 return;
             }
         }
-        posErr = sqrtf(m.pose_covariance[0] + m.pose_covariance[6] + m.pose_covariance[11]);
-        angErr = sqrtf(m.pose_covariance[15] + m.pose_covariance[18] + m.pose_covariance[20]);
+        if (nan_cnt != 0 && nan_cnt != 6) {
+            visual_odom->mark_body_odom_unhealthy(false);
+            return;
+        }
+        if (nan_cnt == 0) {
+            posErr = sqrtf(m.pose_covariance[0] + m.pose_covariance[6] + m.pose_covariance[11]);
+            angErr = sqrtf(m.pose_covariance[15] + m.pose_covariance[18] + m.pose_covariance[20]);
+        }
     }
     float velErr = 0.0f;
-    if (!isnan(m.velocity_covariance[0])) {
+    {
         const uint8_t vidx[3] = {0, 6, 11};
+        uint8_t nan_cnt = 0;
         for (uint8_t k = 0; k < 3; k++) {
             const float v = m.velocity_covariance[vidx[k]];
-            if (!isfinite(v) || v < 0.0f) {
+            if (isnan(v)) {
+                nan_cnt++;
+            } else if (!isfinite(v) || v < 0.0f) {
                 visual_odom->mark_body_odom_unhealthy(false);
                 return;
             }
         }
-        velErr = sqrtf((m.velocity_covariance[0] + m.velocity_covariance[6] + m.velocity_covariance[11]) / 3.0f);
+        if (nan_cnt != 0 && nan_cnt != 3) {
+            visual_odom->mark_body_odom_unhealthy(false);
+            return;
+        }
+        if (nan_cnt == 0) {
+            velErr = sqrtf((m.velocity_covariance[0] + m.velocity_covariance[6] + m.velocity_covariance[11]) / 3.0f);
+        }
     }
     // Step 8: physical 312 pitch consistency guard against mismatched frames (>25 deg)
     const Vector3f ext_e312 = q.to_vector312();

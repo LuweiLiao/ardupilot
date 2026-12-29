@@ -3,6 +3,7 @@
 #include <AP_Math/m22_route2_math.h>
 #include <AP_HAL/AP_HAL.h>
 #include <cmath>
+#include <cstdio>
 
 const AP_HAL::HAL& hal = AP_HAL::get_HAL();
 
@@ -329,6 +330,7 @@ TEST(M22Route2, T14_ThrottleContractConstrainedAllocAndFailsafe)
             }
         }
     }
+    printf("[T14-840] cases=%d min_sigma=%.4f hover_max_roll_deg=%.2f hover_min_margin=%.3f roll_clamped=%d\n", total_cases, double(min_sigma_all), double(hover_max_roll_deg), double(hover_min_margin), roll_clamped);
     EXPECT_EQ(total_cases, 840);
     EXPECT_GT(min_sigma_all, 0.05f);
     EXPECT_LT(hover_max_roll_deg, 12.0f);
