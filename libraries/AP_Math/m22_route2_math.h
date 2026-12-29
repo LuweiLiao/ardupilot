@@ -117,15 +117,15 @@ inline double wrap_pi_d(double a)
 }
 
 struct OuterLoopConfig {
-    float kp_roll;
-    float kp_pitch;
-    float kp_yaw;
-    float accel_roll_max_radss;
-    float accel_pitch_max_radss;
-    float accel_yaw_max_radss;
-    float yaw_slew_max_rads;
-    float yaw_err_max_rad;
-    Vector3f rate_max_rads;
+    float kp_roll = 4.5f;
+    float kp_pitch = 4.5f;
+    float kp_yaw = 4.5f;
+    float accel_roll_max_radss = radians(550.0f);
+    float accel_pitch_max_radss = radians(550.0f);
+    float accel_yaw_max_radss = radians(135.0f);
+    float yaw_slew_max_rads = radians(60.0f);
+    float yaw_err_max_rad = radians(45.0f);
+    Vector3f rate_max_rads { radians(220.0f), radians(220.0f), radians(120.0f) };
 };
 
 struct OuterLoopState {
@@ -395,6 +395,509 @@ inline Vector3f reconstruct_body_torque(
     const Vector3f tau_react = e_R_act * (-km * (T_ru - T_rd)) + e_L_act * (-km * (T_ld - T_lu));
     const Vector3f tau_rear = ((r_rear_b % e_r_b) - e_r_b * km) * (rear_tr * u6_act);
     return tau_thrust + tau_react + tau_rear;
+}
+
+
+// ==============================================================================
+// Fixed Body-Frame SPD WLS Wrench Allocator Core (P0-V2-3, P0-V2-4, P1-V2-3)
+// Shared by AP_MotorsTri_M22.cpp (production) and test_m22_route2.cpp (gtest)
+// ==============================================================================
+constexpr uint8_t BODY_NU = 8;
+constexpr uint8_t BODY_NW = 6;
+
+struct BodyAllocGeom {
+    Vector3f r_right_b;
+    Vector3f r_left_b;
+    Vector3f r_rear_b;
+    float nom_arm_y;
+    float nom_rear_x;
+    float km;
+    float rear_tr;
+    float tangential_weight;
+    float coax_dw;
+    float roll_joint_max_deg;
+    float pitch_joint_max_deg;
+
+    bool valid() const {
+        return !r_right_b.is_nan() && !r_right_b.is_inf() &&
+               !r_left_b.is_nan() && !r_left_b.is_inf() &&
+               !r_rear_b.is_nan() && !r_rear_b.is_inf() &&
+               isfinite(nom_arm_y) && nom_arm_y > 0.05f &&
+               isfinite(nom_rear_x) && nom_rear_x < -0.1f &&
+               r_right_b.y > 0.05f && r_left_b.y < -0.05f &&
+               r_rear_b.x < -0.1f && (r_right_b.x - r_rear_b.x) > 0.1f &&
+               fabsf(r_right_b.z) < 0.25f && fabsf(r_rear_b.z) < 0.25f &&
+               isfinite(km) && km >= 0.01f && km <= 0.5f &&
+               isfinite(rear_tr) && rear_tr >= 0.1f && rear_tr <= 2.0f &&
+               isfinite(tangential_weight) && tangential_weight >= 0.01f &&
+               isfinite(coax_dw) && fabsf(coax_dw) <= 0.5f &&
+               isfinite(roll_joint_max_deg) && roll_joint_max_deg > 1.0f && roll_joint_max_deg <= 45.0f &&
+               isfinite(pitch_joint_max_deg) && pitch_joint_max_deg >= 120.0f && pitch_joint_max_deg <= 180.0f;
+    }
+};
+
+struct BodyAllocResult {
+    bool ok;
+    float u[BODY_NU];
+    float thrust[5];       // 0:R_UP, 1:R_DOWN, 2:L_UP, 3:L_DOWN, 4:REAR
+    float tilt_rad[4];     // 0:R_PITCH, 1:R_ROLL, 2:L_PITCH, 3:L_ROLL
+    ThrottleContract tc;
+    float s_perp;
+    float s_par;
+    float sigma_min;       // minimum Cholesky pivot of B W^-1 B^T
+    Vector3f d_hat_B;
+    bool lim_roll;
+    bool lim_pitch;
+    bool lim_yaw;
+    bool lim_thr_upper;
+    bool lim_thr_lower;
+    bool front_cmd_sat;
+    bool rear_cmd_sat;
+};
+
+template <typename F>
+inline float bisect_range(float lo, float hi, bool feasible_at_lo, const F &feasible, uint8_t iters = 12)
+{
+    for (uint8_t it = 0; it < iters; it++) {
+        const float mid = 0.5f * (lo + hi);
+        if (feasible(mid) == feasible_at_lo) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return feasible_at_lo ? lo : hi;
+}
+
+inline void build_body_matrix(const BodyAllocGeom &g, const Vector3f &d_hat_B, float B[BODY_NW][BODY_NU])
+{
+    for (uint8_t i = 0; i < BODY_NW; i++) {
+        for (uint8_t j = 0; j < BODY_NU; j++) {
+            B[i][j] = 0.0f;
+        }
+    }
+    for (uint8_t j = 0; j < 3; j++) {
+        Vector3f e;
+        e[j] = 1.0f;
+        const Vector3f tr = g.r_right_b % e;
+        const Vector3f tl = g.r_left_b % e;
+        for (uint8_t i = 0; i < 3; i++) {
+            B[i][j] = e[i];
+            B[i + 3][j] = tr[i];
+            B[i][j + 3] = e[i];
+            B[i + 3][j + 3] = tl[i];
+        }
+    }
+    const Vector3f e_rear(0.0f, 0.0f, -1.0f);
+    const Vector3f t_rear = (g.r_rear_b % e_rear) - e_rear * g.km;
+    for (uint8_t i = 0; i < 3; i++) {
+        B[i][6] = e_rear[i] * g.rear_tr;
+        B[i + 3][6] = t_rear[i] * g.rear_tr;
+        B[i + 3][7] = -d_hat_B[i];
+    }
+}
+
+// General SPD block-weight WLS solver:
+//   W3_inv(d_hat) = wt_inv * I3 + (1 - wt_inv) * d_hat * d_hat^T  (for cols 0..2 and 3..5)
+//   w6_inv = 1.0, w7_inv = 1.0 (6-row) or 0.0 (5-row no-spin)
+//   C = B * W^-1, M = C * B^T = L * L^T, u = C^T * (M^-1 * v)
+inline bool wls_spd(
+    const float B[BODY_NW][BODY_NU],
+    uint8_t nrows,
+    const Vector3f &d_hat_B,
+    float wt_inv,
+    float w7_inv,
+    const float *const v[],
+    float *const u[],
+    uint8_t nv,
+    float *min_pivot_out = nullptr)
+{
+    if (nrows == 0 || nrows > BODY_NW) {
+        return false;
+    }
+    const float alpha = 1.0f - wt_inv;
+    float C[BODY_NW][BODY_NU];
+    for (uint8_t i = 0; i < nrows; i++) {
+        // Right arm 3-vector block
+        const float dot_r = B[i][0] * d_hat_B.x + B[i][1] * d_hat_B.y + B[i][2] * d_hat_B.z;
+        C[i][0] = wt_inv * B[i][0] + alpha * dot_r * d_hat_B.x;
+        C[i][1] = wt_inv * B[i][1] + alpha * dot_r * d_hat_B.y;
+        C[i][2] = wt_inv * B[i][2] + alpha * dot_r * d_hat_B.z;
+        // Left arm 3-vector block
+        const float dot_l = B[i][3] * d_hat_B.x + B[i][4] * d_hat_B.y + B[i][5] * d_hat_B.z;
+        C[i][3] = wt_inv * B[i][3] + alpha * dot_l * d_hat_B.x;
+        C[i][4] = wt_inv * B[i][4] + alpha * dot_l * d_hat_B.y;
+        C[i][5] = wt_inv * B[i][5] + alpha * dot_l * d_hat_B.z;
+        // Rear prop and coax spin
+        C[i][6] = B[i][6];
+        C[i][7] = w7_inv * B[i][7];
+    }
+
+    float L[BODY_NW][BODY_NW] {};
+    float min_piv = 1.0e9f;
+    for (uint8_t i = 0; i < nrows; i++) {
+        for (uint8_t k = 0; k <= i; k++) {
+            float sum = 0.0f;
+            for (uint8_t j = 0; j < BODY_NU; j++) {
+                sum += C[i][j] * B[k][j];
+            }
+            const float diagonal = sum;
+            for (uint8_t j = 0; j < k; j++) {
+                sum -= L[i][j] * L[k][j];
+            }
+            if (!isfinite(sum)) {
+                return false;
+            }
+            if (i == k) {
+                if (sum <= MAX(1.0e-6f * diagonal, 1.0e-12f)) {
+                    return false;
+                }
+                L[i][i] = sqrtf(sum);
+                if (L[i][i] < min_piv) {
+                    min_piv = L[i][i];
+                }
+            } else {
+                L[i][k] = sum / L[k][k];
+            }
+        }
+    }
+    if (min_pivot_out != nullptr) {
+        *min_pivot_out = min_piv;
+    }
+
+    for (uint8_t n = 0; n < nv; n++) {
+        float y[BODY_NW];
+        for (uint8_t i = 0; i < nrows; i++) {
+            float sum = v[n][i];
+            for (uint8_t k = 0; k < i; k++) {
+                sum -= L[i][k] * y[k];
+            }
+            y[i] = sum / L[i][i];
+        }
+        for (int8_t i = nrows - 1; i >= 0; i--) {
+            float sum = y[i];
+            for (uint8_t k = i + 1; k < nrows; k++) {
+                sum -= L[k][i] * y[k];
+            }
+            y[i] = sum / L[i][i];
+        }
+        for (uint8_t j = 0; j < BODY_NU; j++) {
+            float sum = 0.0f;
+            for (uint8_t i = 0; i < nrows; i++) {
+                sum += C[i][j] * y[i];
+            }
+            u[n][j] = sum;
+            if (!isfinite(u[n][j])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+inline void parallel_transport_ortho_basis(
+    const Vector3f &d_hat_B,
+    Vector3f &t2_prev,
+    bool &t2_prev_valid,
+    Vector3f &t1_out,
+    Vector3f &t2_out)
+{
+    Vector3f t2;
+    bool ok = false;
+    if (t2_prev_valid && !t2_prev.is_nan() && !t2_prev.is_inf()) {
+        const Vector3f proj = t2_prev - d_hat_B * (t2_prev * d_hat_B);
+        const float plen = proj.length();
+        if (plen > 0.25f) {
+            t2 = proj / plen;
+            ok = true;
+        }
+    }
+    if (!ok) {
+        const Vector3f ref = (fabsf(d_hat_B.y) < 0.85f) ? Vector3f(0.0f, 1.0f, 0.0f) : Vector3f(1.0f, 0.0f, 0.0f);
+        const Vector3f proj = ref - d_hat_B * (ref * d_hat_B);
+        t2 = proj.normalized();
+    }
+    t2_prev = t2;
+    t2_prev_valid = true;
+    t2_out = t2;
+    t1_out = t2 % d_hat_B;
+}
+
+inline BodyAllocResult solve_body_wrench(
+    const BodyAllocGeom &g,
+    const Vector3f &d_B,
+    float k_vert_in,
+    float comp_gain,
+    float throttle_thrust_max,
+    float throttle_avg_max,
+    const Vector3f &tau_des_B,
+    float yaw_headroom_norm,
+    Vector3f &t2_prev,
+    bool &t2_prev_valid,
+    float arm_pitch_prev[2],
+    bool &arm_pitch_prev_valid)
+{
+    BodyAllocResult res {};
+    res.ok = false;
+
+    const float d_len = d_B.length();
+    if (!g.valid() || !is_positive(comp_gain) || !isfinite(comp_gain) ||
+        !isfinite(k_vert_in) || !isfinite(throttle_thrust_max) || !isfinite(throttle_avg_max) ||
+        d_B.is_nan() || d_B.is_inf() || !isfinite(d_len) || d_len < 0.99f || d_len > 2.5f ||
+        tau_des_B.is_nan() || tau_des_B.is_inf()) {
+        return res;
+    }
+
+    const Vector3f d_hat_B = d_B / d_len;
+    res.d_hat_B = d_hat_B;
+
+    // 1. Build constant-geometry B_body and parallel-transport B5
+    float B[BODY_NW][BODY_NU];
+    build_body_matrix(g, d_hat_B, B);
+
+    Vector3f t1, t2;
+    parallel_transport_ortho_basis(d_hat_B, t2_prev, t2_prev_valid, t1, t2);
+    float B5[BODY_NW][BODY_NU] {};
+    for (uint8_t j = 0; j < BODY_NU; j++) {
+        B5[0][j] = B[0][j];
+        B5[1][j] = B[1][j];
+        B5[2][j] = B[2][j];
+        B5[3][j] = t1.x * B[3][j] + t1.y * B[4][j] + t1.z * B[5][j];
+        B5[4][j] = t2.x * B[3][j] + t2.y * B[4][j] + t2.z * B[5][j];
+    }
+
+    // 2. Decompose desired body torque along and perpendicular to d_hat_B
+    const Vector3f tau_par = d_hat_B * (tau_des_B * d_hat_B);
+    const Vector3f tau_perp = tau_des_B - tau_par;
+    const float v_F[BODY_NW]    { 4.0f * d_hat_B.x, 4.0f * d_hat_B.y, 4.0f * d_hat_B.z, 0.0f, 0.0f, 0.0f };
+    const float v_perp[BODY_NW] { 0.0f, 0.0f, 0.0f, tau_perp.x, tau_perp.y, tau_perp.z };
+    const float v_par[BODY_NW]  { 0.0f, 0.0f, 0.0f, tau_par.x,  tau_par.y,  tau_par.z };
+    const float v_F5[BODY_NW]   { 4.0f * d_hat_B.x, 4.0f * d_hat_B.y, 4.0f * d_hat_B.z, 0.0f, 0.0f, 0.0f };
+
+    float u_F[BODY_NU], u_perp[BODY_NU], u_par[BODY_NU], u_F_ns[BODY_NU];
+    const float *const vs3[3] { v_F, v_perp, v_par };
+    float *const us3[3] { u_F, u_perp, u_par };
+    const float *const vs1[1] { v_F5 };
+    float *const us1[1] { u_F_ns };
+    const float wt_inv = 1.0f / MAX(g.tangential_weight, 1.0f);
+
+    float min_piv = 0.0f;
+    if (!wls_spd(B, BODY_NW, d_hat_B, wt_inv, 1.0f, vs3, us3, 3, &min_piv) ||
+        !wls_spd(B5, BODY_NW - 1, d_hat_B, wt_inv, 0.0f, vs1, us1, 1, nullptr)) {
+        return res;
+    }
+    res.sigma_min = min_piv;
+
+    float u_F_sp[BODY_NU];
+    for (uint8_t j = 0; j < BODY_NU; j++) {
+        u_F_sp[j] = u_F[j] - u_F_ns[j];
+    }
+
+    // 3. Closed 5-variable throttle contract
+    ThrottleContract tc = throttle_contract_init(k_vert_in, comp_gain, d_len, throttle_thrust_max, throttle_avg_max);
+    float k = tc.k_tot_cmd;
+    float s_perp = 1.0f;
+    float s_par = 1.0f;
+    bool lim_r = false, lim_p = false, lim_y = false;
+    bool lim_tu = tc.lim_upper;
+    bool lim_tl = tc.lim_lower;
+
+    const float q_scale = 1.0f / (4.0f * g.km);
+    const float coax_up = 1.0f + g.coax_dw;
+    const float coax_dn = 1.0f - g.coax_dw;
+    struct Eval {
+        bool upper;
+        bool lower;
+        bool ok() const { return !upper && !lower; }
+    };
+    auto evaluate = [&](float k_val, float sp_perp, float sp_par, float *u_out) -> Eval {
+        for (uint8_t j = 0; j < BODY_NU; j++) {
+            u_out[j] = k_val * (u_F_ns[j] + sp_par * u_F_sp[j]) + sp_perp * u_perp[j] + sp_par * u_par[j];
+        }
+        const Vector3f f_r(u_out[0], u_out[1], u_out[2]);
+        const Vector3f f_l(u_out[3], u_out[4], u_out[5]);
+        const float half_r = 0.5f * f_r.length();
+        const float half_l = 0.5f * f_l.length();
+        const float q = u_out[7] * q_scale;
+        const float q_up = q * coax_up;
+        const float q_dn = q * coax_dn;
+        const float t_ru = half_r + q_up;
+        const float t_rd = half_r - q_dn;
+        const float t_lu = half_l - q_up;
+        const float t_ld = half_l + q_dn;
+        Eval e;
+        e.upper = (MAX(MAX(t_ru, t_rd), MAX(t_lu, t_ld)) > 1.0f) || (fabsf(u_out[6]) > 1.0f);
+        e.lower = (MIN(MIN(t_ru, t_rd), MIN(t_lu, t_ld)) < 0.0f) || ((f_r * d_hat_B) < 0.0f) || ((f_l * d_hat_B) < 0.0f);
+        return e;
+    };
+    auto flag_par_axes = [&]() {
+        if (fabsf(d_hat_B.x) > 0.15f) { lim_r = true; }
+        if (fabsf(d_hat_B.y) > 0.15f) { lim_p = true; }
+        if (fabsf(d_hat_B.z) > 0.15f) { lim_y = true; }
+    };
+
+    float u[BODY_NU];
+    // Guard: if pure lift k alone exceeds actuator limits, reduce k first
+    if (evaluate(k, 0.0f, 0.0f, u).upper) {
+        k = bisect_range(0.0f, k, true, [&](float x) { return !evaluate(x, 0.0f, 0.0f, u).upper; });
+        lim_tu = true;
+    }
+
+    const float q_par_full = MAX(coax_up, coax_dn) * fabsf((k * u_F_sp[7] + u_par[7]) * q_scale);
+    const float s_par_min = (q_par_full > 1.0e-6f) ? MIN(1.0f, yaw_headroom_norm / q_par_full) : 1.0f;
+
+    Eval e = evaluate(k, s_perp, s_par, u);
+    if (fabsf(u[6]) >= 1.0f) {
+        lim_p = true;
+    }
+
+    // Priority: tau_perp > throttle k > tau_par (with coax headroom)
+    if (e.upper) {
+        if (evaluate(k, s_perp, s_par_min, u).ok()) {
+            s_par = bisect_range(s_par_min, 1.0f, true, [&](float x) { return evaluate(k, s_perp, x, u).ok(); });
+            flag_par_axes();
+        } else {
+            s_par = s_par_min;
+            if (s_par < 1.0f) {
+                flag_par_axes();
+            }
+            // Only cut throttle k if torque alone does not already saturate at k = 0
+            if (!evaluate(0.0f, s_perp, s_par, u).upper) {
+                k = bisect_range(0.0f, k, true, [&](float x) { return !evaluate(x, s_perp, s_par, u).upper; });
+                lim_tu = true;
+            }
+        }
+        e = evaluate(k, s_perp, s_par, u);
+    }
+
+    // Low throttle lift within total-thrust-consistent k_tot_avg_max (keep throttle_lower latched!)
+    if (e.lower && !e.upper && tc.k_tot_avg_max > k && evaluate(tc.k_tot_avg_max, s_perp, s_par, u).ok()) {
+        k = bisect_range(k, tc.k_tot_avg_max, false, [&](float x) { return evaluate(x, s_perp, s_par, u).ok(); });
+        lim_tl = true;
+        e = evaluate(k, s_perp, s_par, u);
+    }
+
+    // Still infeasible: scale tau_perp and tau_par proportionally
+    if (!e.ok()) {
+        const float s_par0 = s_par;
+        const float scale = bisect_range(0.0f, 1.0f, true, [&](float x) { return evaluate(k, x, x * s_par0, u).ok(); });
+        s_perp = scale;
+        s_par = scale * s_par0;
+        lim_r = lim_p = lim_y = true;
+    }
+
+    evaluate(k, s_perp, s_par, u);
+    for (uint8_t j = 0; j < BODY_NU; j++) {
+        if (!isfinite(u[j])) {
+            return res;
+        }
+        res.u[j] = u[j];
+    }
+
+    throttle_contract_finish(tc, k, lim_tu, lim_tl);
+    res.tc = tc;
+    res.s_perp = s_perp;
+    res.s_par = s_par;
+    res.lim_roll = lim_r;
+    res.lim_pitch = lim_p;
+    res.lim_yaw = lim_y;
+    res.lim_thr_upper = tc.lim_upper;
+    res.lim_thr_lower = tc.lim_lower;
+
+    // 4. Arm angles with continuous pitch unwrap relative to previous arm pitch
+    const Vector3f f_r_b(u[0], u[1], u[2]);
+    const Vector3f f_l_b(u[3], u[4], u[5]);
+    auto compute_arm = [&](uint8_t idx, const Vector3f &f, float &pit_rad, float &rol_rad) {
+        const Vector3f &dir = (f.length() > 0.02f) ? f : d_hat_B;
+        const float raw_a = atan2f(-dir.x, -dir.z);
+        float a = arm_pitch_prev_valid
+            ? (arm_pitch_prev[idx] + wrap_PI(raw_a - arm_pitch_prev[idx]))
+            : raw_a;
+        const float pit_lim = radians(g.pitch_joint_max_deg);
+        if (fabsf(a) > pit_lim) {
+            a = wrap_PI(a);
+        }
+        arm_pitch_prev[idx] = a;
+        pit_rad = a;
+        rol_rad = atan2f(dir.y, norm(dir.x, dir.z));
+    };
+    compute_arm(0, f_r_b, res.tilt_rad[0], res.tilt_rad[1]);
+    compute_arm(1, f_l_b, res.tilt_rad[2], res.tilt_rad[3]);
+    arm_pitch_prev_valid = true;
+
+    // 5. Final per-motor normalized thrusts
+    const float q = u[7] * q_scale;
+    const float q_up = q * coax_up;
+    const float q_dn = q * coax_dn;
+    const float half_r = 0.5f * f_r_b.length();
+    const float half_l = 0.5f * f_l_b.length();
+    const float raw_m[4] { half_r + q_up, half_r - q_dn, half_l - q_up, half_l + q_dn };
+    res.front_cmd_sat = false;
+    for (uint8_t i = 0; i < 4; i++) {
+        if (raw_m[i] < -1.0e-4f || raw_m[i] > 1.0f + 1.0e-4f) {
+            res.front_cmd_sat = true;
+        }
+        res.thrust[i] = constrain_float(raw_m[i], 0.0f, 1.0f);
+    }
+    res.rear_cmd_sat = (fabsf(u[6]) >= 1.0f - 1.0e-4f);
+    res.thrust[4] = constrain_float(u[6], -1.0f, 1.0f);
+
+    res.ok = true;
+    return res;
+}
+
+// 21-point constrained feasibility Pre-Arm check (P1-V2-3):
+// theta in {-120,-90,-45,0,45,90,120} deg x {(0 deg,0), (8 deg fwd), (8 deg lat)}
+inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out = nullptr)
+{
+    if (!g.valid()) {
+        return false;
+    }
+    static const float thetas_deg[7] = { -120.0f, -90.0f, -45.0f, 0.0f, 45.0f, 90.0f, 120.0f };
+    static const float leans_deg[3]  = { 0.0f, 8.0f, 8.0f };
+    static const float azs_deg[3]    = { 0.0f, 0.0f, 90.0f };
+
+    float worst_sigma = 1.0e9f;
+    for (uint8_t ti = 0; ti < 7; ti++) {
+        Matrix3f R_wb;
+        R_wb.from_euler312(0.0f, radians(thetas_deg[ti]), 0.0f);
+        for (uint8_t li = 0; li < 3; li++) {
+            const float t_lean = tanf(radians(leans_deg[li]));
+            const float az = radians(azs_deg[li]);
+            const Vector3f d_W(t_lean * cosf(az), t_lean * sinf(az), -1.0f);
+            const Vector3f d_B = R_wb.mul_transpose(d_W);
+            Vector3f t2_prev(0.0f, 1.0f, 0.0f);
+            bool t2_valid = false;
+            float arm_prev[2] { 0.0f, 0.0f };
+            bool arm_valid = false;
+            const BodyAllocResult r = solve_body_wrench(
+                g, d_B, 0.45f, 1.0f, 1.0f, 0.70f,
+                Vector3f(0.0f, 0.0f, 0.0f), 0.2f,
+                t2_prev, t2_valid, arm_prev, arm_valid);
+            if (!r.ok || r.sigma_min < 0.02f) {
+                return false;
+            }
+            if (r.sigma_min < worst_sigma) {
+                worst_sigma = r.sigma_min;
+            }
+            for (uint8_t m = 0; m < 4; m++) {
+                if (r.thrust[m] < 0.05f || r.thrust[m] > 0.95f) {
+                    return false;
+                }
+            }
+            if (fabsf(r.thrust[4]) > 0.95f) {
+                return false;
+            }
+            const float rol_lim_rad = radians(g.roll_joint_max_deg);
+            if (fabsf(r.tilt_rad[1]) >= rol_lim_rad || fabsf(r.tilt_rad[3]) >= rol_lim_rad) {
+                return false;
+            }
+        }
+    }
+    if (worst_sigma_out != nullptr) {
+        *worst_sigma_out = worst_sigma;
+    }
+    return true;
 }
 
 }  // namespace M22Route2

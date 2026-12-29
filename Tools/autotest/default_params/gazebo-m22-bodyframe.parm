@@ -1,0 +1,20 @@
+# M22 Route-2 Fixed Physical Body-Frame Overlay Parameters (loaded after gazebo-m22.parm)
+# Zero virtual IMU/compass rotation; 312/SO(3) attitude control; body-frame wrench allocation
+TTLT_FRAME 1
+MOT_ALC_EN 1
+MOT_ALC_F3D 1
+MOT_REAR_REV 1
+
+# Physical z_B torque scale k_z = 2*ARM_Y = 0.72 (3.60x legacy virtual yaw scale at km=0.10)
+ATC_RAT_YAW_P 0.035
+ATC_RAT_YAW_I 0.015
+ATC_RAT_YAW_D 0.0008
+ATC_RAT_YAW_FLTD 20
+
+# Keep LESO disabled until Gazebo SITL T15 proves RMS(tau_ach_B - tau_gazebo_gt)/(k_i*comp) <= 0.03
+ATC_ESO_R_WO 0
+ATC_ESO_R_LAM 0
+ATC_ESO_P_WO 0
+ATC_ESO_P_LAM 0
+ATC_ESO_Y_WO 0
+ATC_ESO_Y_LAM 0

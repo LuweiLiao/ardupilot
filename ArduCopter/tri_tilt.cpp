@@ -41,11 +41,15 @@ void Copter::tritilt_update_frame_latch()
 #endif
             attitude_control->reset_target_and_rate(true);
         }
-        // P1-V3-7: propagate atomically to AP_AHRS, NavEKF3, and 6DoF attitude controller
+        // P1-V3-7: propagate atomically to AP_AHRS, NavEKF3, 6DoF attitude controller, and M22 motors
         ahrs.set_body_frame_euler312_only(_tritilt.body_frame_active);
         AC_AttitudeControl_Multi_6DoF *att6 = AC_AttitudeControl_Multi_6DoF::get_singleton();
         if (att6 != nullptr) {
             att6->set_body_frame_active(_tritilt.body_frame_active);
+        }
+        AP_MotorsTri_M22 *m22 = AP_MotorsTri_M22::get_singleton();
+        if (m22 != nullptr) {
+            m22->set_body_frame_active(_tritilt.body_frame_active);
         }
     }
 }
@@ -387,6 +391,21 @@ void Copter::tritilt_update()
                           pit_ahrs + pit_virt,
                           pitch_rate,
                           degrees(ahrs.get_gyro().y));
+        if (_tritilt.body_frame_active) {
+            const Vector3f e312 = ahrs.get_euler312_rad();
+            const AC_AttitudeControl_Multi_6DoF *att6_log = AC_AttitudeControl_Multi_6DoF::get_singleton();
+            const uint8_t in_upset = (att6_log != nullptr && att6_log->is_body_frame_in_upset()) ? 1U : 0U;
+            const float tilt_err_deg = (att6_log != nullptr) ? degrees(att6_log->get_body_frame_tilt_err_rad()) : 0.0f;
+            AP_MotorsTri_M22::BodyDiag bd {};
+            if (const AP_MotorsTri_M22 *m22_log = AP_MotorsTri_M22::get_singleton()) {
+                m22_log->get_body_diag(bd);
+            }
+            Log_Write_M22Body(1U, _tritilt.fstrate_latched, in_upset,
+                              degrees(e312.x), degrees(e312.y), degrees(e312.z), tilt_err_deg,
+                              bd.k_tot, bd.thr_out, bd.sigma_min,
+                              bd.tau_des, bd.tau_ach,
+                              bd.meas_ang_ok, bd.sat_mask);
+        }
     }
 #endif
 

@@ -179,7 +179,11 @@ float Thrust_Linearization::remove_thrust_curve_and_volt_scaling_with_expo(float
     }
     float thrust = ((throttle / battery_scale) * (2.0f * thrust_curve_expo)) - (thrust_curve_expo - 1.0f);
     thrust = (thrust * thrust) - ((1.0f - thrust_curve_expo) * (1.0f - thrust_curve_expo));
-    thrust /= MAX(4.0f * thrust_curve_expo * lift_max_local, 1.0e-6f);
+    const float denom = 4.0f * thrust_curve_expo * lift_max_local;
+    if (fabsf(denom) < 1.0e-6f) {
+        return 0.0f;
+    }
+    thrust /= denom;
     return constrain_float(thrust, 0.0f, 1.0f);
 }
 

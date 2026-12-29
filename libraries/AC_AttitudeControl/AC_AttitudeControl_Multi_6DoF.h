@@ -121,6 +121,7 @@ public:
     float get_target_heading_312_rad() const override;
     bool get_thrust_dir_ned(Vector3f &dir_ned) const override;
     bool is_body_frame_in_upset() const override { return _body_frame_active && _bf_state.in_upset; }
+    float get_body_frame_tilt_err_rad() const { return _thrust_error_angle_rad; }
     float get_throttle_boosted(float throttle_in) override;
     using AC_AttitudeControl::relax_attitude_controllers;
     void relax_attitude_controllers() override;

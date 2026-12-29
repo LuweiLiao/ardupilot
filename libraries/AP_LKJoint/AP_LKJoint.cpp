@@ -493,6 +493,16 @@ bool AP_LKJoint::get_angle_deg_checked(uint8_t i, float &deg, uint32_t max_age_m
     return true;
 }
 
+bool AP_LKJoint::get_angle_deg_for_func_checked(int16_t func, float &deg, uint32_t max_age_ms) const
+{
+    for (uint8_t i = 0; i < AP_LKJOINT_MAX_JOINTS; i++) {
+        if (_func[i].get() == func) {
+            return get_angle_deg_checked(i, deg, max_age_ms);
+        }
+    }
+    return false;
+}
+
 //////////////////////////////////////////////////////////////////////////////
 // 驱动
 //////////////////////////////////////////////////////////////////////////////

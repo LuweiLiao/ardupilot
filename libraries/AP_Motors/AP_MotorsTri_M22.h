@@ -66,6 +66,28 @@ public:
         return _alloc_diag.wrench_active;
     }
 
+    // Route-2 fixed physical body-frame diagnostics snapshot (400 Hz for M22B log)
+    struct BodyDiag {
+        float k_tot;
+        float thr_out;
+        float sigma_min;
+        Vector3f tau_des;
+        Vector3f tau_ach;
+        uint8_t meas_ang_ok;
+        uint8_t sat_mask;
+        bool failsafe_active;
+        bool valid;
+    };
+
+    void set_body_frame_active(bool active);
+    bool get_body_frame_active() const { return _body_frame_active; }
+    void clear_body_alloc_fault() { _body_alloc_fault_latched = false; }
+    bool body_alloc_fault_latched() const { return _body_alloc_fault_latched; }
+    bool get_body_diag(BodyDiag &out) const {
+        out = _body_diag;
+        return _body_diag.valid;
+    }
+
     // Active CG offset relative to nominal CAD CG (body FRD, m). In V1 equals configured MOT_CG_*.
     Vector3f get_active_cg() const { return Vector3f(_cg_x.get(), _cg_y.get(), _cg_z.get()); }
     float get_nominal_arm_x() const { return _arm_x.get(); }
@@ -177,6 +199,7 @@ private:
     AP_Float _rear_expo;              // 后桨独立推力曲线指数（<0 沿用 MOT_THST_EXPO，0~0.95 独立生效）
 
     float apply_rear_thrust_curve(float thrust_mag) const;
+    float remove_rear_thrust_curve(float throttle_mag) const;
 
     float coax_downwash() const {
         const float raw = _coax_downwash.get();
@@ -190,8 +213,13 @@ private:
     struct WrenchAllocParams;
     WrenchAllocParams wrench_alloc_params() const;
     bool wrench_alloc_hover_check() const;
-    // 参数非法或分配求解失败时返回 false，由调用方退回旧混控
+    bool wrench_alloc_body_envelope_check() const;
+    // 参数非法或分配求解失败时返回 false，由调用方退回旧混控（仅 TTLT_FRAME==0）
     bool output_armed_wrench_alloc();
+    // Route-2 固定机体系分配（仅 TTLT_FRAME==1）；失败后硬进 output_body_frame_alloc_failsafe()，绝不回旧混控
+    bool output_armed_wrench_alloc_body();
+    void output_body_frame_alloc_failsafe();
+    void update_body_achieved_torque(bool rear_rev);
 
     // 计算结果
     float _thrust[MotorIndex_COUNT];          // 4 个共轴电机 0..1；后桨为 -1..1
@@ -210,6 +238,44 @@ private:
     bool  _joint_limited_cycle{false};
     float _est_body_x_thrust_ratio;
     bool  _servos_assigned;
+
+    // Route-2 fixed physical body-frame allocator state
+    struct BodyAllocCtx {
+        bool valid;
+        float comp_gain;
+        float k_x;
+        float k_y;
+        float k_z;
+        float pitch_jff;
+        float pitch_vff;
+        float k_tot;
+        float thr_out;
+        float sigma_min;
+        float s_perp;
+        float s_par;
+        Vector3f d_hat_B;
+        Vector3f tau_des_B;
+        Vector3f r_right_b;
+        Vector3f r_left_b;
+        Vector3f r_rear_b;
+        float rear_tr;
+        float km;
+        float coax_dw;
+        float u6_cmd;
+        bool front_cmd_sat;
+        bool rear_cmd_sat;
+    };
+
+    bool _body_frame_active{false};
+    bool _body_alloc_fault_latched{false};
+    bool _body_alloc_failsafe_cycle{false};
+    Vector3f _t2_prev{0.0f, 1.0f, 0.0f};
+    bool _t2_prev_valid{false};
+    float _arm_pitch_prev_rad[2]{0.0f, 0.0f};
+    bool _arm_pitch_prev_valid{false};
+    float _tilt_clamped_phys_rad[TiltIndex_COUNT]{};
+    BodyAllocCtx _body_ctx{};
+    BodyDiag _body_diag{};
 };
 
 #endif  // AP_MOTORS_TRI_M22_ENABLED

@@ -23,12 +23,9 @@ void AC_AttitudeControl_Multi_6DoF::rate_controller_run() {
             const float dlen = thrust_dir_ned.length();
             _thrust_angle_rad = (dlen > 1.0f) ? acosf(constrain_float(1.0f / dlen, -1.0f, 1.0f)) : 0.0f;
         }
-        if (_motors.armed() && _motors.get_spool_state() == AP_Motors::SpoolState::THROTTLE_UNLIMITED) {
-            const Vector3f dir_b = _ahrs.get_rotation_body_to_ned().mul_transpose(thrust_dir_ned);
-            _motors.set_thrust_dir(dir_b);
-        } else {
-            _motors.clear_thrust_dir();
-        }
+        // Always publish valid body-frame thrust direction (world-vertical during spool up/down)
+        const Vector3f dir_b = _ahrs.get_rotation_body_to_ned().mul_transpose(thrust_dir_ned);
+        _motors.set_thrust_dir(dir_b);
         AC_AttitudeControl_Multi::rate_controller_run();
         return;
     }
@@ -336,7 +333,7 @@ bool AC_AttitudeControl_Multi_6DoF::get_thrust_dir_ned(Vector3f &dir_ned) const
 
 float AC_AttitudeControl_Multi_6DoF::get_throttle_boosted(float throttle_in)
 {
-    if (_body_frame_active && use_thrust_dir()) {
+    if (_body_frame_active) {
         // Route-2: bypass cos_pitch*cos_roll inverted_factor (which zeroes throttle at 90 deg)
         // and avoid double sec(alpha) amplification with M22 body-frame allocator k_tot = k_vert * d_len.
         _angle_boost = 0.0f;

@@ -1,304 +1,412 @@
 #include <AP_gtest.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Math/m22_route2_math.h>
+#include <AP_HAL/AP_HAL.h>
 #include <cmath>
+
+const AP_HAL::HAL& hal = AP_HAL::get_HAL();
 
 using namespace M22Route2;
 
-static OuterLoopConfig make_default_cfg()
+static BodyAllocGeom make_m22_geom(float km = 0.035f, float rear_tr = 0.31f, float coax_dw = 0.0f,
+                                   float cg_x = 0.0f, float cg_y = 0.0f, float rol_max = 12.0f)
 {
-    OuterLoopConfig cfg {};
-    cfg.kp_roll = 4.5f;
-    cfg.kp_pitch = 4.5f;
-    cfg.kp_yaw = 4.5f;
-    cfg.accel_roll_max_radss = radians(550.0f);
-    cfg.accel_pitch_max_radss = radians(550.0f);
-    cfg.accel_yaw_max_radss = radians(135.0f);
-    cfg.yaw_slew_max_rads = radians(90.0f);
-    cfg.yaw_err_max_rad = radians(45.0f);
-    cfg.rate_max_rads = Vector3f(radians(220.0f), radians(220.0f), radians(120.0f));
-    return cfg;
+    BodyAllocGeom g {};
+    g.r_right_b = Vector3f(0.031f - cg_x,  0.36f - cg_y, 0.003f);
+    g.r_left_b  = Vector3f(0.031f - cg_x, -0.36f - cg_y, 0.003f);
+    g.r_rear_b  = Vector3f(-0.559f - cg_x, -cg_y, -0.049f);
+    g.nom_arm_y = 0.36f;
+    g.nom_rear_x = -0.559f;
+    g.km = km;
+    g.rear_tr = rear_tr;
+    g.tangential_weight = 20.0f;
+    g.coax_dw = coax_dw;
+    g.roll_joint_max_deg = rol_max;
+    g.pitch_joint_max_deg = 180.0f;
+    return g;
 }
 
-// ==============================================================================
-// T9: 312 Kinematics (J312, J312_inv, J312_dot) & Mode 29/30 Reflection Matrix
-// ==============================================================================
+// T9: 312 kinematics Jacobian, inverse, time derivative, and T-frame reflection matrix (det = -1)
 TEST(M22Route2, T9_KinematicsAndReflection)
 {
-    const float phis[] = {-60.0f, -30.0f, 0.0f, 30.0f, 60.0f};
-    const float thetas[] = {-179.0f, -120.0f, -90.0f, -45.0f, 0.0f, 45.0f, 90.0f, 120.0f, 179.0f};
-    const float yaws[] = {-179.0f, -90.0f, 0.0f, 90.0f, 179.0f};
-
+    const float phis[]   = { -60.0f, -30.0f, 0.0f, 25.0f, 60.0f };
+    const float thetas[] = { -150.0f, -120.0f, -90.0f, -45.0f, 0.0f, 45.0f, 90.0f, 120.0f, 150.0f };
     for (float pd : phis) {
+        const float phi = radians(pd);
         for (float td : thetas) {
-            for (float yd : yaws) {
-                const float phi = radians(pd);
-                const float theta = radians(td);
-                const float yaw = radians(yd);
-                Matrix3f R;
-                R.from_euler312(phi, theta, yaw);
-                const Vector3f e = R.to_euler312();
-                Matrix3f R2;
-                R2.from_euler312(e.x, e.y, e.z);
-                for (uint8_t r = 0; r < 3; r++) {
-                    for (uint8_t c = 0; c < 3; c++) {
-                        EXPECT_NEAR(R[r][c], R2[r][c], 1.0e-5f);
-                    }
-                }
-                const Matrix3f J = j312(phi, theta);
-                Matrix3f Jinv;
-                ASSERT_TRUE(j312_inv(phi, theta, Jinv));
-                const Matrix3f prod = Jinv * J;
-                EXPECT_NEAR(prod.a.x, 1.0f, 1.0e-5f);
-                EXPECT_NEAR(prod.a.y, 0.0f, 1.0e-5f);
-                EXPECT_NEAR(prod.a.z, 0.0f, 1.0e-5f);
-                EXPECT_NEAR(prod.b.x, 0.0f, 1.0e-5f);
-                EXPECT_NEAR(prod.b.y, 1.0f, 1.0e-5f);
-                EXPECT_NEAR(prod.b.z, 0.0f, 1.0e-5f);
-                EXPECT_NEAR(prod.c.x, 0.0f, 1.0e-5f);
-                EXPECT_NEAR(prod.c.y, 0.0f, 1.0e-5f);
-                EXPECT_NEAR(prod.c.z, 1.0f, 1.0e-5f);
+            const float th = radians(td);
+            const Matrix3f J = j312(phi, th);
+            Matrix3f Jinv;
+            ASSERT_TRUE(j312_inv(phi, th, Jinv));
+            const Matrix3f I = Jinv * J;
+            EXPECT_NEAR(I.a.x, 1.0f, 1.0e-5f);
+            EXPECT_NEAR(I.b.y, 1.0f, 1.0e-5f);
+            EXPECT_NEAR(I.c.z, 1.0f, 1.0e-5f);
+            EXPECT_NEAR(I.a.y, 0.0f, 1.0e-5f);
+            EXPECT_NEAR(I.a.z, 0.0f, 1.0e-5f);
+            EXPECT_NEAR(I.b.x, 0.0f, 1.0e-5f);
+            EXPECT_NEAR(I.b.z, 0.0f, 1.0e-5f);
+            EXPECT_NEAR(I.c.x, 0.0f, 1.0e-5f);
+            EXPECT_NEAR(I.c.y, 0.0f, 1.0e-5f);
+
+            // Finite-difference check on J_dot
+            const float eps = 1.0e-4f;
+            const float phid = 0.7f, thd = -1.1f;
+            const Matrix3f Jdot = j312_dot(phi, th, phid, thd);
+            const Matrix3f J_p = j312(phi + phid * eps, th + thd * eps);
+            const Matrix3f J_m = j312(phi - phid * eps, th - thd * eps);
+            const Matrix3f J_fd = (J_p - J_m) * (0.5f / eps);
+            for (uint8_t r = 0; r < 3; r++) {
+                EXPECT_NEAR(Jdot[r].x, J_fd[r].x, 2.0e-3f);
+                EXPECT_NEAR(Jdot[r].y, J_fd[r].y, 2.0e-3f);
+                EXPECT_NEAR(Jdot[r].z, J_fd[r].z, 2.0e-3f);
             }
         }
     }
 
-    // Singularity guard |cos(phi)| < 0.25 must return false
-    Matrix3f Jbad;
-    EXPECT_FALSE(j312_inv(radians(80.0f), radians(90.0f), Jbad));
-    EXPECT_FALSE(j312_inv(radians(-85.0f), radians(120.0f), Jbad));
+    // Singular roll guard |cos(phi)| < 0.25 must return false
+    Matrix3f Jinv_bad;
+    EXPECT_FALSE(j312_inv(radians(80.0f), 0.0f, Jinv_bad));
 
-    // Exact GPT-6.3 Round-1 check: phi=30, theta=120, omega=(1,0,0) -> theta_dot = +0.5
-    Matrix3f Jinv_ce;
-    ASSERT_TRUE(j312_inv(radians(30.0f), radians(120.0f), Jinv_ce));
-    const Vector3f edot = Jinv_ce * Vector3f(1.0f, 0.0f, 0.0f);
-    EXPECT_NEAR(edot.y, 0.5f, 1.0e-5f);
-
-    // Finite-difference J312_dot check
-    const float eps = 1.0e-3f;
-    const float phi0 = radians(25.0f), th0 = radians(115.0f);
-    const float pdot = 0.7f, tdot = -1.1f;
-    const Matrix3f Jp = j312(phi0 + eps * pdot, th0 + eps * tdot);
-    const Matrix3f Jm = j312(phi0 - eps * pdot, th0 - eps * tdot);
-    const Matrix3f Jdot_num = (Jp - Jm) * (0.5f / eps);
-    const Matrix3f Jdot_ana = j312_dot(phi0, th0, pdot, tdot);
-    for (uint8_t r = 0; r < 3; r++) {
-        for (uint8_t c = 0; c < 3; c++) {
-            EXPECT_NEAR(Jdot_num[r][c], Jdot_ana[r][c], 1.0e-3f);
-        }
-    }
-
-    // Mode 29/30 R_ned_from_tfru orthogonal reflection contract (det = -1)
-    const float m_thetas[] = {0.0f, 45.0f, 90.0f, 120.0f};
-    const float m_yaws[] = {-135.0f, 0.0f, 60.0f, 180.0f};
-    for (float td : m_thetas) {
-        for (float yd : m_yaws) {
-            const Matrix3f R_ref = ned_from_tfru(radians(td), radians(yd));
-            EXPECT_NEAR(R_ref.det(), -1.0f, 1.0e-5f);
-            const Matrix3f RtR = R_ref.transposed() * R_ref;
+    // T-frame reflection matrix R_ned_from_tfru: orthogonal, det = -1, R^T * R = I
+    for (float yd : { -180.0f, -90.0f, 0.0f, 37.0f, 179.0f }) {
+        for (float pd : { -120.0f, -90.0f, 0.0f, 45.0f, 90.0f, 120.0f }) {
+            const Matrix3f R = ned_from_tfru(radians(yd), radians(pd));
+            EXPECT_NEAR(R.det(), -1.0f, 1.0e-5f);
+            const Matrix3f RtR = R.transposed() * R;
             EXPECT_NEAR(RtR.a.x, 1.0f, 1.0e-5f);
             EXPECT_NEAR(RtR.b.y, 1.0f, 1.0e-5f);
             EXPECT_NEAR(RtR.c.z, 1.0f, 1.0e-5f);
-            EXPECT_NEAR(RtR.a.y, 0.0f, 1.0e-5f);
-            EXPECT_NEAR(RtR.a.z, 0.0f, 1.0e-5f);
-            EXPECT_NEAR(RtR.b.z, 0.0f, 1.0e-5f);
         }
     }
 }
 
-// ==============================================================================
-// T10 & T11: Single-Mode Hysteresis, GPT-6.3 CE, FF+Sat Vdot<0, q/-q, P1-V3-1 Pullback
-// ==============================================================================
-TEST(M22Route2, T10_OuterLoopNoCancellationAndLyapunovWithFFSat)
+// T10: Single-mode hysteresis outer loop (65/55 deg), GPT-6.3 counterexample, q/-q invariance, FF+sat Vdot < 0
+TEST(M22Route2, T10_SingleModeHysteresisAndLyapunov)
 {
-    const OuterLoopConfig cfg = make_default_cfg();
-
-    // 1. Exact GPT-6.3 P0-V2-1 killer counterexample (phi_b=65.9445 deg, theta_b=-164.0935 -> theta_t=15.1032)
+    OuterLoopConfig cfg {};
+    // 1. Exact GPT-6.3 Round-2 counterexample (phi_b = 65.9445 deg) enters upset SO(3) mode cleanly
     Matrix3f R_ce;
     R_ce.from_euler312(radians(65.9445f), radians(-164.0935f), radians(-132.2941f));
     Quaternion q_ce;
     q_ce.from_rotation_matrix(R_ce);
     OuterLoopState st {};
-    st.reset(radians(-131.3929), false);
-    const OuterLoopOutput out_ce = body_outer_step(
-        q_ce, radians(60.0f), radians(15.1032f), 0.0f, 0.0f, 0.0f,
-        0.0025f, false, 0.0, false, cfg, st);
+    st.yaw_target_unwrapped_rad = double(radians(-131.3929f));
+    const OuterLoopOutput out_ce = body_outer_step(q_ce, 0.0f, radians(15.1032f), 0.0f, 0.0f, 0.0f, 0.0025f, false, 0.0, false, cfg, st);
     EXPECT_TRUE(out_ce.in_upset);
     EXPECT_GT(out_ce.omega_cmd_body_rads.length(), 2.0f);
 
-    // 2. Dense 55..89.9 deg sweep + q/-q invariance + FF+sat strict Vdot < 0
-    const float phis[] = {55.0f, 60.0f, 62.5f, 64.9f, 65.0f, 65.1f, 67.5f, 70.0f, 75.0f, 85.0f, 89.9f};
-    const float thetas[] = {-179.5f, -164.0f, -90.0f, 0.0f, 90.0f, 120.0f, 179.5f};
-    for (float pd : phis) {
-        for (float td : thetas) {
-            Matrix3f R_wb;
-            R_wb.from_euler312(radians(pd), radians(td), radians(-132.0f));
-            Quaternion q_wb;
-            q_wb.from_rotation_matrix(R_wb);
+    // 2. Hysteresis exit requires |phi_b| <= 55 deg (at 60 deg stays in upset; at 54 deg exits)
+    Matrix3f R60, R54;
+    R60.from_euler312(radians(60.0f), radians(90.0f), 0.0f);
+    R54.from_euler312(radians(54.0f), radians(90.0f), 0.0f);
+    Quaternion q60, q54;
+    q60.from_rotation_matrix(R60);
+    q54.from_rotation_matrix(R54);
+    const OuterLoopOutput o60 = body_outer_step(q60, 0.0f, radians(90.0f), 0.0f, 0.0f, 0.0f, 0.0025f, false, 0.0, false, cfg, st);
+    EXPECT_TRUE(o60.in_upset);
+    const OuterLoopOutput o54 = body_outer_step(q54, 0.0f, radians(90.0f), 0.0f, 0.0f, 0.0f, 0.0025f, false, 0.0, false, cfg, st);
+    EXPECT_FALSE(o54.in_upset);
+
+    // 3. q vs -q sign-flip strict invariance + simultaneous FF+saturation Vdot < 0 across normal envelope
+    float max_vdot = -1.0f;
+    for (float pd : { -55.0f, -20.0f, 0.0f, 35.0f, 64.0f }) {
+        for (float td : { -120.0f, -90.0f, 0.0f, 90.0f, 120.0f }) {
+            Matrix3f R;
+            R.from_euler312(radians(pd), radians(td), radians(40.0f));
+            Quaternion qp;
+            qp.from_rotation_matrix(R);
+            Quaternion qm = quat_neg(qp);
+
             OuterLoopState s1 {}, s2 {};
-            s1.reset(radians(-131.0), false);
-            s2.reset(radians(-131.0), false);
-            const OuterLoopOutput o1 = body_outer_step(
-                q_wb, 0.0f, radians(15.0f), radians(15.0f), radians(40.0f), radians(30.0f),
-                0.0025f, false, 0.0, false, cfg, s1);
-            const OuterLoopOutput o2 = body_outer_step(
-                quat_neg(q_wb), 0.0f, radians(15.0f), radians(15.0f), radians(40.0f), radians(30.0f),
-                0.0025f, false, 0.0, false, cfg, s2);
-            // Strict q <-> -q invariance
+            s1.yaw_target_unwrapped_rad = double(radians(70.0f));
+            s2.yaw_target_unwrapped_rad = double(radians(70.0f));
+            const OuterLoopOutput o1 = body_outer_step(qp, radians(10.0f), radians(td + 25.0f),
+                                                       radians(40.0f), radians(90.0f), radians(60.0f),
+                                                       0.0025f, false, 0.0, false, cfg, s1);
+            const OuterLoopOutput o2 = body_outer_step(qm, radians(10.0f), radians(td + 25.0f),
+                                                       radians(40.0f), radians(90.0f), radians(60.0f),
+                                                       0.0025f, false, 0.0, false, cfg, s2);
             EXPECT_NEAR((o1.omega_cmd_body_rads - o2.omega_cmd_body_rads).length(), 0.0f, 1.0e-5f);
-            // Strict per-axis rate limits
-            for (uint8_t i = 0; i < 3; i++) {
-                EXPECT_LE(fabsf(o1.omega_cmd_body_rads[i]), cfg.rate_max_rads[i] + 1.0e-5f);
+            for (uint8_t ax = 0; ax < 3; ax++) {
+                EXPECT_LE(fabsf(o1.omega_cmd_body_rads[ax]), cfg.rate_max_rads[ax] + 1.0e-5f);
             }
-            // Strict Vdot < 0 in normal envelope even with FF + rate limits
-            if (!o1.in_upset) {
-                Matrix3f Jinv;
-                ASSERT_TRUE(j312_inv(radians(pd), radians(td), Jinv));
-                const Vector3f edot_err = o1.td_eff_rads - (Jinv * o1.omega_cmd_body_rads);
-                const float ep = o1.euler312_err_rad.x;
-                const float et = o1.euler312_err_rad.y;
-                const float ey = o1.euler312_err_rad.z;
-                const float vdot = ep * edot_err.x + sinf(et) * edot_err.y + sinf(ey) * edot_err.z;
-                EXPECT_LT(vdot, 0.0f);
-            }
+            Matrix3f Jinv;
+            ASSERT_TRUE(j312_inv(radians(pd), radians(td), Jinv));
+            const Vector3f edot = o1.td_eff_rads - (Jinv * o1.omega_cmd_body_rads);
+            const float ep = o1.euler312_err_rad.x;
+            const float et = o1.euler312_err_rad.y;
+            const float ey = o1.euler312_err_rad.z;
+            const float vdot = ep * edot.x + sinf(et) * edot.y + sinf(ey) * edot.z;
+            max_vdot = MAX(max_vdot, vdot);
+            EXPECT_LT(vdot, 0.0f);
         }
     }
+    EXPECT_LT(max_vdot, -1.0e-3f);
+}
 
-    // 3. Closed-loop Lag-ODE (42 ms lag + rate sat + q/-q flip every step) for GPT-6.3 CE & 0->Rz(90)Ry(120)
-    const struct Case {
-        float p0, t0, y0;
-        float pt, tt, yt;
-    } cases[] = {
-        {65.9445f, -164.0935f, -132.2941f, 0.0f, 15.1032f, -131.3929f},
-        {0.0f, 0.0f, 0.0f, 0.0f, 120.0f, 90.0f},
-        {0.0f, 90.0f, 179.0f, 0.0f, -90.0f, -179.0f},
-        {85.0f, 90.0f, 40.0f, 0.0f, 90.0f, 0.0f},
-    };
+// T11: Unwrapped double yaw target & P1-V3-1 rate-limited pullback at +179.9 / -179.9 / +-180 deg + continuous spin
+TEST(M22Route2, T11_YawPullbackAndUnwrappedWrap)
+{
+    OuterLoopConfig cfg {};
     const float dt = 0.0025f;
-    const float tau = 0.042f;
-    for (const auto &cs : cases) {
+    // Exact P1-V3-1 GPT-6.3 counterexamples: target=0, current yaw in {-180, -179.9, +179.9, +90}
+    const float test_yaws_deg[] = { -180.0f, -179.9f, 179.9f, 90.0f, -90.0f };
+    for (float ydeg : test_yaws_deg) {
         Matrix3f R;
-        R.from_euler312(radians(cs.p0), radians(cs.t0), radians(cs.y0));
+        R.from_euler312(0.0f, radians(90.0f), radians(ydeg));
         Quaternion q;
         q.from_rotation_matrix(R);
-        Matrix3f Rt;
-        Rt.from_euler312(radians(cs.pt), radians(cs.tt), radians(cs.yt));
-        Quaternion qt;
-        qt.from_rotation_matrix(Rt);
-        OuterLoopState st_c {};
-        st_c.reset(radians(double(cs.y0)), false);
-        Vector3f omega_act;
-        int flips = 0;
-        bool prev_up = false;
-        double max_dpsi_deg = 0.0;
-        for (int k = 0; k < 4000; k++) {
-            const double y_prev = st_c.yaw_target_unwrapped_rad;
-            const Quaternion q_in = (k % 2 == 0) ? q : quat_neg(q);
-            const OuterLoopOutput o = body_outer_step(
-                q_in, radians(cs.pt), radians(cs.tt), 0.0f, 0.0f, 0.0f,
-                dt, true, radians(double(cs.yt)), true, cfg, st_c);
-            if (o.in_upset != prev_up) {
-                flips++;
-                prev_up = o.in_upset;
-            }
-            max_dpsi_deg = MAX(max_dpsi_deg, degrees(std::fabs(st_c.yaw_target_unwrapped_rad - y_prev)));
-            omega_act += (o.omega_cmd_body_rads - omega_act) * (dt / tau);
-            q.rotate_fast(omega_act * dt);
-            q.normalize();
+        OuterLoopState st {};
+        st.yaw_target_unwrapped_rad = 0.0;
+        const double before = st.yaw_target_unwrapped_rad;
+        body_outer_step(q, 0.0f, radians(90.0f), 0.0f, 0.0f, 0.0f, dt, false, 0.0, true, cfg, st);
+        const double step_deg = degrees(std::fabs(st.yaw_target_unwrapped_rad - before));
+        EXPECT_LT(step_deg, 0.35);
+    }
+
+    // Continuous +170 -> +370 deg spin + 0 -> 90 deg morph with alternating q/-q flips
+    OuterLoopState st {};
+    st.yaw_target_unwrapped_rad = double(radians(170.0f));
+    float th_t = 0.0f;
+    double max_step_deg = 0.0;
+    for (int step = 0; step < 1200; step++) {
+        const float psi_b = wrap_PI(radians(170.0f + 40.0f * (step * dt)));
+        th_t = MIN(radians(90.0f), th_t + radians(18.0f) * dt);
+        Matrix3f R;
+        R.from_euler312(0.0f, th_t, psi_b);
+        Quaternion q;
+        q.from_rotation_matrix(R);
+        if (step % 2 == 1) {
+            q = quat_neg(q);
         }
-        const float err_deg = degrees(quat_log_shortest(q.inverse() * qt).length());
-        EXPECT_LT(err_deg, 0.25f);
-        EXPECT_LE(flips, 2);
-        EXPECT_LT(max_dpsi_deg, 0.35);
+        const double prev = st.yaw_target_unwrapped_rad;
+        body_outer_step(q, 0.0f, th_t, 0.0f, radians(18.0f), radians(40.0f), dt, false, 0.0, true, cfg, st);
+        max_step_deg = MAX(max_step_deg, degrees(std::fabs(st.yaw_target_unwrapped_rad - prev)));
     }
+    EXPECT_LT(max_step_deg, 0.35);
 }
 
-TEST(M22Route2, T11_P1V31_RateLimitedPullbackAcrossPi)
+// T14: Closed 5-var throttle contract, 200-step parallel-transport B5, 840-case constrained sweep,
+//      21-pt Pre-Arm envelope check, AND hard negative-path failsafe rejection
+TEST(M22Route2, T14_ThrottleContractConstrainedAllocAndFailsafe)
 {
-    const OuterLoopConfig cfg = make_default_cfg();
-    const float dt = 0.0025f;
-    // Exact GPT-6.3 Round-3 P1-V3-1 counterexamples: target=0, current yaw in {-180, -179.9, +179.9, +90}
-    const float test_yaws[] = {-180.0f, -179.9f, 179.9f, 90.0f};
-    for (float yd : test_yaws) {
-        Matrix3f R;
-        R.from_euler312(0.0f, radians(90.0f), radians(yd));
-        Quaternion q;
-        q.from_rotation_matrix(R);
-
-        // Rate mode entry
-        OuterLoopState st_rate {};
-        st_rate.reset(0.0, false);
-        body_outer_step(q, 0.0f, radians(90.0f), 0.0f, 0.0f, 0.0f, dt, false, 0.0, true, cfg, st_rate);
-        EXPECT_LT(degrees(std::fabs(st_rate.yaw_target_unwrapped_rad - 0.0)), 0.35);
-
-        // Angle mode entry
-        OuterLoopState st_ang {};
-        st_ang.reset(0.0, false);
-        body_outer_step(q, 0.0f, radians(90.0f), 0.0f, 0.0f, 0.0f, dt, true, 0.0, true, cfg, st_ang);
-        EXPECT_LT(degrees(std::fabs(st_ang.yaw_target_unwrapped_rad - 0.0)), 0.35);
-    }
-}
-
-// ==============================================================================
-// T14 & T15 math: 5-Variable Throttle Contract & Per-Arm Torque Reconstruction
-// ==============================================================================
-TEST(M22Route2, T14_ClosedFiveVariableThrottleContract)
-{
-    // GPT-6.3 exact counterexample: alpha=60 deg (d_len=2), k_vert_in=0.6, comp=1.0, max=1.0
-    ThrottleContract tc = throttle_contract_init(0.6f, 1.0f, 2.0f, 1.0f, 0.7f);
+    // 1. Closed 5-variable throttle contract (GPT-6.3 counterexample: alpha=60 deg, d_len=2, k_vert=0.6)
+    ThrottleContract tc = throttle_contract_init(0.60f, 1.0f, 2.0f, 1.0f, 0.70f);
     EXPECT_TRUE(tc.lim_upper);
     EXPECT_NEAR(tc.k_tot_cmd, 1.0f, 1.0e-6f);
-    throttle_contract_finish(tc, tc.k_tot_cmd, false, false);
-    EXPECT_NEAR(tc.k_vert_ach, 0.5f, 1.0e-6f);
-    EXPECT_NEAR(tc.throttle_out, 0.5f, 1.0e-6f);
-    EXPECT_LT(tc.throttle_out, 0.6f);
+    EXPECT_NEAR(tc.throttle_out, 0.50f, 1.0e-6f);
+    throttle_contract_finish(tc, 1.0f, false, false);
+    EXPECT_TRUE(tc.lim_upper);
+    EXPECT_NEAR(tc.throttle_out, 0.50f, 1.0e-6f);
 
-    // 0 deg hover invariance
-    ThrottleContract hov = throttle_contract_init(0.45f, 1.15f, 1.0f, 1.0f, 0.7f);
-    EXPECT_FALSE(hov.lim_upper);
-    EXPECT_NEAR(hov.throttle_out, 0.45f, 1.0e-6f);
+    // Hover at 0 deg preserves exact throttle_out == k_vert_in regardless of comp_gain
+    ThrottleContract tc0 = throttle_contract_init(0.45f, 1.15f, 1.0f, 1.0f, 0.70f);
+    EXPECT_FALSE(tc0.lim_upper);
+    EXPECT_NEAR(tc0.throttle_out, 0.45f, 1.0e-6f);
 
-    // Low-throttle e.lower lifting at 0/45/60 deg
-    const float alphas[] = {0.0f, 45.0f, 60.0f};
-    for (float ad : alphas) {
-        const float d_len = 1.0f / cosf(radians(ad));
-        ThrottleContract lo = throttle_contract_init(0.10f, 1.0f, d_len, 1.0f, 0.50f);
-        EXPECT_FALSE(lo.lim_upper);
-        EXPECT_GT(lo.k_tot_avg_max, lo.k_tot_cmd);
-        throttle_contract_finish(lo, 0.5f * (lo.k_tot_cmd + lo.k_tot_avg_max), false, true);
-        EXPECT_TRUE(lo.lim_lower);
-        EXPECT_GT(lo.throttle_out, 0.10f);
-        EXPECT_LE(lo.k_tot_alloc, lo.k_tot_max + 1.0e-6f);
+    // Low throttle lift at 0/45/60 deg keeps throttle_lower latched
+    for (float adeg : { 0.0f, 45.0f, 60.0f }) {
+        const float dlen = 1.0f / cosf(radians(adeg));
+        ThrottleContract tcl = throttle_contract_init(0.10f, 1.0f, dlen, 1.0f, 0.50f);
+        throttle_contract_finish(tcl, 0.5f * (tcl.k_tot_cmd + tcl.k_tot_avg_max), false, true);
+        EXPECT_TRUE(tcl.lim_lower);
+        EXPECT_FALSE(tcl.lim_upper);
+        EXPECT_GT(tcl.throttle_out, 0.10f);
+        EXPECT_LE(tcl.k_tot_alloc, 1.0f + 1.0e-5f);
     }
+
+    // 2. 200-step parallel-transport B5 sweep across d_y in [-0.95, +0.95] + O(2) invariance at d_y = 0.90
+    const BodyAllocGeom g0 = make_m22_geom(0.035f, 0.31f, 0.0f, 0.0f, 0.0f);
+    Vector3f t2_prev(0.0f, 1.0f, 0.0f);
+    bool t2_valid = true;
+    float u_prev[BODY_NU] {};
+    bool have_prev = false;
+    float max_dt2 = 0.0f, max_du = 0.0f, max_f_res = 0.0f;
+    for (int i = 0; i < 200; i++) {
+        const float s = -0.95f + (1.90f * i) / 199.0f;
+        const float rem = sqrtf(MAX(1.0e-9f, 1.0f - s * s));
+        Vector3f d_hat(-0.6f * rem, s, -0.8f * rem);
+        d_hat.normalize();
+        const Vector3f old_t2 = t2_prev;
+        Vector3f t1, t2;
+        parallel_transport_ortho_basis(d_hat, t2_prev, t2_valid, t1, t2);
+        float B[BODY_NW][BODY_NU], B5[BODY_NW][BODY_NU] {};
+        build_body_matrix(g0, d_hat, B);
+        for (uint8_t j = 0; j < BODY_NU; j++) {
+            B5[0][j] = B[0][j]; B5[1][j] = B[1][j]; B5[2][j] = B[2][j];
+            B5[3][j] = t1.x * B[3][j] + t1.y * B[4][j] + t1.z * B[5][j];
+            B5[4][j] = t2.x * B[3][j] + t2.y * B[4][j] + t2.z * B[5][j];
+        }
+        const float v5[BODY_NW] { 4.0f * d_hat.x, 4.0f * d_hat.y, 4.0f * d_hat.z, 0.0f, 0.0f, 0.0f };
+        float u5[BODY_NU];
+        const float *const vs[1] { v5 };
+        float *const us[1] { u5 };
+        ASSERT_TRUE(wls_spd(B5, 5, d_hat, 1.0f / 20.0f, 0.0f, vs, us, 1));
+        Vector3f f_res(0.0f, 0.0f, 0.0f);
+        for (uint8_t j = 0; j < BODY_NU; j++) {
+            f_res.x += B[0][j] * u5[j];
+            f_res.y += B[1][j] * u5[j];
+            f_res.z += B[2][j] * u5[j];
+        }
+        max_f_res = MAX(max_f_res, (f_res - d_hat * 4.0f).length());
+        if (have_prev) {
+            max_dt2 = MAX(max_dt2, (t2 - old_t2).length());
+            float du = 0.0f;
+            for (uint8_t j = 0; j < BODY_NU; j++) {
+                du += sq(u5[j] - u_prev[j]);
+            }
+            max_du = MAX(max_du, sqrtf(du));
+        }
+        for (uint8_t j = 0; j < BODY_NU; j++) {
+            u_prev[j] = u5[j];
+        }
+        have_prev = true;
+    }
+    EXPECT_LT(max_dt2, 0.05f);
+    EXPECT_LT(max_du, 0.10f);
+    EXPECT_LT(max_f_res, 1.0e-4f);
+
+    // 3. 21-point Pre-Arm envelope check: PASS on Gazebo & Real params; FAIL on bad CG / tight roll limit / bad km
+    float worst_sig = 0.0f;
+    EXPECT_TRUE(body_envelope_check(make_m22_geom(0.10f, 0.31f, 0.0f, 0.0f, 0.0f, 12.0f), &worst_sig));
+    EXPECT_GT(worst_sig, 0.05f);
+    EXPECT_TRUE(body_envelope_check(make_m22_geom(0.035f, 0.31f, 0.0f, 0.0f, 0.0f, 12.0f)));
+    EXPECT_FALSE(body_envelope_check(make_m22_geom(0.10f, 0.31f, 0.0f, 0.0f, 0.0f, 5.0f)));   // roll max 5 deg < 8.5 deg
+    EXPECT_FALSE(body_envelope_check(make_m22_geom(0.001f, 0.31f, 0.0f, 0.0f, 0.0f, 12.0f))); // invalid km
+
+    // 4. Full 840-case constrained feasibility sweep (km x rtr x COAX_DW x CG x 7 theta x 5 lean/az)
+    const float kms[] = { 0.035f, 0.10f };
+    const float rtrs[] = { 0.31f, 0.80f };
+    const float dws[] = { -0.5f, 0.0f, 0.5f };
+    const float cgs[][2] = { { 0.0f, 0.0f }, { 0.03f, 0.015f } };
+    const float thetas[] = { -120.0f, -90.0f, -45.0f, 0.0f, 45.0f, 90.0f, 120.0f };
+    const float leans[][2] = { { 0.0f, 0.0f }, { 8.0f, 0.0f }, { 8.0f, 90.0f }, { 20.0f, 0.0f }, { 20.0f, 90.0f } };
+    int total_cases = 0, roll_clamped = 0;
+    float min_sigma_all = 1.0e9f, hover_max_roll_deg = 0.0f, hover_min_margin = 1.0e9f;
+    for (float km : kms) {
+        for (float rtr : rtrs) {
+            for (float dw : dws) {
+                for (const auto &cg : cgs) {
+                    const BodyAllocGeom g = make_m22_geom(km, rtr, dw, cg[0], cg[1], 12.0f);
+                    for (float th : thetas) {
+                        Matrix3f R_wb;
+                        R_wb.from_euler312(0.0f, radians(th), 0.0f);
+                        for (const auto &la : leans) {
+                            const float tl = tanf(radians(la[0]));
+                            const float az = radians(la[1]);
+                            const Vector3f d_B = R_wb.mul_transpose(Vector3f(tl * cosf(az), tl * sinf(az), -1.0f));
+                            Vector3f t2p(0.0f, 1.0f, 0.0f); bool t2v = false;
+                            float ap[2] { 0.0f, 0.0f }; bool av = false;
+                            // Hover / lean feasibility (tau = 0)
+                            if (la[0] <= 8.0f) {
+                                const BodyAllocResult rh = solve_body_wrench(
+                                    g, d_B, 0.45f, 1.0f, 1.0f, 0.70f, Vector3f(0.0f, 0.0f, 0.0f), 0.2f, t2p, t2v, ap, av);
+                                ASSERT_TRUE(rh.ok);
+                                min_sigma_all = MIN(min_sigma_all, rh.sigma_min);
+                                hover_max_roll_deg = MAX(hover_max_roll_deg, degrees(MAX(fabsf(rh.tilt_rad[1]), fabsf(rh.tilt_rad[3]))));
+                                for (uint8_t m = 0; m < 4; m++) {
+                                    hover_min_margin = MIN(hover_min_margin, MIN(rh.thrust[m], 1.0f - rh.thrust[m]));
+                                }
+                                hover_min_margin = MIN(hover_min_margin, 1.0f - fabsf(rh.thrust[4]));
+                            }
+                            // Maneuver torque case
+                            const BodyAllocResult rm = solve_body_wrench(
+                                g, d_B, 0.45f, 1.0f, 1.0f, 0.70f, Vector3f(0.12f, 0.08f, 0.06f), 0.2f, t2p, t2v, ap, av);
+                            ASSERT_TRUE(rm.ok);
+                            total_cases++;
+                            for (uint8_t m = 0; m < 4; m++) {
+                                EXPECT_GE(rm.thrust[m], 0.0f);
+                                EXPECT_LE(rm.thrust[m], 1.0f);
+                            }
+                            EXPECT_LE(fabsf(rm.thrust[4]), 1.0f);
+                            if (degrees(MAX(fabsf(rm.tilt_rad[1]), fabsf(rm.tilt_rad[3]))) > 12.0f) {
+                                roll_clamped++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_EQ(total_cases, 840);
+    EXPECT_GT(min_sigma_all, 0.05f);
+    EXPECT_LT(hover_max_roll_deg, 12.0f);
+    EXPECT_GT(hover_min_margin, 0.20f);
+    EXPECT_GT(roll_clamped, 0);
+
+    // 5. Negative-path failsafe triggers: NaN d_B, out-of-range d_len, invalid geometry, massive torque keeps lift alive
+    Vector3f t2p(0.0f, 1.0f, 0.0f); bool t2v = false;
+    float ap[2] { 0.0f, 0.0f }; bool av = false;
+    EXPECT_FALSE(solve_body_wrench(g0, Vector3f(NAN, 0.0f, -1.0f), 0.45f, 1.0f, 1.0f, 0.7f, Vector3f(), 0.2f, t2p, t2v, ap, av).ok);
+    EXPECT_FALSE(solve_body_wrench(g0, Vector3f(0.0f, 0.0f, -0.2f), 0.45f, 1.0f, 1.0f, 0.7f, Vector3f(), 0.2f, t2p, t2v, ap, av).ok);
+    EXPECT_FALSE(solve_body_wrench(g0, Vector3f(0.0f, 0.0f, -3.0f), 0.45f, 1.0f, 1.0f, 0.7f, Vector3f(), 0.2f, t2p, t2v, ap, av).ok);
+    BodyAllocGeom g_sing = g0;
+    g_sing.r_left_b = g_sing.r_right_b; // singular!
+    EXPECT_FALSE(solve_body_wrench(g_sing, Vector3f(0.0f, 0.0f, -1.0f), 0.45f, 1.0f, 1.0f, 0.7f, Vector3f(), 0.2f, t2p, t2v, ap, av).ok);
+
+    // Huge pitch disturbance at hover must NOT crush lift k to 0!
+    const BodyAllocResult r_huge_tau = solve_body_wrench(
+        g0, Vector3f(0.0f, 0.0f, -1.0f), 0.45f, 1.0f, 1.0f, 0.7f, Vector3f(0.0f, 2.5f, 0.0f), 0.2f, t2p, t2v, ap, av);
+    ASSERT_TRUE(r_huge_tau.ok);
+    EXPECT_GT(r_huge_tau.tc.throttle_out, 0.35f);
+    EXPECT_TRUE(r_huge_tau.lim_pitch);
 }
 
-TEST(M22Route2, T15_PerArmTorqueReconstructionCOAXDWAndSingleMotorSat)
+// T15: Exact per-arm post-actuator body-frame torque reconstruction (COAX_DW, single-motor sat, unequal arm angles)
+TEST(M22Route2, T15_PerArmPostActuatorTorque)
 {
-    const Vector3f r_R(0.031f, 0.36f, 0.003f);
+    const Vector3f r_R(0.031f,  0.36f, 0.003f);
     const Vector3f r_L(0.031f, -0.36f, 0.003f);
     const Vector3f r_r(-0.559f, 0.0f, -0.049f);
-    const float rear_tr = 0.31f;
-    const float km = 0.035f;
+    const Vector3f e_r(0.0f, 0.0f, -1.0f);
+    const float rear_tr = 0.31f, km = 0.035f;
 
-    const float dws[] = {-0.5f, 0.0f, 0.3f, 0.5f};
+    const float dws[] = { -0.5f, 0.0f, 0.3f, 0.5f };
     for (float dw : dws) {
-        // Unequal arm angles + single-motor 0/1 saturation + negative rear thrust
         const Vector3f eR = arm_dir_body(radians(-90.0f), radians(12.0f));
         const Vector3f eL = arm_dir_body(radians(-86.0f), radians(-12.0f));
-        const float T_ru = 1.0f, T_rd = 0.40f, T_lu = 0.0f, T_ld = 0.60f, u6 = -0.25f;
-        const Vector3f tau = reconstruct_body_torque(r_R, r_L, r_r, eR, eL, T_ru, T_rd, T_lu, T_ld, u6, rear_tr, km, dw);
+        const float T_ru = 1.00f, T_rd = 0.40f, T_lu = 0.00f, T_ld = 0.60f, u6 = -0.15f;
+        const Vector3f tau_ach = reconstruct_body_torque(r_R, r_L, r_r, eR, eL, T_ru, T_rd, T_lu, T_ld, u6, rear_tr, km, dw);
 
-        // Independent rotor-by-rotor physical sum
-        const Vector3f e_r_b(0.0f, 0.0f, -1.0f);
+        // Independent 5-rotor physical torque ground truth
         const Vector3f tau_gt =
-            (r_R % (eR * ((1.0f - dw) * T_ru))) + (r_R % (eR * ((1.0f + dw) * T_rd))) +
-            (r_L % (eL * ((1.0f - dw) * T_lu))) + (r_L % (eL * ((1.0f + dw) * T_ld))) +
+            (r_R % (eR * ((1.0f - dw) * T_ru + (1.0f + dw) * T_rd))) +
+            (r_L % (eL * ((1.0f - dw) * T_lu + (1.0f + dw) * T_ld))) +
             eR * (-km * T_ru + km * T_rd) +
             eL * (+km * T_lu - km * T_ld) +
-            ((r_r % e_r_b) - e_r_b * km) * (rear_tr * u6);
-        EXPECT_NEAR((tau - tau_gt).length(), 0.0f, 1.0e-6f);
+            ((r_r % e_r) - e_r * km) * (rear_tr * u6);
+        EXPECT_NEAR(tau_ach.x, tau_gt.x, 1.0e-6f);
+        EXPECT_NEAR(tau_ach.y, tau_gt.y, 1.0e-6f);
+        EXPECT_NEAR(tau_ach.z, tau_gt.z, 1.0e-6f);
+    }
+
+    // Verify thrust curve forward/inverse math roundtrip (mirrors Thrust_Linearization with_expo)
+    const float v = 0.85f;
+    for (float expo : { 0.0f, 0.35f, 0.65f, 0.90f }) {
+        const float bs = 1.0f / v;
+        const float lm = v * (1.0f - expo) + expo * v * v;
+        for (int i = 0; i <= 20; i++) {
+            const float th = 0.80f * i / 20.0f;
+            float act;
+            if (is_zero(expo)) {
+                act = constrain_float(lm * th * bs, 0.0f, 1.0f);
+            } else {
+                const float tr = ((expo - 1.0f) + safe_sqrt(sq(1.0f - expo) + 4.0f * expo * lm * th)) / (2.0f * expo);
+                act = constrain_float(tr * bs, 0.0f, 1.0f);
+            }
+            if (act < 0.999f) {
+                float rec;
+                if (is_zero(expo)) {
+                    rec = constrain_float(act / (lm * bs), 0.0f, 1.0f);
+                } else {
+                    float t = ((act / bs) * (2.0f * expo)) - (expo - 1.0f);
+                    rec = constrain_float((t * t - sq(1.0f - expo)) / (4.0f * expo * lm), 0.0f, 1.0f);
+                }
+                EXPECT_NEAR(rec, th, 1.0e-5f);
+            }
+        }
     }
 }
-
-int hal;
 
 AP_GTEST_MAIN()

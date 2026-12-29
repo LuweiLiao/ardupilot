@@ -28,10 +28,12 @@
 
 # include <AP_HAL/AP_HAL.h>
 # include <AP_Math/AP_Math.h>
+# include <AP_Math/m22_route2_math.h>
 # include <AP_Vehicle/AP_Vehicle_Type.h>
 # include <GCS_MAVLink/GCS.h>
 # include <AP_AHRS/AP_AHRS.h>
 # include <AP_InertialSensor/AP_InertialSensor.h>
+# include <AP_LKJoint/AP_LKJoint.h>
 
 # include "AP_MotorsTri_M22.h"
 #if HAL_LOGGING_ENABLED
@@ -367,9 +369,25 @@ void AP_MotorsTri_M22::Log_Write()
 }
 #endif
 
+void AP_MotorsTri_M22::set_body_frame_active(bool active)
+{
+    if (active != _body_frame_active) {
+        _body_frame_active = active;
+        _body_alloc_fault_latched = false;
+        _body_alloc_failsafe_cycle = false;
+        _t2_prev_valid = false;
+        _arm_pitch_prev_valid = false;
+        _body_ctx = {};
+        _body_diag = {};
+    }
+}
+
 bool AP_MotorsTri_M22::get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_mask) const
 {
     if (!_achieved_rpy_valid) {
+        return false;
+    }
+    if (_body_frame_active && (_body_alloc_failsafe_cycle || _body_diag.meas_ang_ok == 0)) {
         return false;
     }
     rpy_out = _achieved_rpy;
@@ -400,7 +418,24 @@ bool AP_MotorsTri_M22::arming_checks(size_t buflen, char *buffer) const
         return false;
     }
 
-    if (_alloc_enable.get() == 1) {
+    if (_body_frame_active) {
+        if (_tp->enable.get() != 1 || _tp->lat_en.get() != 1) {
+            hal.util->snprintf(buffer, buflen, "M22 body-frame requires TTLT_ENABLE=1 & TTLT_LAT_EN=1");
+            return false;
+        }
+        if (_alloc_enable.get() != 1 || _alloc_force3d.get() != 1 || _rear_reversible.get() != 1) {
+            hal.util->snprintf(buffer, buflen, "M22 body-frame requires ALC_EN=1,ALC_F3D=1,REAR_REV=1");
+            return false;
+        }
+        if (_body_alloc_fault_latched) {
+            hal.util->snprintf(buffer, buflen, "M22 body-frame alloc fault latched");
+            return false;
+        }
+        if (!wrench_alloc_body_envelope_check()) {
+            hal.util->snprintf(buffer, buflen, "M22 body-frame 21-pt envelope check failed");
+            return false;
+        }
+    } else if (_alloc_enable.get() == 1) {
         if (_rear_reversible.get() != 1) {
             hal.util->snprintf(buffer, buflen, "M22 alloc requires MOT_REAR_REV=1");
             return false;
@@ -448,12 +483,15 @@ void AP_MotorsTri_M22::servoOutput(enum TiltIndex servo_index, float svo_out_cd)
         ? constrain_float(_tp->jnt_rol_max.get(), 0.0f, AP_MotorsTri_M22_TiltParams::ROLL_JOINT_LIMIT_DEG)
         : constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX));
     const float sign = (_tp->svo_rev[servo_index].get() != 0) ? -1.0f : 1.0f;
-    const float output_cd = sign * svo_out_cd + _tp->svo_off[servo_index].get();
+    const float off_cd = _tp->svo_off[servo_index].get();
+    const float output_cd = sign * svo_out_cd + off_cd;
     const float lim_cd = max_deg * 100.0f;
     if (fabsf(output_cd) > lim_cd + 1e-2f) {
         _joint_limited_cycle = true;
     }
-    SRV_Channels::set_output_scaled(func, constrain_float(output_cd, -lim_cd, lim_cd));
+    const float clamped_cd = constrain_float(output_cd, -lim_cd, lim_cd);
+    SRV_Channels::set_output_scaled(func, clamped_cd);
+    _tilt_clamped_phys_rad[servo_index] = radians(sign * (clamped_cd - off_cd) * 0.01f);
 }
 
 // output_to_motors - 发送电机与舵机指令
@@ -465,6 +503,15 @@ float AP_MotorsTri_M22::apply_rear_thrust_curve(float thrust_mag) const
         return thr_lin.apply_thrust_curve_and_volt_scaling(thrust_mag);
     }
     return thr_lin.apply_thrust_curve_and_volt_scaling_with_expo(thrust_mag, constrain_float(re, 0.0f, 0.95f));
+}
+
+float AP_MotorsTri_M22::remove_rear_thrust_curve(float throttle_mag) const
+{
+    const float re = _rear_expo.get();
+    if (!isfinite(re) || re < 0.0f) {
+        return thr_lin.remove_thrust_curve_and_volt_scaling(throttle_mag);
+    }
+    return thr_lin.remove_thrust_curve_and_volt_scaling_with_expo(throttle_mag, constrain_float(re, 0.0f, 0.95f));
 }
 
 void AP_MotorsTri_M22::output_to_motors()
@@ -523,32 +570,39 @@ void AP_MotorsTri_M22::output_to_motors()
         for (uint8_t i = 0; i < REAR; i++) {
             set_actuator_with_slew(_actuator[i], thr_lin.thrust_to_actuator(_thrust[i]));
         }
-        const float t = _thrust[REAR];
-        float rear_act;
-        if (rear_rev) {
-            const float filt_hz = constrain_float(_rear_filt_hz.get(), 0.0f, 50.0f);
-            float t_filt = t;
-            if (is_positive(filt_hz)) {
-                _rear_thrust_lpf.set_cutoff_frequency(filt_hz);
-                // Hold the filter state until a valid motor loop interval is available.
-                t_filt = is_positive(_dt_s) && isfinite(_dt_s)
-                    ? _rear_thrust_lpf.apply(t, _dt_s)
-                    : _rear_thrust_lpf.get();
-                t_filt = constrain_float(t_filt, -1.0f, 1.0f);
-            } else {
-                _rear_thrust_lpf.reset(t);
-            }
-            _rear_filt_last = t_filt;
-            rear_act = 0.5f;
-            if (!is_zero(t_filt)) {
-                const float rear_mag = constrain_float(apply_rear_thrust_curve(fabsf(t_filt)), 0.0f, 1.0f);
-                rear_act += copysignf(0.5f * rear_mag, t_filt);
-            }
+        if (_body_frame_active && _body_alloc_failsafe_cycle) {
+            // P1-V3-5: bypass rear LPF and slew to IMMEDIATELY center reversible rear prop at 0.5 (PWM 1500)
+            _rear_thrust_lpf.reset(0.0f);
+            _rear_filt_last = 0.0f;
+            _actuator[REAR] = rear_rev ? 0.5f : 0.0f;
         } else {
-            _rear_filt_last = t;
-            rear_act = thr_lin.thrust_to_actuator(t);
+            const float t = _thrust[REAR];
+            float rear_act;
+            if (rear_rev) {
+                const float filt_hz = constrain_float(_rear_filt_hz.get(), 0.0f, 50.0f);
+                float t_filt = t;
+                if (is_positive(filt_hz)) {
+                    _rear_thrust_lpf.set_cutoff_frequency(filt_hz);
+                    // Hold the filter state until a valid motor loop interval is available.
+                    t_filt = is_positive(_dt_s) && isfinite(_dt_s)
+                        ? _rear_thrust_lpf.apply(t, _dt_s)
+                        : _rear_thrust_lpf.get();
+                    t_filt = constrain_float(t_filt, -1.0f, 1.0f);
+                } else {
+                    _rear_thrust_lpf.reset(t);
+                }
+                _rear_filt_last = t_filt;
+                rear_act = 0.5f;
+                if (!is_zero(t_filt)) {
+                    const float rear_mag = constrain_float(apply_rear_thrust_curve(fabsf(t_filt)), 0.0f, 1.0f);
+                    rear_act += copysignf(0.5f * rear_mag, t_filt);
+                }
+            } else {
+                _rear_filt_last = t;
+                rear_act = thr_lin.thrust_to_actuator(t);
+            }
+            set_actuator_with_slew(_actuator[REAR], rear_act);
         }
-        set_actuator_with_slew(_actuator[REAR], rear_act);
         break;
     }
     }
@@ -569,10 +623,17 @@ void AP_MotorsTri_M22::output_to_motors()
         }
     }
 
+    if (_body_frame_active) {
+        _joint_limited_cycle = false;
+    }
     servoOutput(R_PITCH, degrees(_tilt_angle_rad[R_PITCH]) * 100.0f);
     servoOutput(R_ROLL,  degrees(_tilt_angle_rad[R_ROLL])  * 100.0f);
     servoOutput(L_PITCH, degrees(_tilt_angle_rad[L_PITCH]) * 100.0f);
     servoOutput(L_ROLL,  degrees(_tilt_angle_rad[L_ROLL])  * 100.0f);
+
+    if (_body_frame_active) {
+        update_body_achieved_torque(rear_rev);
+    }
 }
 
 void AP_MotorsTri_M22::thrust_compensation(void)
@@ -662,7 +723,14 @@ float AP_MotorsTri_M22::calc_pitch_vel_ff()
         _fwd_vel_ff_init = false;
         return 0.0f;
     }
-    const float v_fwd = vel_ned.x * ahrs->cos_yaw() + vel_ned.y * ahrs->sin_yaw();
+    float cy, sy;
+    if (_body_frame_active) {
+        ahrs->get_heading_312_trig(cy, sy);
+    } else {
+        cy = ahrs->cos_yaw();
+        sy = ahrs->sin_yaw();
+    }
+    const float v_fwd = vel_ned.x * cy + vel_ned.y * sy;
     if (!isfinite(v_fwd)) {
         return 0.0f;
     }
@@ -694,6 +762,28 @@ float AP_MotorsTri_M22::calc_pitch_vel_ff()
 // 第一版：未按前后臂长做力矩归一化，侧向力符号待 SITL 验证
 void AP_MotorsTri_M22::output_armed_stabilizing()
 {
+    if (_body_frame_active) {
+        if (_spool_state == SpoolState::SHUT_DOWN || _spool_state == SpoolState::GROUND_IDLE) {
+            _body_alloc_failsafe_cycle = false;
+            _body_ctx.valid = false;
+            _body_diag = {};
+            _t2_prev_valid = false;
+            _arm_pitch_prev_valid = false;
+            for (uint8_t i = 0; i < MotorIndex_COUNT; i++) {
+                _thrust[i] = 0.0f;
+            }
+            for (uint8_t i = 0; i < TiltIndex_COUNT; i++) {
+                _tilt_angle_rad[i] = 0.0f;
+            }
+            _throttle_out = 0.0f;
+            _est_body_x_thrust_ratio = 0.0f;
+            return;
+        }
+        if (!output_armed_wrench_alloc_body()) {
+            output_body_frame_alloc_failsafe();
+        }
+        return;  // P0-V2-4 hard exit: body-frame mode NEVER falls back to legacy virtual mixer
+    }
     if (_alloc_enable == 1 && output_armed_wrench_alloc()) {
         return;
     }
@@ -1319,6 +1409,373 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc()
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// SECTION 4c: Route-2 Fixed Physical Body-Frame Wrench Allocation, Failsafe & Post-Actuator Torque
+////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool AP_MotorsTri_M22::wrench_alloc_body_envelope_check() const
+{
+    if (_tp == nullptr) {
+        return false;
+    }
+    const WrenchAllocParams params = wrench_alloc_params();
+    if (!params.valid()) {
+        return false;
+    }
+    M22Route2::BodyAllocGeom g {};
+    g.r_right_b = params.r_right_b;
+    g.r_left_b = params.r_left_b;
+    g.r_rear_b = params.r_rear_b;
+    g.nom_arm_y = params.nom_arm_y;
+    g.nom_rear_x = params.nom_rear_x;
+    g.km = params.km;
+    g.rear_tr = params.rear_tr;
+    g.tangential_weight = params.tangential_weight;
+    g.coax_dw = coax_downwash();
+    g.roll_joint_max_deg = constrain_float(_tp->jnt_rol_max.get(), 0.0f, AP_MotorsTri_M22_TiltParams::ROLL_JOINT_LIMIT_DEG);
+    g.pitch_joint_max_deg = constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX));
+    return M22Route2::body_envelope_check(g);
+}
+
+bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()
+{
+    if (_tp == nullptr || _alloc_enable.get() != 1 || _alloc_force3d.get() != 1 ||
+        _rear_reversible.get() != 1 || get_tilt_enable() == 0 || get_lateral_enable() != 1) {
+        return false;
+    }
+    const WrenchAllocParams params = wrench_alloc_params();
+    const float compensation_gain = thr_lin.get_compensation_gain();
+    if (!params.valid() || !is_positive(compensation_gain) || !isfinite(compensation_gain)) {
+        return false;
+    }
+
+    const float d_len = _thrust_dir.length();
+    if (!_thrust_dir_valid || _thrust_dir.is_nan() || _thrust_dir.is_inf() ||
+        !isfinite(d_len) || d_len < 0.99f || d_len > 2.5f) {
+        return false;
+    }
+    const Vector3f d_hat_B = _thrust_dir / d_len;
+    const float alpha_cmd_rad = atan2f(-d_hat_B.x, -d_hat_B.z);
+    const float pitch_jff = calc_arm_inertia_ff(alpha_cmd_rad);
+    const float pitch_vff = calc_pitch_vel_ff();
+    const float pitch_ff = pitch_jff + pitch_vff;
+
+    // Symmetric physical body-frame torque scales: k_x = k_z = 2*nom_arm_y, k_y = -nom_rear_x*rear_tr
+    const float k_x = 2.0f * params.nom_arm_y;
+    const float k_y = -params.nom_rear_x * params.rear_tr;
+    const float k_z = 2.0f * params.nom_arm_y;
+    const float roll_thrust  = (_roll_in  + _roll_in_ff) * compensation_gain;
+    const float pitch_thrust = (_pitch_in + _pitch_in_ff + pitch_ff) * compensation_gain;
+    const float yaw_thrust   = (_yaw_in   + _yaw_in_ff) * compensation_gain;
+    const Vector3f tau_des_B(k_x * roll_thrust, k_y * pitch_thrust, k_z * yaw_thrust);
+
+    M22Route2::BodyAllocGeom g {};
+    g.r_right_b = params.r_right_b;
+    g.r_left_b = params.r_left_b;
+    g.r_rear_b = params.r_rear_b;
+    g.nom_arm_y = params.nom_arm_y;
+    g.nom_rear_x = params.nom_rear_x;
+    g.km = params.km;
+    g.rear_tr = params.rear_tr;
+    g.tangential_weight = params.tangential_weight;
+    g.coax_dw = coax_downwash();
+    g.roll_joint_max_deg = constrain_float(_tp->jnt_rol_max.get(), 0.0f, AP_MotorsTri_M22_TiltParams::ROLL_JOINT_LIMIT_DEG);
+    g.pitch_joint_max_deg = constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX));
+
+    const M22Route2::BodyAllocResult res = M22Route2::solve_body_wrench(
+        g, _thrust_dir, get_throttle(), compensation_gain,
+        _throttle_thrust_max, _throttle_avg_max,
+        tau_des_B, _yaw_headroom * 0.001f,
+        _t2_prev, _t2_prev_valid,
+        _arm_pitch_prev_rad, _arm_pitch_prev_valid);
+    if (!res.ok) {
+        return false;
+    }
+
+    _body_alloc_failsafe_cycle = false;
+    for (uint8_t i = 0; i < MotorIndex_COUNT; i++) {
+        _thrust[i] = res.thrust[i];
+    }
+    for (uint8_t i = 0; i < TiltIndex_COUNT; i++) {
+        _tilt_angle_rad[i] = res.tilt_rad[i];
+    }
+
+    // Closed 5-variable throttle contract: _throttle_out strictly preserves vertical semantics
+    _throttle_out = res.tc.throttle_out;
+    _est_body_x_thrust_ratio = 0.0f;
+
+    auto alloc_limit = limit;
+    alloc_limit.roll |= res.lim_roll;
+    alloc_limit.pitch |= res.lim_pitch;
+    alloc_limit.yaw |= res.lim_yaw;
+    alloc_limit.throttle_upper |= res.lim_thr_upper;
+    alloc_limit.throttle_lower |= res.lim_thr_lower;
+    const bool rear_curve_sat = res.rear_cmd_sat || (apply_rear_thrust_curve(fabsf(_thrust[REAR])) >= 1.0f - 1.0e-4f);
+    if (rear_curve_sat) {
+        alloc_limit.pitch = true;
+    }
+    limit = alloc_limit;
+
+    // Cache allocator context for exact post-output_to_motors() torque reconstruction
+    _body_ctx.valid = true;
+    _body_ctx.comp_gain = compensation_gain;
+    _body_ctx.k_x = k_x;
+    _body_ctx.k_y = k_y;
+    _body_ctx.k_z = k_z;
+    _body_ctx.pitch_jff = pitch_jff;
+    _body_ctx.pitch_vff = pitch_vff;
+    _body_ctx.k_tot = res.tc.k_tot_alloc;
+    _body_ctx.thr_out = _throttle_out;
+    _body_ctx.sigma_min = res.sigma_min;
+    _body_ctx.s_perp = res.s_perp;
+    _body_ctx.s_par = res.s_par;
+    _body_ctx.d_hat_B = res.d_hat_B;
+    _body_ctx.tau_des_B = tau_des_B;
+    _body_ctx.r_right_b = params.r_right_b;
+    _body_ctx.r_left_b = params.r_left_b;
+    _body_ctx.r_rear_b = params.r_rear_b;
+    _body_ctx.rear_tr = params.rear_tr;
+    _body_ctx.km = params.km;
+    _body_ctx.coax_dw = g.coax_dw;
+    _body_ctx.u6_cmd = _thrust[REAR];
+    _body_ctx.front_cmd_sat = res.front_cmd_sat;
+    _body_ctx.rear_cmd_sat = rear_curve_sat;
+
+    // Populate M22A AllocDiag snapshot
+    const bool thr_lim = alloc_limit.throttle_lower || alloc_limit.throttle_upper;
+    const bool rp_scaled = res.s_perp < 0.9999f || alloc_limit.roll || alloc_limit.pitch;
+    const bool yaw_scaled = res.s_par < 0.9999f || alloc_limit.yaw;
+    const bool any_lim = thr_lim || rp_scaled || yaw_scaled || rear_curve_sat || _joint_limited_cycle;
+    uint8_t lim_mask = (1U << 0);
+    if (any_lim)              { lim_mask |= (1U << 1); }
+    if (thr_lim)              { lim_mask |= (1U << 2); }
+    if (rp_scaled)            { lim_mask |= (1U << 3); }
+    if (yaw_scaled)           { lim_mask |= (1U << 4); }
+    if (rear_curve_sat)       { lim_mask |= (1U << 5); }
+    if (_joint_limited_cycle) { lim_mask |= (1U << 6); }
+
+    _alloc_diag.tho_req = get_throttle();
+    _alloc_diag.tho_alloc = _throttle_out;
+    _alloc_diag.comp_gain = compensation_gain;
+    _alloc_diag.pitch_in = _pitch_in + _pitch_in_ff;
+    _alloc_diag.pitch_jff = pitch_jff;
+    _alloc_diag.pitch_vff = pitch_vff;
+    _alloc_diag.rear_req = _thrust[REAR];
+    _alloc_diag.rear_filt = _rear_filt_last;
+    _alloc_diag.s_rp = res.s_perp;
+    _alloc_diag.s_y = res.s_par;
+    _alloc_diag.lim_mask = lim_mask;
+    _alloc_diag.wrench_active = true;
+    _alloc_diag.any_limited = any_lim;
+    return true;
+}
+
+void AP_MotorsTri_M22::output_body_frame_alloc_failsafe()
+{
+    _body_alloc_fault_latched = true;
+    _body_alloc_failsafe_cycle = true;
+    _body_ctx.valid = false;
+
+    _achieved_rpy.zero();
+    _achieved_rpy_sat_mask = 0x07;
+    _achieved_rpy_valid = false;
+
+    limit.roll = true;
+    limit.pitch = true;
+    limit.yaw = true;
+    limit.throttle_upper = true;
+    if (get_throttle() <= 0.0f) {
+        limit.throttle_lower = true;
+    }
+
+    Vector3f d_safe(0.0f, 0.0f, -1.0f);
+    const AP_AHRS *ahrs = AP_AHRS::get_singleton();
+    if (ahrs != nullptr) {
+        const Vector3f d_cand = ahrs->get_rotation_body_to_ned().mul_transpose(Vector3f(0.0f, 0.0f, -1.0f));
+        const float n = d_cand.length();
+        if (!d_cand.is_nan() && !d_cand.is_inf() && n > 0.5f) {
+            d_safe = d_cand / n;
+        }
+    }
+
+    const float roll_lim_rad = (_tp != nullptr)
+        ? radians(constrain_float(_tp->jnt_rol_max.get(), 0.0f, AP_MotorsTri_M22_TiltParams::ROLL_JOINT_LIMIT_DEG))
+        : radians(12.0f);
+    const float a_safe = atan2f(-d_safe.x, -d_safe.z);
+    const float b_safe = constrain_float(atan2f(d_safe.y, norm(d_safe.x, d_safe.z)), -roll_lim_rad, roll_lim_rad);
+
+    _tilt_angle_rad[R_PITCH] = a_safe;
+    _tilt_angle_rad[R_ROLL]  = b_safe;
+    _tilt_angle_rad[L_PITCH] = a_safe;
+    _tilt_angle_rad[L_ROLL]  = b_safe;
+
+    const float t_front = constrain_float(get_throttle(), 0.0f, 0.85f);
+    _thrust[R_UP]   = t_front;
+    _thrust[R_DOWN] = t_front;
+    _thrust[L_UP]   = t_front;
+    _thrust[L_DOWN] = t_front;
+    _thrust[REAR]   = 0.0f;
+
+    // P1-V3-5: reset rear LPF immediately; output_to_motors() also bypasses LPF & slew
+    _rear_thrust_lpf.reset(0.0f);
+    _rear_filt_last = 0.0f;
+
+    _throttle_out = t_front;
+    _est_body_x_thrust_ratio = 0.0f;
+
+    _alloc_diag = {};
+    _alloc_diag.tho_req = get_throttle();
+    _alloc_diag.tho_alloc = _throttle_out;
+    _alloc_diag.comp_gain = 1.0f;
+    _alloc_diag.wrench_active = false;
+    _alloc_diag.any_limited = true;
+    _alloc_diag.lim_mask = 0x7E;
+
+    _body_diag = {};
+    _body_diag.k_tot = t_front;
+    _body_diag.thr_out = _throttle_out;
+    _body_diag.sigma_min = 0.0f;
+    _body_diag.sat_mask = 0x87;  // bits 0..2 all saturated + bit7 failsafe active
+    _body_diag.failsafe_active = true;
+    _body_diag.valid = true;
+
+#if HAL_LOGGING_ENABLED
+    _log_limits.fetch_or(0x07 | 8U | 16U | 32U, std::memory_order_relaxed);
+#endif
+}
+
+void AP_MotorsTri_M22::update_body_achieved_torque(bool rear_rev)
+{
+    if (_spool_state == SpoolState::SHUT_DOWN ||
+        _spool_state == SpoolState::GROUND_IDLE ||
+        _body_alloc_failsafe_cycle ||
+        !_body_ctx.valid) {
+        _achieved_rpy.zero();
+        _achieved_rpy_sat_mask = _body_alloc_failsafe_cycle ? 0x07 : 0;
+        _achieved_rpy_valid = false;
+        return;
+    }
+
+    // 1. Recover final actual front-4 normalized thrust (covers curve, volt, spin_min/max, MOT_SLEW)
+    const float T_ru = thr_lin.actuator_to_thrust(_actuator[R_UP]);
+    const float T_rd = thr_lin.actuator_to_thrust(_actuator[R_DOWN]);
+    const float T_lu = thr_lin.actuator_to_thrust(_actuator[L_UP]);
+    const float T_ld = thr_lin.actuator_to_thrust(_actuator[L_DOWN]);
+
+    // 2. Recover final actual rear normalized thrust (covers 6 Hz LPF, rear curve, volt, MOT_SLEW)
+    float u6_act = 0.0f;
+    if (rear_rev) {
+        const float diff = _actuator[REAR] - 0.5f;
+        if (fabsf(diff) > 1.0e-6f) {
+            u6_act = copysignf(remove_rear_thrust_curve(constrain_float(2.0f * fabsf(diff), 0.0f, 1.0f)), diff);
+        }
+    } else {
+        u6_act = thr_lin.actuator_to_thrust(_actuator[REAR]);
+    }
+
+    // 3. Query AP_LKJoint measured angles (STATE_ON && err==0 && age<50 ms) by SRV_Channel::Function (P1-V3-4)
+    float phys_rad[TiltIndex_COUNT];
+    for (uint8_t k = 0; k < TiltIndex_COUNT; k++) {
+        phys_rad[k] = _tilt_clamped_phys_rad[k];
+    }
+    bool meas_ok = false;
+#if AP_LKJOINT_ENABLED
+    const AP_LKJoint *lkj = AP_LKJoint::get_singleton();
+    if (lkj != nullptr && _tp != nullptr) {
+        static const int16_t funcs[TiltIndex_COUNT] = {
+            int16_t(SRV_Channel::k_m22_rightPitch),
+            int16_t(SRV_Channel::k_m22_rightRoll),
+            int16_t(SRV_Channel::k_m22_leftPitch),
+            int16_t(SRV_Channel::k_m22_leftRoll),
+        };
+        float meas_deg[TiltIndex_COUNT];
+        bool all_ok = true;
+        for (uint8_t k = 0; k < TiltIndex_COUNT; k++) {
+            if (!lkj->get_angle_deg_for_func_checked(funcs[k], meas_deg[k], 50U)) {
+                all_ok = false;
+                break;
+            }
+        }
+        if (all_ok) {
+            for (uint8_t k = 0; k < TiltIndex_COUNT; k++) {
+                const float sign = (_tp->svo_rev[k].get() != 0) ? -1.0f : 1.0f;
+                const float off_deg = _tp->svo_off[k].get() * 0.01f;
+                phys_rad[k] = radians(sign * (meas_deg[k] - off_deg));
+            }
+            meas_ok = true;
+        }
+    }
+#endif
+
+    // 4. Exact per-arm body-frame torque reconstruction (P0-V2-2, P1-V2-4, zero col-7 approx)
+    const Vector3f e_R_act = M22Route2::arm_dir_body(phys_rad[R_PITCH], phys_rad[R_ROLL]);
+    const Vector3f e_L_act = M22Route2::arm_dir_body(phys_rad[L_PITCH], phys_rad[L_ROLL]);
+    const Vector3f tau_ach_B = M22Route2::reconstruct_body_torque(
+        _body_ctx.r_right_b,
+        _body_ctx.r_left_b,
+        _body_ctx.r_rear_b,
+        e_R_act, e_L_act,
+        T_ru, T_rd, T_lu, T_ld,
+        u6_act,
+        _body_ctx.rear_tr,
+        _body_ctx.km,
+        _body_ctx.coax_dw);
+
+    const float cg = _body_ctx.comp_gain;
+    _achieved_rpy.x = tau_ach_B.x / (_body_ctx.k_x * cg);
+    _achieved_rpy.y = tau_ach_B.y / (_body_ctx.k_y * cg) - (_body_ctx.pitch_jff + _body_ctx.pitch_vff);
+    _achieved_rpy.z = tau_ach_B.z / (_body_ctx.k_z * cg);
+
+    const float k_arr[3] = { _body_ctx.k_x, _body_ctx.k_y, _body_ctx.k_z };
+    const bool rear_lag_or_sat = _body_ctx.rear_cmd_sat || (fabsf(u6_act - _body_ctx.u6_cmd) > 0.02f);
+    const bool front_lag_or_sat = _body_ctx.front_cmd_sat ||
+        (fabsf(T_ru - _thrust[R_UP]) > 0.02f) || (fabsf(T_rd - _thrust[R_DOWN]) > 0.02f) ||
+        (fabsf(T_lu - _thrust[L_UP]) > 0.02f) || (fabsf(T_ld - _thrust[L_DOWN]) > 0.02f);
+
+    uint8_t sat_mask = 0;
+    for (uint8_t ax = 0; ax < 3; ax++) {
+        const float d_ax = _body_ctx.d_hat_B[ax];
+        const float perp_mag = safe_sqrt(MAX(0.0f, 1.0f - d_ax * d_ax));
+        bool ax_sat = (fabsf(_body_ctx.tau_des_B[ax] - tau_ach_B[ax]) > 0.005f * k_arr[ax] * cg) ||
+                      (_body_ctx.s_perp < 0.9999f && perp_mag > 0.15f) ||
+                      (_body_ctx.s_par  < 0.9999f && fabsf(d_ax) > 0.15f);
+        if (ax == 1 && rear_lag_or_sat) {
+            ax_sat = true;
+        }
+        if ((ax == 0 || ax == 2) && front_lag_or_sat) {
+            ax_sat = true;
+        }
+        if (ax_sat) {
+            sat_mask |= (1U << ax);
+        }
+    }
+    if (_joint_limited_cycle) {
+        sat_mask |= 0x07;
+        _alloc_diag.lim_mask |= (1U << 6) | (1U << 1);
+        _alloc_diag.any_limited = true;
+    }
+
+    _achieved_rpy_sat_mask = sat_mask;
+    _achieved_rpy_valid = !_achieved_rpy.is_nan() && !_achieved_rpy.is_inf();
+
+    _body_diag.k_tot = _body_ctx.k_tot;
+    _body_diag.thr_out = _body_ctx.thr_out;
+    _body_diag.sigma_min = _body_ctx.sigma_min;
+    _body_diag.tau_des = _body_ctx.tau_des_B;
+    _body_diag.tau_ach = tau_ach_B;
+    _body_diag.meas_ang_ok = meas_ok ? 1U : 0U;
+    _body_diag.sat_mask = sat_mask;
+    _body_diag.failsafe_active = false;
+    _body_diag.valid = _achieved_rpy_valid;
+
+#if HAL_LOGGING_ENABLED
+    _log_limits.fetch_or(sat_mask | ((_body_ctx.s_par < 0.9999f) ? 8U : 0U) |
+                         (rear_lag_or_sat ? 16U : 0U) |
+                         ((_body_ctx.s_perp < 0.9999f) ? 32U : 0U) | 128U,
+                         std::memory_order_relaxed);
+#endif
+}
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // SECTION 5: _output_test_seq
