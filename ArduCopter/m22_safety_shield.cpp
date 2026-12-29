@@ -310,7 +310,7 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
                                   (act.hard_intrusion ? 2U : 0U) |
                                   (act.guard_lost ? 4U : 0U) |
                                   (act.estop_or_i4 ? 8U : 0U);
-        AP::logger().WriteStreaming("M22G", "TimeUS,St,Flg,NPl,D0,DPrb,Phi,YCw,YCcw,Clmp", "QBHBBfffffB",
+        AP::logger().WriteStreaming("M22G", "TimeUS,St,Flg,NPl,D0,DPrb,Phi,YCw,YCcw,Clmp", "QBHBfffffB",
                                     AP_HAL::micros64(), uint8_t(act.tier), _has_rx ? _sh.flags : uint16_t(0),
                                     _has_rx ? _sh.num_planes : uint8_t(0),
                                     d0, dprb, phi, ycw, yccw, clmp_bits);
