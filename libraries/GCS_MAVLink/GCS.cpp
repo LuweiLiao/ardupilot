@@ -385,7 +385,7 @@ void GCS::send_named_float_all_active(const char *name, float value) const
         GCS &g = gcs();
         for (uint8_t i = 0; i < g.num_gcs(); i++) {
             GCS_MAVLINK &c = *g.chan(i);
-            if (c.is_private() || !c.is_active()) {
+            if (!c.is_active()) {
                 continue;
             }
 #if HAL_HIGH_LATENCY2_ENABLED

@@ -71,7 +71,7 @@ bool AC_RateLESO::enabled() const
     return read_params(wo, b0, tau, lam);
 }
 
-float AC_RateLESO::relax(float gyro_rads, float u_eff_prev, float dt, float tc)
+float AC_RateLESO::relax(float gyro_rads, float u_eff_prev, float dt, float tc, float b0_scale)
 {
     float wo, b0, tau, lam;
     if (!read_params(wo, b0, tau, lam) ||
@@ -80,9 +80,13 @@ float AC_RateLESO::relax(float gyro_rads, float u_eff_prev, float dt, float tc)
         reset();
         return 0.0f;
     }
+    const float b0_sc = (isfinite(b0_scale) && is_positive(b0_scale)) ? constrain_float(b0_scale, 0.05f, 20.0f) : 1.0f;
+    const float b0_eff = b0 * b0_sc;
+    const float u_in = constrain_float(u_eff_prev, -1.0f, 1.0f);
     _z1 = gyro_rads;
-    _u_lag = constrain_float(u_eff_prev, -1.0f, 1.0f);
-    _last_u_eff = _u_lag;
+    // _u_lag tracks physical control acceleration b0_eff * u_in (rad/s^2) so state is invariant across b0_sc changes (Final-A P1-N2)
+    _u_lag = b0_eff * u_in;
+    _last_u_eff = u_in;
     const float alpha = (is_positive(tc) && isfinite(tc)) ? constrain_float(dt / tc, 0.0f, 1.0f) : 1.0f;
     _z2 -= alpha * _z2;
     _ramp_gain -= alpha * _ramp_gain;
@@ -91,12 +95,12 @@ float AC_RateLESO::relax(float gyro_rads, float u_eff_prev, float dt, float tc)
         return 0.0f;
     }
     _initialized = true;
-    const float comp_unit = constrain_float(-_z2 / b0, -MAX_COMP_OUT, MAX_COMP_OUT);
+    const float comp_unit = constrain_float(-_z2 / b0_eff, -MAX_COMP_OUT, MAX_COMP_OUT);
     _last_u_eso = (lam * _ramp_gain) * comp_unit;
     return _last_u_eso;
 }
 
-float AC_RateLESO::update(float gyro_rads, float u_eff_prev, float dt, bool active, bool saturated)
+float AC_RateLESO::update(float gyro_rads, float u_eff_prev, float dt, bool active, bool saturated, float b0_scale)
 {
     float wo, b0, tau, lam;
     if (!active || !read_params(wo, b0, tau, lam) ||
@@ -106,29 +110,32 @@ float AC_RateLESO::update(float gyro_rads, float u_eff_prev, float dt, bool acti
         return 0.0f;
     }
 
+    const float b0_sc = (isfinite(b0_scale) && is_positive(b0_scale)) ? constrain_float(b0_scale, 0.05f, 20.0f) : 1.0f;
+    const float b0_eff = b0 * b0_sc;
     const float u_in = constrain_float(u_eff_prev, -1.0f, 1.0f);
+    const float alpha_in = b0_eff * u_in;  // physical control acceleration (rad/s^2), never falsely clipped at +-1
     _last_u_eff = u_in;
 
     if (!_initialized) {
         _z1 = gyro_rads;
         _z2 = 0.0f;
-        _u_lag = u_in;
+        _u_lag = alpha_in;
         _ramp_gain = 0.0f;
         _last_u_eso = 0.0f;
         _initialized = true;
         return 0.0f;
     }
 
-    // 1. Lag-synchronize effective post-allocation control input from previous step
+    // 1. Lag-synchronize physical control angular acceleration (invariant across b0_sc changes!)
     if (is_positive(tau)) {
         const float a_tau = dt / (tau + dt);
-        _u_lag += a_tau * (u_in - _u_lag);
+        _u_lag += a_tau * (alpha_in - _u_lag);
     } else {
-        _u_lag = u_in;
+        _u_lag = alpha_in;
     }
 
-    // 2. ZOH prediction across dt using lag-synchronized control
-    const float z1_pred = _z1 + dt * (b0 * _u_lag + _z2);
+    // 2. ZOH prediction across dt using lag-synchronized physical acceleration + disturbance acceleration _z2
+    const float z1_pred = _z1 + dt * (_u_lag + _z2);
     const float z2_pred = _z2;
 
     // 3. Current-estimator correction with double pole at p = exp(-wo * dt)
@@ -139,7 +146,7 @@ float AC_RateLESO::update(float gyro_rads, float u_eff_prev, float dt, bool acti
     const float innov = gyro_rads - z1_pred;
 
     _z1 = z1_pred + l1 * innov;
-    const float f_limit = MAX_STATE_RATIO * b0;
+    const float f_limit = MAX_STATE_RATIO * MAX(b0, b0_eff);
     if (saturated) {
         // Freeze disturbance state growth during actuator/allocator saturation to prevent windup.
         _z2 = constrain_float(z2_pred, -f_limit, f_limit);
@@ -155,7 +162,7 @@ float AC_RateLESO::update(float gyro_rads, float u_eff_prev, float dt, bool acti
         return 0.0f;
     }
 
-    const float comp_unit = constrain_float(-_z2 / b0, -MAX_COMP_OUT, MAX_COMP_OUT);
+    const float comp_unit = constrain_float(-_z2 / b0_eff, -MAX_COMP_OUT, MAX_COMP_OUT);
     _last_u_eso = (lam * _ramp_gain) * comp_unit;
     return _last_u_eso;
 }

@@ -2085,6 +2085,7 @@ private:
         float unload_start_f;
         float unload_start_lead;
         Vector3p unload_retract_origin_ned;
+        uint32_t unload_retract_start_ms;
         uint32_t touch_ms;
         uint32_t touch_seq;
         uint8_t touch_samples;

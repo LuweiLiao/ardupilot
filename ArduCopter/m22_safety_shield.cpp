@@ -73,24 +73,41 @@ void M22SafetyShield::note_companion_chan(mavlink_channel_t chan, uint32_t now_m
     _companion_seen_ms = MAX(now_ms, 1U);
 }
 
-void M22SafetyShield::handle_shield_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms)
+bool M22SafetyShield::handle_shield_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms)
 {
-    (void)sysid;
-    if (compid != MAV_COMP_ID_ONBOARD_COMPUTER && compid != MAV_COMP_ID_MISSIONPLANNER) {
+    // Strict companion binding: require FCU sysid AND compid==191 (Final-C P0-2 / Final-D P1-01 / Final-B P1-N5)
+    if (sysid != mavlink_system.sysid || compid != MAV_COMP_ID_ONBOARD_COMPUTER) {
         _rx_drop_count++;
-        return;
+        return false;
     }
     M22ShieldMath::UnpackedShield u{};
     if (!M22ShieldMath::unpack_shield_wire(raw, u)) {
         _rx_drop_count++;
-        return;
+        return false;
     }
     if (_has_seq) {
         const int16_t dseq = int16_t(u.seq - _last_seq);
         if (dseq <= 0) {
             _rx_drop_count++;
-            return;
+            return false;
         }
+    }
+    // Enforce monotonic obs_stamp_ms & cross-check against FCU clock when T1 sync is claimed (Final-B P0-N2)
+    const bool sync_ok = (u.flags & M22ShieldMath::FLAG_FCU_SYNC_OK) != 0U;
+    if (sync_ok && u.obs_stamp_ms != 0U) {
+        if (_has_obs_stamp && int32_t(u.obs_stamp_ms - _last_obs_stamp_ms) < 0) {
+            _rx_drop_count++;
+            return false;
+        }
+        const int32_t obs_skew_ms = int32_t(now_ms - u.obs_stamp_ms);
+        if (obs_skew_ms > 250 || obs_skew_ms < -50) {
+            u.flags = uint16_t(u.flags & ~M22ShieldMath::FLAG_GUARD_OK);
+        }
+        _has_obs_stamp = true;
+        _last_obs_stamp_ms = u.obs_stamp_ms;
+    }
+    if (!sync_ok || u.age_ms > 250U) {
+        u.flags = uint16_t(u.flags & ~M22ShieldMath::FLAG_GUARD_OK);
     }
     _has_seq = true;
     _last_seq = u.seq;
@@ -101,10 +118,15 @@ void M22SafetyShield::handle_shield_wire(uint8_t sysid, uint8_t compid, const ui
         _pos_at_rx_ned_m = copter.pos_control->get_pos_estimate_NED_m();
     }
     _rx_count++;
+    return true;
 }
 
 bool M22SafetyShield::estop_or_i4_active(uint32_t now_ms) const
 {
+    // True 100% shadow mode when M22O_ENABLE==0: zero control intervention (Final-D P1-02)
+    if (_enable.get() == 0) {
+        return false;
+    }
     if (!_has_rx || _last_rx_ms == 0U || (now_ms - _last_rx_ms) > 1000U) {
         return false;
     }
@@ -153,7 +175,9 @@ void M22SafetyShield::update_50hz()
                         w.flags |= 0x02U;
                     }
 #endif
-                    w.seq = ++_witness_seq;
+                    // Set bit15 (0x8000) so trailing byte 35 is always non-zero and MAVLink2 never zero-truncates (Final-B P1-N1)
+                    _witness_seq = uint16_t((_witness_seq + 1U) & 0x7FFFU);
+                    w.seq = uint16_t(0x8000U | _witness_seq);
                     uint8_t payload64[64]{};
                     memcpy(payload64, &w, sizeof(w));
                     mavlink_msg_data64_send(_companion_chan, M22ShieldMath::DATA64_TYPE_PHYS_WITNESS,
@@ -197,6 +221,11 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
     act.min_clear_m = 30.0f;
     act.estop_or_i4 = estop_or_i4_active(now_ms);
 
+    _last_ev_valid = false;
+    _last_ev_guard_lost = false;
+    _last_ev_in_contact = in_contact;
+    _last_ev_xT_ned = xT_ned;
+
     if (!act.enabled) {
         _last_tier = FreshTier::OFF;
         _last_clamped = false;
@@ -207,22 +236,20 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
     const uint32_t timeout_ms = uint32_t(constrain_int16(_timeout_ms.get(), 200, 1500));
     const uint32_t rx_age_ms = (_has_rx && _last_rx_ms != 0U) ? (now_ms - _last_rx_ms) : 99999U;
     const uint32_t eff_age_ms = rx_age_ms + (_has_rx ? uint32_t(_sh.age_ms) : 0U);
-    const bool pkt_guard_ok = _has_rx && ((_sh.flags & M22ShieldMath::FLAG_GUARD_OK) != 0U);
+    const bool pkt_sync_ok = _has_rx && ((_sh.flags & M22ShieldMath::FLAG_FCU_SYNC_OK) != 0U);
+    const bool pkt_guard_ok = _has_rx && pkt_sync_ok && ((_sh.flags & M22ShieldMath::FLAG_GUARD_OK) != 0U) && (_sh.age_ms <= 250U);
 
-    if (!_has_rx || rx_age_ms > timeout_ms || !pkt_guard_ok) {
+    // Strictly fail-closed on stale effective age (> 250 ms) or unsynced packet even if GUARD_OK was claimed (Final-B P0-N2)
+    if (!_has_rx || rx_age_ms > timeout_ms || !pkt_guard_ok || eff_age_ms > 250U) {
         act.tier = FreshTier::GUARD_LOST;
         act.guard_lost = true;
         _last_tier = FreshTier::GUARD_LOST;
     } else if (eff_age_ms <= 150U) {
         act.tier = FreshTier::FRESH;
         _last_tier = FreshTier::FRESH;
-    } else if (rx_age_ms <= timeout_ms) {
+    } else {
         act.tier = FreshTier::EXTRAP;
         _last_tier = FreshTier::EXTRAP;
-    } else {
-        act.tier = FreshTier::GUARD_LOST;
-        act.guard_lost = true;
-        _last_tier = FreshTier::GUARD_LOST;
     }
 
     const Matrix3f Rt = R_ned_from_tfru.transposed();
@@ -248,6 +275,8 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
         accel_t_mss = Rt * a_ned;
         _last_clamped = act.clamped;
         _last_min_clear_m = 0.0f;
+        _last_ev_guard_lost = true;
+        _last_ev_valid = true;
     } else {
         M22ShieldMath::PlaneLimitCfg pcfg{};
         pcfg.safe_lat_m = constrain_float(_safe_lat_m.get(), 0.20f, 1.50f);
@@ -271,6 +300,8 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
             v_ned, a_ned, _sh.planes, _sh.num_planes, ev.v_max, ev.a_max);
         act.clamped = proj_clamped;
         _last_clamped = proj_clamped;
+        _last_ev = ev;
+        _last_ev_valid = true;
 
         if (_sh.num_planes > 0) {
             const Vector3f pos_err = (pos_ned_m - pos_act_m).tofloat();
@@ -318,6 +349,52 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
 #endif
 
     return act;
+}
+
+// Re-project FINAL composed NED acceleration (after drag, Coriolis, and feedforward) onto active half-spaces
+// right before set_pos_vel_accel_NED_m so post-shaper terms cannot violate a_max (Final-B P1-N2).
+void M22SafetyShield::clamp_final_accel_ned(Vector3f &accel_ned, float &ff_d_mss) const
+{
+    if (!is_enabled() || !_last_ev_valid) {
+        return;
+    }
+    Vector3f a_tot(accel_ned.x, accel_ned.y, accel_ned.z + ff_d_mss);
+    Vector3f v_dummy(0.0f, 0.0f, 0.0f);
+    if (_last_ev_guard_lost) {
+        const float ax = a_tot * _last_ev_xT_ned;
+        if (ax > 0.0f) {
+            a_tot -= _last_ev_xT_ned * ax;
+        }
+    } else if (_has_rx && _sh.num_planes > 0) {
+        float v_big[4]{};
+        float a_lim[4]{};
+        for (uint8_t k = 0; k < 4; k++) {
+            v_big[k] = 100.0f;
+            // In CONTACT (no hard intrusion), exempt planes aligned with xT so intentional contact force ff passes
+            if (_last_ev.exempt[k] ||
+                (_last_ev_in_contact && !_last_ev.hard_intrusion && _sh.planes[k].valid &&
+                 fabsf(_sh.planes[k].n_ned * _last_ev_xT_ned) > 0.35f)) {
+                a_lim[k] = 100.0f;
+            } else {
+                a_lim[k] = _last_ev.a_max[k];
+            }
+        }
+        (void)M22ShieldMath::project_vel_accel_dykstra(v_dummy, a_tot, _sh.planes, _sh.num_planes, v_big, a_lim);
+    }
+    accel_ned.x = a_tot.x;
+    accel_ned.y = a_tot.y;
+    const float dz_clamp = a_tot.z - (accel_ned.z + ff_d_mss);
+    if (fabsf(dz_clamp) > 1.0e-5f) {
+        // Apply vertical reduction to ff_d_mss first, spilling remainder into accel_ned.z
+        const float new_ff = ff_d_mss + dz_clamp;
+        if ((ff_d_mss >= 0.0f && new_ff >= 0.0f) || (ff_d_mss <= 0.0f && new_ff <= 0.0f)) {
+            ff_d_mss = new_ff;
+        } else {
+            const float rem = new_ff;
+            ff_d_mss = 0.0f;
+            accel_ned.z += rem;
+        }
+    }
 }
 
 float M22SafetyShield::clamp_yaw_rate_rads(float yaw_rate_rads) const

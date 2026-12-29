@@ -25,8 +25,8 @@ public:
     static constexpr float RAMP_IN_TIME_S = 0.5f;
 
     void reset();
-    float relax(float gyro_rads, float u_eff_prev, float dt, float tc);
-    float update(float gyro_rads, float u_eff_prev, float dt, bool active, bool saturated);
+    float relax(float gyro_rads, float u_eff_prev, float dt, float tc, float b0_scale = 1.0f);
+    float update(float gyro_rads, float u_eff_prev, float dt, bool active, bool saturated, float b0_scale = 1.0f);
 
     bool enabled() const;
     float omega_hat() const { return _z1; }

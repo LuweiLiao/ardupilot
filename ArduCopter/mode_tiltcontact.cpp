@@ -623,8 +623,9 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             // Decay axial lead_m proportionally with f_des so stored position spring unwinds smoothly without jump
             const float frac = constrain_float(_cnt.f_des / MAX(_cnt.unload_start_f, 0.1f), 0.0f, 1.0f);
             const float target_lead = _cnt.unload_start_lead * frac;
+            // Symmetric axial lead decay for both positive and negative unload_start_lead (Final-D P2-03)
             const float cur_lead = (pos_ned_m - pos_act_m).tofloat() * xT;
-            if (cur_lead > target_lead) {
+            if (fabsf(cur_lead) > fabsf(target_lead)) {
                 pos_ned_m -= (xT * (cur_lead - target_lead)).topostype();
             }
             if (_cnt.f_des <= 0.05f) {
@@ -632,6 +633,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                 _cnt.f_ff = 0.0f;
                 _cnt.unload_ramping = false;
                 _cnt.unload_retract_origin_ned = pos_act_m;
+                _cnt.unload_retract_start_ms = MAX(now_ms, 1U);
                 if (!_cnt.unload_retract_allow && _cnt.unload_to_lost_hold) {
                     snap_axial_target();
                     _cnt.state = ContactState::LOST_HOLD;
@@ -642,10 +644,12 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         } else {
             _cnt.f_des = 0.0f;
             _cnt.f_ff = 0.0f;
-            // Bounded safe -xT retract (<= 0.12 m, -0.15 m/s) ONLY after force unloaded & rear clear (AGY Redline #10)
+            // Bounded safe -xT retract (<= 0.12 m, -0.15 m/s, <= 1.5 s timeout, aborts live on pos_lost; Final-D P2-03)
             if (_cnt.unload_retract_allow) {
                 const float retracted_m = -((pos_act_m - _cnt.unload_retract_origin_ned).tofloat() * xT);
-                if (retracted_m < 0.12f && (!sensor_ok || f_raw_comp >= f_loss)) {
+                const bool retract_timed_out = (_cnt.unload_retract_start_ms != 0U) &&
+                                               (int32_t(now_ms - _cnt.unload_retract_start_ms) >= 1500);
+                if (!pos_lost && !retract_timed_out && retracted_m < 0.12f && (!sensor_ok || f_raw_comp >= f_loss)) {
                     _plan.vel_t_ms.x = -0.15f;
                     _plan.accel_t_mss.x = 0.0f;
                 } else {
@@ -862,6 +866,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     const Vector3f accel_cnt_ned = xT * (_cnt.f_ff / mass);
     accel_ned.xy() += accel_cnt_ned.xy();
     ff_d_mss += accel_cnt_ned.z;
+    copter.m22_safety_shield.clamp_final_accel_ned(accel_ned, ff_d_mss);
     pos_control->set_planned_accel_ff_D_mss(ff_d_mss);
 
     // Advance virtual position target and apply hard axial lead clamp during CONTACT

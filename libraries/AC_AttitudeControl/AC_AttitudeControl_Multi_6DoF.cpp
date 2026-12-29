@@ -430,8 +430,13 @@ void AC_AttitudeControl_Multi_6DoF::reset_yaw_target_and_rate(bool reset_rate)
         AC_AttitudeControl_Multi::reset_yaw_target_and_rate(reset_rate);
         return;
     }
-    const float psi_b = _ahrs.get_heading_312_rad();
-    _bf_state.yaw_target_unwrapped_rad += M22Route2::wrap_pi_d(double(psi_b) - _bf_state.yaw_target_unwrapped_rad);
+    // Guard against 312 roll-axis gimbal singularity (|roll_312| > 58 deg): preserve continuous target heading (Final-A #3)
+    const Vector3f e312 = _ahrs.get_euler312_rad();
+    float psi_b = float(M22Route2::wrap_pi_d(_bf_state.yaw_target_unwrapped_rad));
+    if (fabsf(e312.x) <= radians(58.0f)) {
+        psi_b = e312.z;
+        _bf_state.yaw_target_unwrapped_rad += M22Route2::wrap_pi_d(double(psi_b) - _bf_state.yaw_target_unwrapped_rad);
+    }
     Matrix3f R_t;
     R_t.from_euler312(_bf_roll_target_rad, _bf_pitch_target_rad, psi_b);
     _attitude_target.from_rotation_matrix(R_t);

@@ -280,7 +280,8 @@ void ModeTiltPos::update_plan(float climb_rate_ms)
     _plan.jerk_d_msss += (jerk_d - _plan.jerk_d_msss) * calc_lowpass_alpha_dt(dt, 5.0f);
     const float zff = constrain_float(copter._tritilt.bf_zff, 0.0f, 1.5f);
     const float zlead = constrain_float(copter._tritilt.bf_zlead, 0.0f, 0.3f);
-    const float ff_d_mss = constrain_float(zff * (accel_ned.z + _plan.jerk_d_msss * zlead), -2.0f * acc, 2.0f * acc);
+    float ff_d_mss = constrain_float(zff * (accel_ned.z + _plan.jerk_d_msss * zlead), -2.0f * acc, 2.0f * acc);
+    copter.m22_safety_shield.clamp_final_accel_ned(accel_ned, ff_d_mss);
     pos_control->set_planned_accel_ff_D_mss(ff_d_mss);
 
     pos_ned_m += (vel_ned * dt).topostype();

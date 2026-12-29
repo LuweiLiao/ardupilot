@@ -2908,6 +2908,10 @@ bool AP_InertialSensor::get_physical_imu_witness(Vector3f &gyro_frd, Vector3f &a
         if (now_us > gus + 100000ULL || now_us > aus + 100000ULL) {
             return false;
         }
+        const uint64_t skew_us = (gus >= aus) ? (gus - aus) : (aus - gus);
+        if (skew_us > 5000ULL) {
+            return false;
+        }
         gyro_frd = g;
         accel_frd = a;
         sample_us = gus;

@@ -258,8 +258,10 @@ inline OuterLoopOutput body_outer_step(
         psi_td_cmd = constrain_float(psi_td_cmd, -yaw_slew_max, yaw_slew_max);
     }
     const float psi_td_eff = ff_scale * psi_td_cmd;
-    if (!st.in_upset && dt_eff > 0.0f) {
-        const float step_adv = constrain_float(psi_td_eff * dt_eff, -yaw_slew_max * dt_eff, yaw_slew_max * dt_eff);
+    if (dt_eff > 0.0f) {
+        // In upset, allow bounded pilot RC4 yaw authority (<= 0.5 rad/s) so heading stick is never silently dropped (Final-A #4)
+        const float yaw_cmd_active = st.in_upset ? constrain_float(psi_td_cmd, -0.5f, 0.5f) : psi_td_eff;
+        const float step_adv = constrain_float(yaw_cmd_active * dt_eff, -yaw_slew_max * dt_eff, yaw_slew_max * dt_eff);
         st.yaw_target_unwrapped_rad += double(step_adv);
     }
 
@@ -1054,6 +1056,20 @@ inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out =
             const float rol_lim_rad = radians(g.roll_joint_max_deg);
             if (fabsf(r.tilt_rad[1]) >= rol_lim_rad || fabsf(r.tilt_rad[3]) >= rol_lim_rad) {
                 return false;
+            }
+            // Additional real-flight disturbance & contact margin at 90 deg level: +-0.15 yaw torque & +12% thrust surge (Final-A #5)
+            if (ti == 5 && li == 0) {
+                const float surge_thr = MIN(0.95f, hover_thr * 1.12f);
+                const BodyAllocResult r_dist = solve_body_wrench(
+                    g, d_B, surge_thr, comp_gain, 1.0f, MAX(0.85f, surge_thr + 0.10f),
+                    Vector3f(0.0f, 0.0f, 0.15f), 0.2f,
+                    t2_prev, t2_valid, arm_prev, arm_valid);
+                if (!r_dist.ok || r_dist.roll_joint_sat ||
+                    r_dist.thrust[0] > 0.98f || r_dist.thrust[1] > 0.98f ||
+                    r_dist.thrust[2] > 0.98f || r_dist.thrust[3] > 0.98f ||
+                    fabsf(r_dist.thrust[4]) > 0.98f) {
+                    return false;
+                }
             }
         }
     }

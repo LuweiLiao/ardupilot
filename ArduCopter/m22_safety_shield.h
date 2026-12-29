@@ -31,7 +31,7 @@ public:
     };
 
     void note_companion_chan(mavlink_channel_t chan, uint32_t now_ms);
-    void handle_shield_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms);
+    bool handle_shield_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms);
     void update_50hz();
 
     ShieldAction apply_shield(const Matrix3f &R_ned_from_tfru,
@@ -42,6 +42,8 @@ public:
                               Vector3f &accel_t_mss,
                               bool in_approach,
                               bool in_contact);
+
+    void clamp_final_accel_ned(Vector3f &accel_ned, float &ff_d_mss) const;
 
     float clamp_yaw_rate_rads(float yaw_rate_rads) const;
     bool handle_aux_avoid_switch(RC_Channel::AuxSwitchPos ch_flag, RC_Channel::AuxFuncTrigger::Source src);
@@ -70,8 +72,15 @@ private:
     bool _has_rx{false};
     bool _has_seq{false};
     uint16_t _last_seq{0};
+    bool _has_obs_stamp{false};
+    uint32_t _last_obs_stamp_ms{0};
     uint32_t _last_rx_ms{0};
     Vector3p _pos_at_rx_ned_m{};
+    bool _last_ev_valid{false};
+    bool _last_ev_guard_lost{false};
+    bool _last_ev_in_contact{false};
+    Vector3f _last_ev_xT_ned{};
+    M22ShieldMath::PlaneEvalOut _last_ev{};
 
     bool _pilot_enable{true};
     bool _last_clamped{false};

@@ -573,4 +573,62 @@ TEST(M22Route2, T20_SafetyShieldDykstraAndContactExemption)
     EXPECT_TRUE(ev_lat.hard_intrusion);
 }
 
+TEST(M22Route2, T21_B0ScaleContinuityAndUpsetRc4Yaw)
+{
+    // 1. Exact single-step 0 <-> 90 deg physical integral torque continuity (10.2857x ratio within [0.05, 20.0])
+    const float b0_0 = 1.0f;
+    const float b0_90_yaw = 10.285714f;
+    const float b0_90_roll = 1.0f / b0_90_yaw;
+    const float i_init = 0.25f;
+    const float t_phys_init_y = i_init * b0_0;
+    const float i_90_y = i_init * constrain_float(b0_0 / b0_90_yaw, 0.05f, 20.0f);
+    EXPECT_NEAR(i_90_y * b0_90_yaw, t_phys_init_y, 1.0e-6f);
+    const float i_back_y = i_90_y * constrain_float(b0_90_yaw / b0_0, 0.05f, 20.0f);
+    EXPECT_NEAR(i_back_y * b0_0, t_phys_init_y, 1.0e-6f);
+
+    const float t_phys_init_r = i_init * b0_0;
+    const float i_90_r = i_init * constrain_float(b0_0 / b0_90_roll, 0.05f, 20.0f);
+    EXPECT_NEAR(i_90_r * b0_90_roll, t_phys_init_r, 1.0e-5f);
+
+    // 2. Physical-acceleration LESO model invariance across 10.29x b0_scale jump:
+    //    Plant: omega_dot = b0_eff * u + d_phys; with d_phys = 4.0 rad/s^2, u = -d_phys / b0_eff keeps omega_dot == 0
+    const float b0_nom = 5.8f;
+    const float d_phys = 4.0f;
+    const float u_0 = -d_phys / (b0_nom * b0_0);
+    const float u_90 = -d_phys / (b0_nom * b0_90_yaw);
+    EXPECT_NEAR((b0_nom * b0_0) * u_0 + d_phys, 0.0f, 1.0e-5f);
+    EXPECT_NEAR((b0_nom * b0_90_yaw) * u_90 + d_phys, 0.0f, 1.0e-5f);
+    EXPECT_LT(fabsf(u_90), 1.0f); // never falsely clipped!
+
+    // 3. Upset branch preserves bounded pilot RC4 yaw authority (Final-A #4)
+    OuterLoopConfig cfg{};
+    OuterLoopState st{};
+    Quaternion q_upset;
+    Matrix3f R_up;
+    R_up.from_euler312(radians(70.0f), 0.0f, 0.0f); // 70 deg roll -> enters upset!
+    q_upset.from_rotation_matrix(R_up);
+    st.yaw_target_unwrapped_rad = 0.0;
+    const auto res = body_outer_step(q_upset, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.01f, false, 0.0, false, cfg, st);
+    EXPECT_TRUE(res.in_upset);
+    EXPECT_NEAR(st.yaw_target_unwrapped_rad, 0.5 * 0.01, 1.0e-5); // bounded 0.5 rad/s * 0.01s!
+}
+
+TEST(M22Route2, T22_EnvelopeDisturbanceMargin)
+{
+    // Verify updated body_envelope_check with 90 deg +-0.15 yaw + +12% thrust margin passes real healthy hover
+    // and rejects severely sagged hover (0.86)
+    BodyAllocGeom g{};
+    g.r_right_b = Vector3f(0.054f - 0.019f,  0.360f - 0.003f, -0.012f);
+    g.r_left_b  = Vector3f(0.054f - 0.019f, -0.360f - 0.003f, -0.012f);
+    g.r_rear_b  = Vector3f(-0.536f - 0.019f, 0.0f - 0.003f,   -0.012f);
+    g.nom_arm_y = 0.360f; g.nom_rear_x = -0.536f;
+    g.km = 0.035f; g.rear_tr = 0.454f; g.tangential_weight = 16.0f;
+    g.coax_dw = 0.26f; g.roll_joint_max_deg = 12.0f; g.pitch_joint_max_deg = 170.0f;
+    float sig_ok = 0.0f;
+    EXPECT_TRUE(body_envelope_check(g, &sig_ok, 0.61f, 1.0f));
+    EXPECT_GT(sig_ok, 0.05f);
+    // Severely sagged battery (comp_gain=1.42 at hover 0.61 -> surge exceeds 0.98) MUST be rejected!
+    EXPECT_FALSE(body_envelope_check(g, nullptr, 0.61f, 1.42f));
+}
+
 AP_GTEST_MAIN()

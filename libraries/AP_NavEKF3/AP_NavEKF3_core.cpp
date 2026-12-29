@@ -2119,10 +2119,10 @@ void NavEKF3_core::calcEarthRateNED(Vector3F &omega, int32_t latitude) const
 }
 
 // set yaw from a single magnetometer sample
-void NavEKF3_core::setYawFromMag()
+bool NavEKF3_core::setYawFromMag()
 {
     if (!use_compass()) {
-        return;
+        return false;
     }
 
     // read the magnetometer data
@@ -2143,14 +2143,14 @@ void NavEKF3_core::setYawFromMag()
         Tbn_zeroYaw.from_euler312(eulerAngles.x, eulerAngles.y, 0.0f);
     } else {
         // rotation order not supported
-        return;
+        return false;
     }
 
     Vector3F magMeasNED = Tbn_zeroYaw * magDataDelayed.mag;
     ftype yawAngMeasured = wrap_PI(-atan2F(magMeasNED.y, magMeasNED.x) + MagDeclination());
 
     // update quaternion states and covariances
-    resetQuatStateYawOnly(yawAngMeasured, sq(MAX(frontend->_yawNoise, 1.0e-2f)), order);
+    return resetQuatStateYawOnly(yawAngMeasured, sq(MAX(frontend->_yawNoise, 1.0e-2f)), order);
 }
 
 // update mag field states and associated variances using magnetomer and declination data

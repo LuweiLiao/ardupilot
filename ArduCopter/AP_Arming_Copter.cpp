@@ -93,6 +93,12 @@ bool AP_Arming_Copter::run_pre_arm_checks(bool display_failure)
 #endif
 #if AP_VESC_CAN_ENABLED
         const AP_VESC_CAN *vesc = AP::vesc_can();
+#if CONFIG_HAL_BOARD != HAL_BOARD_SITL
+        if (vesc == nullptr) {
+            check_failed(display_failure, "M22 body-frame: VESC_CAN not registered");
+            passed = false;
+        }
+#endif
         if (vesc != nullptr && vesc->is_reversed()) {
             check_failed(display_failure, "M22 body-frame: VESC_REV must be 0");
             passed = false;

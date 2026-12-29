@@ -495,40 +495,40 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
                              (_motors.get_spool_state() == AP_Motors::SpoolState::THROTTLE_UNLIMITED);
 
     const Vector3f b0_sc = _motors.get_achieved_rpy_b0_scale();
-    const Vector3f u_eso_in(u_eff_prev.x * b0_sc.x, u_eff_prev.y * b0_sc.y, u_eff_prev.z * b0_sc.z);
     float u_eso_r = 0.0f;
     float u_eso_p = 0.0f;
     float u_eso_y = 0.0f;
+    // Pass raw achieved control + physical b0_sc directly into AC_RateLESO so internal states (_z1,_z2,_u_lag)
+    // remain strictly in physical rad/s & rad/s^2 units with zero clipping or scale-jump discontinuity (Final-A P1-N2).
     if (leso_active && _rate_modifiers.leso_relax) {
         const float tc = _rate_modifiers.leso_relax_tc;
-        u_eso_r = _leso_roll.relax(gyro_rads.x, u_eso_in.x, dt, tc);
-        u_eso_p = _leso_pitch.relax(gyro_rads.y, u_eso_in.y, dt, tc);
-        u_eso_y = _leso_yaw.relax(gyro_rads.z, u_eso_in.z, dt, tc);
+        u_eso_r = _leso_roll.relax(gyro_rads.x, u_eff_prev.x, dt, tc, b0_sc.x);
+        u_eso_p = _leso_pitch.relax(gyro_rads.y, u_eff_prev.y, dt, tc, b0_sc.y);
+        u_eso_y = _leso_yaw.relax(gyro_rads.z, u_eff_prev.z, dt, tc, b0_sc.z);
     } else {
-        u_eso_r = _leso_roll.update(gyro_rads.x, u_eso_in.x, dt, leso_active, (sat_mask & (1U << 0)) != 0);
-        u_eso_p = _leso_pitch.update(gyro_rads.y, u_eso_in.y, dt, leso_active, (sat_mask & (1U << 1)) != 0);
-        u_eso_y = _leso_yaw.update(gyro_rads.z, u_eso_in.z, dt, leso_active, (sat_mask & (1U << 2)) != 0);
+        u_eso_r = _leso_roll.update(gyro_rads.x, u_eff_prev.x, dt, leso_active, (sat_mask & (1U << 0)) != 0, b0_sc.x);
+        u_eso_p = _leso_pitch.update(gyro_rads.y, u_eff_prev.y, dt, leso_active, (sat_mask & (1U << 1)) != 0, b0_sc.y);
+        u_eso_y = _leso_yaw.update(gyro_rads.z, u_eff_prev.z, dt, leso_active, (sat_mask & (1U << 2)) != 0, b0_sc.z);
     }
-    if (is_positive(b0_sc.x) && fabsf(b0_sc.x - 1.0f) > 1.0e-5f) { u_eso_r = constrain_float(u_eso_r / b0_sc.x, -0.45f, 0.45f); }
-    if (is_positive(b0_sc.y) && fabsf(b0_sc.y - 1.0f) > 1.0e-5f) { u_eso_p = constrain_float(u_eso_p / b0_sc.y, -0.45f, 0.45f); }
-    if (is_positive(b0_sc.z) && fabsf(b0_sc.z - 1.0f) > 1.0e-5f) { u_eso_y = constrain_float(u_eso_y / b0_sc.z, -0.45f, 0.45f); }
 
-    // In M22 body-frame mode, physical axis torque authority k_x(d_hat), k_z(d_hat) varies up to ~10x
-    // across 0..+-120 deg between diff-lift and reaction-spin. Counter-scale rate PID PD/I/FF by 1/b0_sc
-    // (capping boost <= 3.0x on the weak spin axis to avoid D-noise amplification) and preserve continuous
-    // physical integral torque when b0_sc changes so closed-loop bandwidth stays invariant at all tilt angles.
+    // In M22 body-frame mode, physical axis torque authority k_x(d_hat), k_z(d_hat) varies up to ~10.29x
+    // across 0..+-120 deg between diff-lift and reaction-spin.
+    // - Counter-scale PD/FF by 1/b0_sc (capped <= 3.0x on weak spin axis to protect against D-term IMU noise)
+    // - Counter-scale I by full 1/b0_sc (up to 11.0x, low-pass so zero D-noise) to keep physical integral bandwidth invariant
+    // - Preserve EXACT physical integral torque (0.05..20.0 ratio range covers full 10.29x single-step 0<->90 jump!)
+    //   and freeze _prev_b0_sc when !has_achieved so allocator failsafe never corrupts the reference scale (Final-A #1/P1-N1).
     Vector3f i_scale = _rate_modifiers.i_scale;
     float inv_x = 1.0f;
     float inv_z = 1.0f;
     if (!_motors.armed() || reset_req) {
         _prev_b0_sc = b0_sc;
-    } else {
+    } else if (has_achieved) {
         if (is_positive(b0_sc.x) && is_positive(_prev_b0_sc.x) && fabsf(b0_sc.x - _prev_b0_sc.x) > 1.0e-4f) {
-            const float rx = constrain_float(_prev_b0_sc.x / b0_sc.x, 0.2f, 5.0f);
+            const float rx = constrain_float(_prev_b0_sc.x / b0_sc.x, 0.05f, 20.0f);
             get_rate_roll_pid().set_integrator(get_rate_roll_pid().get_i() * rx);
         }
         if (is_positive(b0_sc.z) && is_positive(_prev_b0_sc.z) && fabsf(b0_sc.z - _prev_b0_sc.z) > 1.0e-4f) {
-            const float rz = constrain_float(_prev_b0_sc.z / b0_sc.z, 0.2f, 5.0f);
+            const float rz = constrain_float(_prev_b0_sc.z / b0_sc.z, 0.05f, 20.0f);
             get_rate_yaw_pid().set_integrator(get_rate_yaw_pid().get_i() * rz);
         }
         _prev_b0_sc = b0_sc;
@@ -536,12 +536,12 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
     if (is_positive(b0_sc.x) && fabsf(b0_sc.x - 1.0f) > 1.0e-5f) {
         inv_x = constrain_float(1.0f / b0_sc.x, 0.05f, 3.0f);
         pd_scale.x *= inv_x;
-        i_scale.x  *= inv_x;
+        i_scale.x  *= constrain_float(1.0f / b0_sc.x, 0.05f, 11.0f);
     }
     if (is_positive(b0_sc.z) && fabsf(b0_sc.z - 1.0f) > 1.0e-5f) {
         inv_z = constrain_float(1.0f / b0_sc.z, 0.05f, 3.0f);
         pd_scale.z *= inv_z;
-        i_scale.z  *= inv_z;
+        i_scale.z  *= constrain_float(1.0f / b0_sc.z, 0.05f, 11.0f);
     }
 
     const float u_pid_r = get_rate_roll_pid().update_all(ang_vel_body.x, gyro_rads.x,  dt, _motors.limit.roll, pd_scale.x, i_scale.x) + _rate_modifiers.actuator_sysid.x;

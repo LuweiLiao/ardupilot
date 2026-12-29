@@ -122,26 +122,27 @@ void NavEKF3_core::controlMagYawReset()
         }
 
         // set yaw from a single mag sample
-        setYawFromMag();
+        const bool yaw_reset_ok = setYawFromMag();
+        if (yaw_reset_ok) {
+            // send in-flight yaw alignment status to console
+            if (finalResetRequest) {
+                GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF3 IMU%u MAG%u in-flight yaw alignment complete",(unsigned)imu_index, (unsigned)magSelectIndex);
+            } else if (interimResetRequest) {
+                magYawAnomallyCount++;
+                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "EKF3 IMU%u MAG%u ground mag anomaly, yaw re-aligned",(unsigned)imu_index, (unsigned)magSelectIndex);
+            }
 
-        // send in-flight yaw alignment status to console
-        if (finalResetRequest) {
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF3 IMU%u MAG%u in-flight yaw alignment complete",(unsigned)imu_index, (unsigned)magSelectIndex);
-        } else if (interimResetRequest) {
-            magYawAnomallyCount++;
-            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "EKF3 IMU%u MAG%u ground mag anomaly, yaw re-aligned",(unsigned)imu_index, (unsigned)magSelectIndex);
-        }
+            // clear the complete flags if an interim reset has been performed to allow subsequent
+            // and final reset to occur
+            if (interimResetRequest) {
+                finalInflightYawInit = false;
+                finalInflightMagInit = false;
+            }
 
-        // clear the complete flags if an interim reset has been performed to allow subsequent
-        // and final reset to occur
-        if (interimResetRequest) {
-            finalInflightYawInit = false;
-            finalInflightMagInit = false;
-        }
-
-        // mag states
-        if (!magFieldLearned) {
-            resetMagFieldStates();
+            // mag states
+            if (!magFieldLearned) {
+                resetMagFieldStates();
+            }
         }
     }
 

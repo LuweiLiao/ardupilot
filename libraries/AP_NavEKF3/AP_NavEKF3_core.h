@@ -891,7 +891,7 @@ private:
     void resetMagFieldStates();
 
     // reset yaw based on magnetic field sample
-    void setYawFromMag();
+    bool setYawFromMag();
 
     // zero stored variables
     void InitialiseVariables();
