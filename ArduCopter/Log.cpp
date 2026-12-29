@@ -459,12 +459,6 @@ struct PACKED log_M22Body {
     float k_tot;
     float thr_out;
     float sigma_min;
-    float tdx;
-    float tdy;
-    float tdz;
-    float tax;
-    float tay;
-    float taz;
     uint8_t meas_ang_ok;
     uint8_t sat_mask;
 };
@@ -475,9 +469,10 @@ void Copter::Log_Write_M22Body(uint8_t frame_active, int8_t fstrate_val, uint8_t
                                const Vector3f &tau_des, const Vector3f &tau_ach,
                                uint8_t meas_ang_ok, uint8_t sat_mask)
 {
+    const uint64_t now_us = AP_HAL::micros64();
     struct log_M22Body pkt = {
         LOG_PACKET_HEADER_INIT(LOG_M22_BODY_MSG),
-        time_us      : AP_HAL::micros64(),
+        time_us      : now_us,
         frame_active : frame_active,
         fstrate_val  : fstrate_val,
         in_upset     : in_upset,
@@ -488,16 +483,17 @@ void Copter::Log_Write_M22Body(uint8_t frame_active, int8_t fstrate_val, uint8_t
         k_tot        : k_tot,
         thr_out      : thr_out,
         sigma_min    : sigma_min,
-        tdx          : tau_des.x,
-        tdy          : tau_des.y,
-        tdz          : tau_des.z,
-        tax          : tau_ach.x,
-        tay          : tau_ach.y,
-        taz          : tau_ach.z,
         meas_ang_ok  : meas_ang_ok,
         sat_mask     : sat_mask,
     };
     logger.WriteBlock(&pkt, sizeof(pkt));
+    logger.WriteStreaming("M22T",
+                          "TimeUS,Tdx,Tdy,Tdz,Tax,Tay,Taz,MA,Sat",
+                          "QffffffBB",
+                          now_us,
+                          tau_des.x, tau_des.y, tau_des.z,
+                          tau_ach.x, tau_ach.y, tau_ach.z,
+                          meas_ang_ok, sat_mask);
 }
 
 // type and unit information can be found in
@@ -666,8 +662,8 @@ const struct LogStructure Copter::log_structure[] = {
     { LOG_TRITILT_MSG, sizeof(log_TriTilt),
       "TTLT", "Qffffff", "TimeUS,PitOff,PitVirt,PitAHRS,PitTrue,PitRate,GyroPit", "sddddkk", "F000000" , true },
     { LOG_M22_BODY_MSG, sizeof(log_M22Body),
-      "M22B", "QBbBfffffffffffffBB", "TimeUS,Frm,FstE,InUp,R312,P312,Y312,TiltE,KTot,ThrO,SigM,Tdx,Tdy,Tdz,Tax,Tay,Taz,MAng,SatM",
-      "s---dddd-----------", "F---0000000000000--", true },
+      "M22B", "QBbBfffffffBB", "TimeUS,Frm,Fst,Up,R312,P312,Y312,TE,KTot,ThrO,Sig,MA,Sat",
+      "s---dddd-----", "F---0000000--", true },
 
 };
 
