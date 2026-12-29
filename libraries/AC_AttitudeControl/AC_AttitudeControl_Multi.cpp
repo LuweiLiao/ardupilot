@@ -513,17 +513,48 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
     if (is_positive(b0_sc.y) && fabsf(b0_sc.y - 1.0f) > 1.0e-5f) { u_eso_p = constrain_float(u_eso_p / b0_sc.y, -0.45f, 0.45f); }
     if (is_positive(b0_sc.z) && fabsf(b0_sc.z - 1.0f) > 1.0e-5f) { u_eso_y = constrain_float(u_eso_y / b0_sc.z, -0.45f, 0.45f); }
 
-    const float u_pid_r = get_rate_roll_pid().update_all(ang_vel_body.x, gyro_rads.x,  dt, _motors.limit.roll, pd_scale.x, _rate_modifiers.i_scale.x) + _rate_modifiers.actuator_sysid.x;
-    _motors.set_roll(u_pid_r + u_eso_r);
-    _motors.set_roll_ff(get_rate_roll_pid().get_ff());
+    // In M22 body-frame mode, physical axis torque authority k_x(d_hat), k_z(d_hat) varies up to ~10x
+    // across 0..+-120 deg between diff-lift and reaction-spin. Counter-scale rate PID PD/I/FF by 1/b0_sc
+    // (capping boost <= 3.0x on the weak spin axis to avoid D-noise amplification) and preserve continuous
+    // physical integral torque when b0_sc changes so closed-loop bandwidth stays invariant at all tilt angles.
+    Vector3f i_scale = _rate_modifiers.i_scale;
+    float inv_x = 1.0f;
+    float inv_z = 1.0f;
+    if (!_motors.armed() || reset_req) {
+        _prev_b0_sc = b0_sc;
+    } else {
+        if (is_positive(b0_sc.x) && is_positive(_prev_b0_sc.x) && fabsf(b0_sc.x - _prev_b0_sc.x) > 1.0e-4f) {
+            const float rx = constrain_float(_prev_b0_sc.x / b0_sc.x, 0.2f, 5.0f);
+            get_rate_roll_pid().set_integrator(get_rate_roll_pid().get_i() * rx);
+        }
+        if (is_positive(b0_sc.z) && is_positive(_prev_b0_sc.z) && fabsf(b0_sc.z - _prev_b0_sc.z) > 1.0e-4f) {
+            const float rz = constrain_float(_prev_b0_sc.z / b0_sc.z, 0.2f, 5.0f);
+            get_rate_yaw_pid().set_integrator(get_rate_yaw_pid().get_i() * rz);
+        }
+        _prev_b0_sc = b0_sc;
+    }
+    if (is_positive(b0_sc.x) && fabsf(b0_sc.x - 1.0f) > 1.0e-5f) {
+        inv_x = constrain_float(1.0f / b0_sc.x, 0.05f, 3.0f);
+        pd_scale.x *= inv_x;
+        i_scale.x  *= inv_x;
+    }
+    if (is_positive(b0_sc.z) && fabsf(b0_sc.z - 1.0f) > 1.0e-5f) {
+        inv_z = constrain_float(1.0f / b0_sc.z, 0.05f, 3.0f);
+        pd_scale.z *= inv_z;
+        i_scale.z  *= inv_z;
+    }
 
-    const float u_pid_p = get_rate_pitch_pid().update_all(ang_vel_body.y, gyro_rads.y,  dt, _motors.limit.pitch, pd_scale.y, _rate_modifiers.i_scale.y) + _rate_modifiers.actuator_sysid.y;
+    const float u_pid_r = get_rate_roll_pid().update_all(ang_vel_body.x, gyro_rads.x,  dt, _motors.limit.roll, pd_scale.x, i_scale.x) + _rate_modifiers.actuator_sysid.x;
+    _motors.set_roll(u_pid_r + u_eso_r);
+    _motors.set_roll_ff(get_rate_roll_pid().get_ff() * inv_x);
+
+    const float u_pid_p = get_rate_pitch_pid().update_all(ang_vel_body.y, gyro_rads.y,  dt, _motors.limit.pitch, pd_scale.y, i_scale.y) + _rate_modifiers.actuator_sysid.y;
     _motors.set_pitch(u_pid_p + u_eso_p);
     _motors.set_pitch_ff(get_rate_pitch_pid().get_ff());
 
-    const float u_pid_y = get_rate_yaw_pid().update_all(ang_vel_body.z, gyro_rads.z,  dt, _motors.limit.yaw, pd_scale.z, _rate_modifiers.i_scale.z) + _rate_modifiers.actuator_sysid.z;
+    const float u_pid_y = get_rate_yaw_pid().update_all(ang_vel_body.z, gyro_rads.z,  dt, _motors.limit.yaw, pd_scale.z, i_scale.z) + _rate_modifiers.actuator_sysid.z;
     _motors.set_yaw(u_pid_y + u_eso_y);
-    _motors.set_yaw_ff(get_rate_yaw_pid().get_ff()*_feedforward_scalar);
+    _motors.set_yaw_ff(get_rate_yaw_pid().get_ff() * _feedforward_scalar * inv_z);
 
     _leso_u_out[0].store(u_eso_r, std::memory_order_relaxed);
     _leso_u_out[1].store(u_eso_p, std::memory_order_relaxed);

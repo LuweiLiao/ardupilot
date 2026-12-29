@@ -177,6 +177,7 @@ protected:
     std::atomic<float>    _leso_u_out[3]{{0.0f}, {0.0f}, {0.0f}};
     bool                  _leso_relax_next;
     float                 _leso_relax_tc_next{AC_ATTITUDE_RATE_RELAX_TC};
+    Vector3f              _prev_b0_sc{1.0f, 1.0f, 1.0f};
 
 #if HAL_LOGGING_ENABLED
     struct LesoLogSnapshot {
