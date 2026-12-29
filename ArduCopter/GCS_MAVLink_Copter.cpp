@@ -1036,8 +1036,10 @@ void GCS_MAVLINK_Copter::handle_message_set_attitude_target(const mavlink_messag
         }
     }
 
-    copter.mode_guided.set_angle(attitude_quat, ang_vel_body,
-            climb_rate_ms_or_thrust, use_thrust);
+    if (!copter.mode_guided.set_angle(attitude_quat, ang_vel_body,
+            climb_rate_ms_or_thrust, use_thrust)) {
+        return;
+    }
 }
 
 // sets the Guided position, velocity or acceleration target from SET_POSITION_TARGET_LOCAL_NED
@@ -1097,7 +1099,12 @@ void GCS_MAVLINK_Copter::handle_message_set_position_target_local_ned(const mavl
         case MAV_FRAME_BODY_NED:
         case MAV_FRAME_BODY_OFFSET_NED:
 #endif  // AP_MAVLINK_MAV_FRAMES_BODY_NED_ENABLED
-            pos_ned_m.xy() = copter.ahrs.body_to_earth2D_p(pos_ned_m.xy());
+            if (copter.attitude_control->is_body_frame_tilt_active()) {
+                const Vector2f r2 = copter.ahrs.body_to_earth2D_312(pos_ned_m.xy().tofloat());
+                pos_ned_m.x = r2.x; pos_ned_m.y = r2.y;
+            } else {
+                pos_ned_m.xy() = copter.ahrs.body_to_earth2D_p(pos_ned_m.xy());
+            }
             break;
         default:
             break;
@@ -1139,7 +1146,9 @@ void GCS_MAVLINK_Copter::handle_message_set_position_target_local_ned(const mavl
         case MAV_FRAME_BODY_NED:
         case MAV_FRAME_BODY_OFFSET_NED:
 #endif  // AP_MAVLINK_MAV_FRAMES_BODY_NED_ENABLED
-            vel_ned_ms.xy() = copter.ahrs.body_to_earth2D(vel_ned_ms.xy());
+            vel_ned_ms.xy() = copter.attitude_control->is_body_frame_tilt_active()
+                ? copter.ahrs.body_to_earth2D_312(vel_ned_ms.xy())
+                : copter.ahrs.body_to_earth2D(vel_ned_ms.xy());
             break;
         default:
             break;
@@ -1156,7 +1165,9 @@ void GCS_MAVLINK_Copter::handle_message_set_position_target_local_ned(const mavl
         case MAV_FRAME_BODY_NED:
         case MAV_FRAME_BODY_OFFSET_NED:
 #endif  // AP_MAVLINK_MAV_FRAMES_BODY_NED_ENABLED
-            accel_ned_mss.xy() = copter.ahrs.body_to_earth2D(accel_ned_mss.xy());
+            accel_ned_mss.xy() = copter.attitude_control->is_body_frame_tilt_active()
+                ? copter.ahrs.body_to_earth2D_312(accel_ned_mss.xy())
+                : copter.ahrs.body_to_earth2D(accel_ned_mss.xy());
             break;
         default:
             break;

@@ -387,8 +387,7 @@ bool Copter::set_target_angle_and_climbrate(float roll_deg, float pitch_deg, flo
     Quaternion q;
     q.from_euler(radians(roll_deg),radians(pitch_deg),radians(yaw_deg));
 
-    mode_guided.set_angle(q, Vector3f{}, climb_rate_ms, false);
-    return true;
+    return mode_guided.set_angle(q, Vector3f{}, climb_rate_ms, false);
 }
 
 // set target roll pitch and yaw rates with throttle (for use by scripting)
@@ -408,8 +407,7 @@ bool Copter::set_target_rate_and_throttle(float roll_rate_dps, float pitch_rate_
     ang_vel_body *= DEG_TO_RAD;
 
     // Pass to guided mode
-    mode_guided.set_angle(q, ang_vel_body, throttle, true);
-    return true;
+    return mode_guided.set_angle(q, ang_vel_body, throttle, true);
 }
 
 // set target roll pitch and yaw angles and roll pitch and yaw rates with throttle (for use by scripting)
@@ -427,8 +425,7 @@ bool Copter::set_target_angle_and_rate_and_throttle(float roll_deg, float pitch_
     Vector3f ang_vel_body_degs { roll_rate_degs, pitch_rate_degs, yaw_rate_degs };
     ang_vel_body_degs *= DEG_TO_RAD;
 
-    mode_guided.set_angle(q, ang_vel_body_degs, throttle, true);
-    return true;
+    return mode_guided.set_angle(q, ang_vel_body_degs, throttle, true);
 }
 
 // Register a custom mode with given number and names
@@ -843,11 +840,14 @@ void Copter::one_hz_loop()
 void Copter::init_simple_bearing()
 {
     // capture current cos_yaw and sin_yaw values
-    simple_cos_yaw = ahrs.cos_yaw();
-    simple_sin_yaw = ahrs.sin_yaw();
-
-    // initialise super simple heading (i.e. heading towards home) to be 180 deg from simple mode heading
-    super_simple_last_bearing_rad = wrap_2PI(ahrs.get_yaw_rad() + radians(180.0));
+    if (attitude_control->is_body_frame_tilt_active()) {
+        ahrs.get_heading_312_trig(simple_cos_yaw, simple_sin_yaw);
+        super_simple_last_bearing_rad = wrap_2PI(ahrs.get_heading_312_rad() + radians(180.0));
+    } else {
+        simple_cos_yaw = ahrs.cos_yaw();
+        simple_sin_yaw = ahrs.sin_yaw();
+        super_simple_last_bearing_rad = wrap_2PI(ahrs.get_yaw_rad() + radians(180.0));
+    }
     super_simple_cos_yaw = simple_cos_yaw;
     super_simple_sin_yaw = simple_sin_yaw;
 

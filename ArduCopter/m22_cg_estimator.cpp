@@ -187,9 +187,15 @@ M22CgEstimator::RejectReason M22CgEstimator::check_gates(float &tho_alloc, float
         return RejectReason::STICK_MOVED;
     }
 
-    // Virtual-frame attitude must be level
-    if (fabsf(degrees(copter.ahrs.get_roll())) > MAX_ATT_ERR_DEG ||
-        fabsf(degrees(copter.ahrs.get_pitch())) > MAX_ATT_ERR_DEG) {
+    // Attitude error must be small (312 in body-frame mode, virtual-frame roll/pitch in legacy mode)
+    if (copter.tritilt_body_frame_active()) {
+        const Vector3f e312 = copter.ahrs.get_euler312_rad();
+        const float pit_err = fabsf(degrees(wrap_PI(e312.y - radians(copter._tritilt.pitch_off_deg))));
+        if (fabsf(degrees(e312.x)) > MAX_ATT_ERR_DEG || pit_err > MAX_ATT_ERR_DEG) {
+            return RejectReason::ATT_ERR;
+        }
+    } else if (fabsf(degrees(copter.ahrs.get_roll())) > MAX_ATT_ERR_DEG ||
+               fabsf(degrees(copter.ahrs.get_pitch())) > MAX_ATT_ERR_DEG) {
         return RejectReason::ATT_ERR;
     }
 

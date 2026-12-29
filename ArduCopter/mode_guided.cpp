@@ -356,7 +356,7 @@ void ModeGuided::angle_control_start()
 
     // initialise targets
     guided_angle_state.update_time_ms = millis();
-    guided_angle_state.attitude_quat.from_euler(Vector3f{0.0, 0.0, attitude_control->get_att_target_euler_rad().z});
+    guided_angle_state.attitude_quat.from_euler(Vector3f{0.0, 0.0, attitude_control->is_body_frame_tilt_active() ? attitude_control->get_target_heading_312_rad() : attitude_control->get_att_target_euler_rad().z});
     guided_angle_state.ang_vel_body.zero();
     guided_angle_state.climb_rate_ms = 0.0f;
 }
@@ -741,8 +741,20 @@ bool ModeGuided::use_wpnav_for_position_control() const
 // climb_rate_ms_or_thrust: represents either the climb_rate (m/s) or thrust scaled from [0, 1], unitless
 // use_thrust: IF true: climb_rate_ms_or_thrust represents thrust
 //             IF false: climb_rate_ms_or_thrust represents climb_rate (m/s)
-void ModeGuided::set_angle(const Quaternion &attitude_quat, const Vector3f &ang_vel_body, float climb_rate_ms_or_thrust, bool use_thrust)
+bool ModeGuided::set_angle(const Quaternion &attitude_quat, const Vector3f &ang_vel_body, float climb_rate_ms_or_thrust, bool use_thrust)
 {
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // P1-V3-3: reject Guided SubMode::Angle BEFORE modifying guided_mode or calling angle_control_start()
+    if (copter.tritilt_body_frame_active()) {
+        static uint32_t last_ang_warn_ms;
+        const uint32_t now_ms = AP_HAL::millis();
+        if (now_ms - last_ang_warn_ms >= 2000U) {
+            last_ang_warn_ms = now_ms;
+            gcs().send_text(MAV_SEVERITY_WARNING, "M22 body-frame: Guided Angle not supported");
+        }
+        return false;
+    }
+#endif
     // check we are in velocity control mode
     if (guided_mode != SubMode::Angle) {
         angle_control_start();
@@ -773,6 +785,7 @@ void ModeGuided::set_angle(const Quaternion &attitude_quat, const Vector3f &ang_
     // log target
     copter.Log_Write_Guided_Attitude_Target(guided_mode, roll_rad, pitch_rad, yaw_rad, ang_vel_body, guided_angle_state.thrust_norm, guided_angle_state.climb_rate_ms);
 #endif
+    return true;
 }
 
 // takeoff_run - takeoff in guided mode
@@ -1051,7 +1064,7 @@ void ModeGuided::angle_control_run()
     // check for timeout - set lean angles and climb rate to zero if no updates received for 3 seconds
     uint32_t tnow = millis();
     if (tnow - guided_angle_state.update_time_ms > get_timeout_ms()) {
-        guided_angle_state.attitude_quat.from_euler(Vector3f{0.0, 0.0, attitude_control->get_att_target_euler_rad().z});
+        guided_angle_state.attitude_quat.from_euler(Vector3f{0.0, 0.0, attitude_control->is_body_frame_tilt_active() ? attitude_control->get_target_heading_312_rad() : attitude_control->get_att_target_euler_rad().z});
         guided_angle_state.ang_vel_body.zero();
         climb_rate_ms = 0.0f;
         if (guided_angle_state.use_thrust) {

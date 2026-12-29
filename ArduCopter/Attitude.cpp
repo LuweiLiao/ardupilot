@@ -63,8 +63,14 @@ void Copter::update_throttle_hover()
     float throttle = motors->get_throttle();
 
     // calc average throttle if we are in a level hover.  accounts for heli hover roll trim
-    if ((throttle > 0.0f) && (fabsf(vel_d_ms) < 0.6) &&
-        (fabsf(ahrs.get_roll_rad() - attitude_control->get_roll_trim_rad()) < radians(5)) && (fabsf(ahrs.get_pitch_rad()) < radians(5))) {
+    bool level_hover = false;
+    if (attitude_control->is_body_frame_tilt_active()) {
+        const Vector3f e312 = ahrs.get_euler312_rad();
+        level_hover = (fabsf(e312.x) < radians(5)) && (fabsf(e312.y) < radians(5));
+    } else {
+        level_hover = (fabsf(ahrs.get_roll_rad() - attitude_control->get_roll_trim_rad()) < radians(5)) && (fabsf(ahrs.get_pitch_rad()) < radians(5));
+    }
+    if ((throttle > 0.0f) && (fabsf(vel_d_ms) < 0.6) && level_hover) {
         // Can we set the time constant automatically
         motors->update_throttle_hover(0.01f);
 #if HAL_GYROFFT_ENABLED

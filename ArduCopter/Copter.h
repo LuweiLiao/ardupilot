@@ -1049,6 +1049,7 @@ private:
     void tritilt_update();
     void tritilt_update_frame_latch();
     bool tritilt_body_frame_active() const { return _tritilt.body_frame_active; }
+    bool tritilt_mode_allowed_body_frame(Mode::Number mode) const;
     bool tritilt_level_before_landing() const;
     void tritilt_handle_named_float(const mavlink_message_t &msg);
     bool tritilt_lidar_cal_locked() const;

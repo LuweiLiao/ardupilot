@@ -2,6 +2,7 @@
 #if AP_EXTERNAL_BINDING_ENABLED
 
 #include "AC_AttitudeControl_Multi.h"
+#include <AP_Math/m22_route2_math.h>
 
 class AC_AttitudeControl_Multi_6DoF : public AC_AttitudeControl_Multi {
 public:
@@ -109,7 +110,28 @@ public:
     // 三维力方式：电机支持（MOT_ALC_EN=1 且 MOT_ALC_F3D=1）且前向、侧向都打开时使用
     bool use_thrust_dir();
 
+    // M22 Route-2 fixed physical body-frame control interface
+    void set_body_frame_active(bool enable);
+    void set_morph_pitch_deg_rate(float pitch_deg, float pitch_rate_degs) {
+        _morph_pitch_deg = pitch_deg;
+        _morph_pitch_rate_degs = pitch_rate_degs;
+    }
+    bool is_body_frame_tilt_active() const override { return _body_frame_active; }
+    Vector3f get_att_target_euler312_rad() const override;
+    float get_target_heading_312_rad() const override;
+    bool get_thrust_dir_ned(Vector3f &dir_ned) const override;
+    bool is_body_frame_in_upset() const override { return _body_frame_active && _bf_state.in_upset; }
+    float get_throttle_boosted(float throttle_in) override;
+    using AC_AttitudeControl::relax_attitude_controllers;
+    void relax_attitude_controllers() override;
+    void reset_target_and_rate(bool reset_rate = true) override;
+    void reset_yaw_target_and_rate(bool reset_rate = true) override;
+    void inertial_frame_reset() override;
+
 private:
+    void run_body_frame_attitude(float roll_cmd_rad, float pitch_cmd_rad, float pitch_rate_ff_rads,
+                                 bool has_yaw_goal, float yaw_goal_rad, float yaw_rate_rads, bool slew_yaw);
+    void sync_bf_targets_from_att(const Quaternion &q_tgt, bool reset_rates);
 
     void set_forward_lateral_rad(float &euler_pitch_angle_rad, float &euler_roll_angle_rad);
 
@@ -127,6 +149,16 @@ private:
 
     bool forward_enable = true;
     bool lateral_enable = true;
+
+    // Route-2 fixed physical body-frame state
+    bool _body_frame_active = false;
+    float _morph_pitch_deg = 0.0f;
+    float _morph_pitch_rate_degs = 0.0f;
+    float _bf_roll_target_rad = 0.0f;
+    float _bf_pitch_target_rad = 0.0f;
+    float _bf_roll_rate_rads = 0.0f;
+    float _bf_pitch_rate_rads = 0.0f;
+    M22Route2::OuterLoopState _bf_state {};
 
     static AC_AttitudeControl_Multi_6DoF *_singleton;
 

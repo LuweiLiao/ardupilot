@@ -556,10 +556,16 @@ void AC_PosControl::NE_init_controller()
     NE_init_offsets();
     
     // set roll, pitch lean angle targets to current attitude
-    const Vector3f &att_target_euler_rad = _attitude_control.get_att_target_euler_rad();
-    _roll_target_rad = att_target_euler_rad.x;
-    _pitch_target_rad = att_target_euler_rad.y;
-    _yaw_target_rad = att_target_euler_rad.z; // todo: this should be thrust vector heading, not yaw.
+    if (_attitude_control.is_body_frame_tilt_active()) {
+        _roll_target_rad = 0.0f;
+        _pitch_target_rad = 0.0f;
+        _yaw_target_rad = _attitude_control.get_target_heading_312_rad();
+    } else {
+        const Vector3f &att_target_euler_rad = _attitude_control.get_att_target_euler_rad();
+        _roll_target_rad = att_target_euler_rad.x;
+        _pitch_target_rad = att_target_euler_rad.y;
+        _yaw_target_rad = att_target_euler_rad.z; // todo: this should be thrust vector heading, not yaw.
+    }
     _yaw_rate_target_rads = 0.0f;
     _angle_max_override_rad = 0.0;
 
@@ -1752,9 +1758,13 @@ bool AC_PosControl::get_fwd_pitch_is_limited() const
     const float angle_max_rad = MIN(_attitude_control.get_althold_lean_angle_max_rad(), get_lean_angle_max_rad());
     const float accel_max_mss = angle_rad_to_accel_mss(angle_max_rad);
     // Check for pitch limiting in the forward direction
-    const float accel_fwd_unlimited_mss = _limit_vector_ned.x * _ahrs.cos_yaw() + _limit_vector_ned.y * _ahrs.sin_yaw();
+    float cy = _ahrs.cos_yaw(), sy = _ahrs.sin_yaw();
+    if (_attitude_control.is_body_frame_tilt_active()) {
+        _ahrs.get_heading_312_trig(cy, sy);
+    }
+    const float accel_fwd_unlimited_mss = _limit_vector_ned.x * cy + _limit_vector_ned.y * sy;
     const float pitch_target_unlimited_deg = accel_mss_to_angle_deg(- MIN(accel_fwd_unlimited_mss, accel_max_mss));
-    const float accel_fwd_limited = _accel_target_ned_mss.x * _ahrs.cos_yaw() + _accel_target_ned_mss.y * _ahrs.sin_yaw();
+    const float accel_fwd_limited = _accel_target_ned_mss.x * cy + _accel_target_ned_mss.y * sy;
     const float pitch_target_limited_deg = accel_mss_to_angle_deg(- accel_fwd_limited);
 
     return is_negative(pitch_target_unlimited_deg) && pitch_target_unlimited_deg < pitch_target_limited_deg;
@@ -1790,8 +1800,12 @@ void AC_PosControl::update_terrain()
 void AC_PosControl::accel_NE_mss_to_lean_angles_rad(float accel_n_mss, float accel_e_mss, float& roll_target_rad, float& pitch_target_rad) const
 {
     // rotate accelerations into body forward-right frame
-    const float accel_forward_mss = accel_n_mss * _ahrs.cos_yaw() + accel_e_mss * _ahrs.sin_yaw();
-    const float accel_right_mss = -accel_n_mss * _ahrs.sin_yaw() + accel_e_mss * _ahrs.cos_yaw();
+    float cy = _ahrs.cos_yaw(), sy = _ahrs.sin_yaw();
+    if (_attitude_control.is_body_frame_tilt_active()) {
+        _ahrs.get_heading_312_trig(cy, sy);
+    }
+    const float accel_forward_mss = accel_n_mss * cy + accel_e_mss * sy;
+    const float accel_right_mss = -accel_n_mss * sy + accel_e_mss * cy;
 
     // update angle targets that will be passed to stabilize controller
     pitch_target_rad = accel_mss_to_angle_rad(-accel_forward_mss);
@@ -1802,6 +1816,12 @@ void AC_PosControl::accel_NE_mss_to_lean_angles_rad(float accel_n_mss, float acc
 // Converts current target lean angles to NE acceleration in m/s².
 void AC_PosControl::lean_angles_to_accel_NE_mss(float& accel_n_mss, float& accel_e_mss) const
 {
+    Vector3f d_ned;
+    if (_attitude_control.is_body_frame_tilt_active() && _attitude_control.get_thrust_dir_ned(d_ned)) {
+        accel_n_mss = d_ned.x * GRAVITY_MSS;
+        accel_e_mss = d_ned.y * GRAVITY_MSS;
+        return;
+    }
     // rotate our roll, pitch angles into lat/lon frame
     Vector3f att_target_euler_rad = _attitude_control.get_att_target_euler_rad();
     att_target_euler_rad.z = _ahrs.yaw;
@@ -1840,7 +1860,9 @@ void AC_PosControl::calculate_yaw_and_rate_yaw()
     }
 
     // If motion is too slow, retain last yaw target from attitude controller
-    _yaw_target_rad = _attitude_control.get_att_target_euler_rad().z;
+    _yaw_target_rad = _attitude_control.is_body_frame_tilt_active()
+        ? _attitude_control.get_target_heading_312_rad()
+        : _attitude_control.get_att_target_euler_rad().z;
     _yaw_rate_target_rads = 0;
 }
 

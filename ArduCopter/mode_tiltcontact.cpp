@@ -1,4 +1,5 @@
 #include "Copter.h"
+#include <AP_Math/m22_route2_math.h>
 
 #if MODE_TILTCONTACT_ENABLED
 
@@ -358,18 +359,17 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
 
     // Tilted body frame T: xT along nose, yT right, zT perpendicular up
     const float th = radians(copter._tritilt.pitch_off_deg);
-    const float cth = cosf(th), sth = sinf(th);
-    const float psi = attitude_control->get_att_target_euler_rad().z;
-    const float cpsi = cosf(psi), spsi = sinf(psi);
-    const Vector3f fwd {cpsi, spsi, 0.0f};
-    const Vector3f right {-spsi, cpsi, 0.0f};
+    const float sth = sinf(th);
+    const float psi = attitude_control->is_body_frame_tilt_active()
+        ? attitude_control->get_target_heading_312_rad()
+        : attitude_control->get_att_target_euler_rad().z;
+    // Orthogonal LEFT-HANDED reflection matrix R_ned_from_tfru (det = -1, NOT SO(3)!)
+    const Matrix3f R_ned_from_tfru = M22Route2::ned_from_tfru(th, psi);
+    const Matrix3f &R = R_ned_from_tfru;
+    const Matrix3f Rt = R_ned_from_tfru.transposed();
     const Vector3f down {0.0f, 0.0f, 1.0f};
-    const Vector3f xT = fwd * cth - down * sth;     // tilted nose (NED)
-    const Vector3f zT = -(fwd * sth + down * cth);  // up, perpendicular to nose (NED)
-    const Matrix3f R {Vector3f{xT.x, right.x, zT.x},
-                      Vector3f{xT.y, right.y, zT.y},
-                      Vector3f{xT.z, right.z, zT.z}};
-    const Matrix3f Rt = R.transposed();
+    const Vector3f right = R_ned_from_tfru.coly();
+    const Vector3f xT = R_ned_from_tfru.colx();
 
     if (!_plan.active) {
         _plan.active = true;

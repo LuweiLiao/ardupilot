@@ -365,6 +365,20 @@ bool Copter::set_mode(Mode::Number mode, ModeReason reason)
         return false;
     }
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // P1-V3-6: intercept ALL non-whitelisted modes (including AUTO_RTL/AVOID_ADSB/AUTOROTATE/TURTLE/SMART_RTL)
+    // BEFORE AUTO_RTL special handling!
+    if (tritilt_body_frame_active() && !tritilt_mode_allowed_body_frame(mode)) {
+        Mode *rej = mode_from_mode_num(mode);
+        if (rej != nullptr) {
+            mode_change_failed(rej, "M22 body-frame: mode not supported");
+        } else {
+            gcs().send_text(MAV_SEVERITY_WARNING, "M22 body-frame: mode %u not supported", unsigned(mode));
+        }
+        return false;
+    }
+#endif
+
 #if MODE_AUTO_ENABLED
     if (mode == Mode::Number::AUTO_RTL) {
         // Special case for AUTO RTL, not a true mode, just AUTO in disguise
@@ -608,7 +622,9 @@ Vector2f Mode::get_pilot_desired_velocity(float vel_max) const
     // apply SIMPLE mode transform to pilot inputs
     apply_simple_mode(roll_norm, pitch_norm);
 
-    return copter.ahrs.body_to_earth2D(Vector2f(-pitch_norm, roll_norm));
+    return copter.attitude_control->is_body_frame_tilt_active()
+        ? copter.ahrs.body_to_earth2D_312(Vector2f(-pitch_norm, roll_norm))
+        : copter.ahrs.body_to_earth2D(Vector2f(-pitch_norm, roll_norm));
 }
 
 bool Mode::_TakeOff::triggered_ms(const float target_climb_rate_ms) const
@@ -1167,8 +1183,12 @@ void Mode::apply_simple_mode(float &roll, float &pitch) const
     }
 
     // rotate roll, pitch input from north facing to vehicle's perspective
-    roll = roll_out*copter.ahrs.cos_yaw() + pitch_out*copter.ahrs.sin_yaw();
-    pitch = -roll_out*copter.ahrs.sin_yaw() + pitch_out*copter.ahrs.cos_yaw();
+    float cy = copter.ahrs.cos_yaw(), sy = copter.ahrs.sin_yaw();
+    if (copter.attitude_control->is_body_frame_tilt_active()) {
+        copter.ahrs.get_heading_312_trig(cy, sy);
+    }
+    roll = roll_out*cy + pitch_out*sy;
+    pitch = -roll_out*sy + pitch_out*cy;
 }
 
 // Requests a mode change with the specified reason; returns true if accepted.

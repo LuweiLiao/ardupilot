@@ -13,8 +13,12 @@ void Copter::update_ground_effect_detector(void)
     // attitude target stands in for "pilot is asking for slow horizontal"
     bool pilot_slow_horizontal = false;
     if (flightmode->mode_number() == Mode::Number::ALT_HOLD) {
-        const Vector3f angle_target_rad = attitude_control->get_att_target_euler_rad();
-        pilot_slow_horizontal = cosf(angle_target_rad.x) * cosf(angle_target_rad.y) > cosf(radians(7.5f));
+        if (attitude_control->is_body_frame_tilt_active()) {
+            pilot_slow_horizontal = attitude_control->get_thrust_angle_rad() < radians(7.5f);
+        } else {
+            const Vector3f angle_target_rad = attitude_control->get_att_target_euler_rad();
+            pilot_slow_horizontal = cosf(angle_target_rad.x) * cosf(angle_target_rad.y) > cosf(radians(7.5f));
+        }
     }
     gndeff.set_pilot_demanding_slow_horizontal(pilot_slow_horizontal);
 

@@ -12,13 +12,30 @@
 
 // run lowest level body-frame rate controller and send outputs to the motors
 void AC_AttitudeControl_Multi_6DoF::rate_controller_run() {
+    if (_body_frame_active) {
+        // Route-2: bypass legacy 321 get_roll_deg()/get_pitch_deg() completely
+        _motors.set_roll_pitch(0.0f, 0.0f);
+        if (!_motors.armed() || _motors.get_spool_state() != AP_Motors::SpoolState::THROTTLE_UNLIMITED ||
+            !use_thrust_dir() || !thrust_dir_active) {
+            thrust_dir_ned = Vector3f(0.0f, 0.0f, -1.0f);
+            _thrust_angle_rad = 0.0f;
+        } else {
+            const float dlen = thrust_dir_ned.length();
+            _thrust_angle_rad = (dlen > 1.0f) ? acosf(constrain_float(1.0f / dlen, -1.0f, 1.0f)) : 0.0f;
+        }
+        if (_motors.armed() && _motors.get_spool_state() == AP_Motors::SpoolState::THROTTLE_UNLIMITED) {
+            const Vector3f dir_b = _ahrs.get_rotation_body_to_ned().mul_transpose(thrust_dir_ned);
+            _motors.set_thrust_dir(dir_b);
+        } else {
+            _motors.clear_thrust_dir();
+        }
+        AC_AttitudeControl_Multi::rate_controller_run();
+        return;
+    }
 
-    // pass current offsets to motors and run baseclass controller
-    // motors require the offsets to know which way is up
+    // Legacy Scheme-A path (TTLT_FRAME == 0)
     float roll_deg = roll_offset_deg;
     float pitch_deg = pitch_offset_deg;
-    // if 6DoF control, always point directly up
-    // this stops horizontal drift due to error between target and true attitude
     if (lateral_enable) {
         roll_deg = AP::ahrs().get_roll_deg();
     }
@@ -27,8 +44,6 @@ void AC_AttitudeControl_Multi_6DoF::rate_controller_run() {
     }
     _motors.set_roll_pitch(roll_deg,pitch_deg);
 
-    // 三维力方式：按当前姿态（控制系）把 NED 系期望推力方向转到控制系，姿态误差不会变成水平力。
-    // 同时给出供旧混控使用的 forward/lateral 角度。
     if (thrust_dir_active &&
         (!_motors.armed() || _motors.get_spool_state() != AP_Motors::SpoolState::THROTTLE_UNLIMITED ||
          !use_thrust_dir())) {
@@ -52,29 +67,52 @@ void AC_AttitudeControl_Multi_6DoF::rate_controller_run() {
 // Used when roll/pitch stabilization is needed with manual or autonomous yaw rate control.
 // Applies acceleration-limited input shaping for smooth transitions and computes body-frame angular velocity targets.
 void AC_AttitudeControl_Multi_6DoF::input_euler_angle_roll_pitch_euler_rate_yaw_rad(float euler_roll_angle_rad, float euler_pitch_angle_rad, float euler_yaw_rate_rads) {
+    if (_body_frame_active) {
+        if (use_thrust_dir()) {
+            set_forward_lateral_rad(euler_pitch_angle_rad, euler_roll_angle_rad);
+        } else {
+            store_thrust_dir_ned(Vector3f(0.0f, 0.0f, -1.0f));
+        }
+        run_body_frame_attitude(radians(roll_offset_deg), radians(_morph_pitch_deg), radians(_morph_pitch_rate_degs),
+                                false, 0.0f, euler_yaw_rate_rads, true);
+        return;
+    }
 
     set_forward_lateral_rad(euler_pitch_angle_rad, euler_roll_angle_rad);
-
     AC_AttitudeControl_Multi::input_euler_angle_roll_pitch_euler_rate_yaw_rad(euler_roll_angle_rad, euler_pitch_angle_rad, euler_yaw_rate_rads);
 }
 
 
-// Sets desired roll, pitch, and yaw angles (in radians).
-// Used to follow an absolute attitude setpoint. Input shaping and yaw slew limits are applied.
-// Outputs are passed to the rate controller via shaped angular velocity targets.
 void AC_AttitudeControl_Multi_6DoF::input_euler_angle_roll_pitch_yaw_rad(float euler_roll_angle_rad, float euler_pitch_angle_rad, float euler_yaw_angle_rad, bool slew_yaw) {
+    if (_body_frame_active) {
+        if (use_thrust_dir()) {
+            set_forward_lateral_rad(euler_pitch_angle_rad, euler_roll_angle_rad);
+        } else {
+            store_thrust_dir_ned(Vector3f(0.0f, 0.0f, -1.0f));
+        }
+        run_body_frame_attitude(radians(roll_offset_deg), radians(_morph_pitch_deg), radians(_morph_pitch_rate_degs),
+                                true, euler_yaw_angle_rad, 0.0f, slew_yaw);
+        return;
+    }
 
     set_forward_lateral_rad(euler_pitch_angle_rad, euler_roll_angle_rad);
-
     AC_AttitudeControl_Multi::input_euler_angle_roll_pitch_yaw_rad(euler_roll_angle_rad, euler_pitch_angle_rad, euler_yaw_angle_rad, slew_yaw);
 }
 
-// Sets desired thrust vector and heading rate (in radians/s).
-// Used for tilt-based navigation with independent yaw control.
-// The thrust vector defines the desired orientation (e.g., pointing direction for vertical thrust),
-// while the heading rate adjusts yaw. The input is shaped by acceleration and slew limits.
 void AC_AttitudeControl_Multi_6DoF::input_thrust_vector_rate_heading_rads(const Vector3f& thrust_vector, float heading_rate_rads, bool slew_yaw)
 {
+    if (_body_frame_active) {
+        if (use_thrust_dir() && is_negative(thrust_vector.z)) {
+            store_thrust_dir_ned(thrust_vector / -thrust_vector.z);
+        } else {
+            // Never fall back to legacy 321 attitude_from_thrust_vector(..., _ahrs.yaw)
+            store_thrust_dir_ned(Vector3f(0.0f, 0.0f, -1.0f));
+        }
+        run_body_frame_attitude(radians(roll_offset_deg), radians(_morph_pitch_deg), radians(_morph_pitch_rate_degs),
+                                false, 0.0f, heading_rate_rads, slew_yaw);
+        return;
+    }
+
     // 三维力方式：推力向量 (aN, aE, -g) 直接作为期望推力方向，姿态保持偏置角
     if (use_thrust_dir() && is_negative(thrust_vector.z)) {
         store_thrust_dir_ned(thrust_vector / -thrust_vector.z);
@@ -82,29 +120,30 @@ void AC_AttitudeControl_Multi_6DoF::input_thrust_vector_rate_heading_rads(const 
         return;
     }
 
-    // convert thrust vector to a roll and pitch angles
-    // this negates the advantage of using thrust vector control, but works just fine
     Vector3f angle_target = attitude_from_thrust_vector(thrust_vector, _ahrs.yaw).to_vector312();
-
     input_euler_angle_roll_pitch_euler_rate_yaw_rad(angle_target.x, angle_target.y, heading_rate_rads);
 }
 
-// Sets desired thrust vector and heading (in radians) with heading rate (in radians/s).
-// Used for advanced attitude control where thrust direction is separated from yaw orientation.
-// Heading slew is constrained based on configured limits.
 void AC_AttitudeControl_Multi_6DoF::input_thrust_vector_heading_rad(const Vector3f& thrust_vector, float heading_angle_rad, float heading_rate_rads)
 {
-    // 三维力方式，同上
+    if (_body_frame_active) {
+        if (use_thrust_dir() && is_negative(thrust_vector.z)) {
+            store_thrust_dir_ned(thrust_vector / -thrust_vector.z);
+        } else {
+            store_thrust_dir_ned(Vector3f(0.0f, 0.0f, -1.0f));
+        }
+        run_body_frame_attitude(radians(roll_offset_deg), radians(_morph_pitch_deg), radians(_morph_pitch_rate_degs),
+                                true, heading_angle_rad, heading_rate_rads, true);
+        return;
+    }
+
     if (use_thrust_dir() && is_negative(thrust_vector.z)) {
         store_thrust_dir_ned(thrust_vector / -thrust_vector.z);
         AC_AttitudeControl_Multi::input_euler_angle_roll_pitch_yaw_rad(wrap_PI(radians(roll_offset_deg)), wrap_PI(radians(pitch_offset_deg)), heading_angle_rad, true);
         return;
     }
 
-    // convert thrust vector to a roll and pitch angles
     Vector3f angle_target = attitude_from_thrust_vector(thrust_vector, _ahrs.yaw).to_vector312();
-
-    // note that we are throwing away heading rate here
     input_euler_angle_roll_pitch_yaw_rad(angle_target.x, angle_target.y, heading_angle_rad, true);
 }
 
@@ -117,8 +156,13 @@ void AC_AttitudeControl_Multi_6DoF::set_forward_lateral_rad(float &euler_pitch_a
         const float cz = MAX(cr * cp, 0.1f);
         const float x_h = -cr * sinf(euler_pitch_angle_rad) / cz;
         const float y_h = sinf(euler_roll_angle_rad) / cz;
-        const float cy = _ahrs.cos_yaw();
-        const float sy = _ahrs.sin_yaw();
+        float cy, sy;
+        if (_body_frame_active) {
+            _ahrs.get_heading_312_trig(cy, sy);
+        } else {
+            cy = _ahrs.cos_yaw();
+            sy = _ahrs.sin_yaw();
+        }
         store_thrust_dir_ned(Vector3f(x_h * cy - y_h * sy, x_h * sy + y_h * cy, -1.0f));
         euler_pitch_angle_rad = wrap_PI(radians(pitch_offset_deg));
         euler_roll_angle_rad = wrap_PI(radians(roll_offset_deg));
@@ -256,6 +300,209 @@ void AC_AttitudeControl_Multi_6DoF::input_rate_step_bf_roll_pitch_yaw_rads(float
     AC_AttitudeControl_Multi::input_rate_step_bf_roll_pitch_yaw_rads(roll_rate_step_bf_rads, pitch_rate_step_bf_rads, yaw_rate_step_bf_rads);
 }
 
+
+void AC_AttitudeControl_Multi_6DoF::set_body_frame_active(bool enable)
+{
+    if (enable != _body_frame_active) {
+        _body_frame_active = enable;
+        reset_target_and_rate(true);
+    }
+}
+
+Vector3f AC_AttitudeControl_Multi_6DoF::get_att_target_euler312_rad() const
+{
+    if (_body_frame_active) {
+        return Vector3f(_bf_roll_target_rad, _bf_pitch_target_rad, float(M22Route2::wrap_pi_d(_bf_state.yaw_target_unwrapped_rad)));
+    }
+    return _attitude_target.to_vector312();
+}
+
+float AC_AttitudeControl_Multi_6DoF::get_target_heading_312_rad() const
+{
+    if (_body_frame_active) {
+        return float(M22Route2::wrap_pi_d(_bf_state.yaw_target_unwrapped_rad));
+    }
+    return _attitude_target.to_vector312().z;
+}
+
+bool AC_AttitudeControl_Multi_6DoF::get_thrust_dir_ned(Vector3f &dir_ned) const
+{
+    if (!_body_frame_active) {
+        return false;
+    }
+    dir_ned = thrust_dir_active ? thrust_dir_ned : Vector3f(0.0f, 0.0f, -1.0f);
+    return true;
+}
+
+float AC_AttitudeControl_Multi_6DoF::get_throttle_boosted(float throttle_in)
+{
+    if (_body_frame_active && use_thrust_dir()) {
+        // Route-2: bypass cos_pitch*cos_roll inverted_factor (which zeroes throttle at 90 deg)
+        // and avoid double sec(alpha) amplification with M22 body-frame allocator k_tot = k_vert * d_len.
+        _angle_boost = 0.0f;
+        return throttle_in;
+    }
+    return AC_AttitudeControl_Multi::get_throttle_boosted(throttle_in);
+}
+
+void AC_AttitudeControl_Multi_6DoF::sync_bf_targets_from_att(const Quaternion &q_tgt, bool reset_rates)
+{
+    Matrix3f R_t;
+    q_tgt.rotation_matrix(R_t);
+    const Vector3f e312 = R_t.to_euler312();
+    _bf_roll_target_rad = constrain_float(e312.x, -radians(60.0f), radians(60.0f));
+    _bf_pitch_target_rad = e312.y;
+    _bf_state.reset(double(e312.z), fabsf(e312.x) >= M22Route2::ENTER_UPSET_RAD);
+    _attitude_target = q_tgt;
+    _attitude_target.to_euler(_euler_angle_target_rad);
+    if (reset_rates) {
+        _bf_roll_rate_rads = 0.0f;
+        _bf_pitch_rate_rads = 0.0f;
+        _ang_vel_target_rads.zero();
+        _ang_accel_target_rads.zero();
+        _euler_rate_target_rads.zero();
+    }
+}
+
+void AC_AttitudeControl_Multi_6DoF::relax_attitude_controllers()
+{
+    if (!_body_frame_active) {
+        AC_AttitudeControl_Multi::relax_attitude_controllers();
+        return;
+    }
+    const Vector3f gyro = get_latest_gyro();
+    Quaternion q_wb;
+    _ahrs.get_quat_body_to_ned(q_wb);
+    sync_bf_targets_from_att(q_wb, false);
+    _attitude_ang_error.initialise();
+    _ang_vel_target_rads = gyro;
+    Matrix3f Jinv;
+    if (M22Route2::j312_inv(_bf_roll_target_rad, _bf_pitch_target_rad, Jinv)) {
+        const Vector3f edot = Jinv * gyro;
+        _bf_roll_rate_rads = edot.x;
+        _bf_pitch_rate_rads = edot.y;
+        _euler_rate_target_rads = edot;
+    } else {
+        _bf_roll_rate_rads = 0.0f;
+        _bf_pitch_rate_rads = 0.0f;
+        _euler_rate_target_rads.zero();
+        _bf_state.in_upset = true;
+    }
+    _thrust_error_angle_rad = 0.0f;
+    get_rate_roll_pid().reset_filter();
+    get_rate_pitch_pid().reset_filter();
+    get_rate_yaw_pid().reset_filter();
+    reset_rate_controller_I_terms();
+    publish_ang_vel_body_rads(gyro);
+}
+
+void AC_AttitudeControl_Multi_6DoF::reset_target_and_rate(bool reset_rate)
+{
+    if (!_body_frame_active) {
+        AC_AttitudeControl_Multi::reset_target_and_rate(reset_rate);
+        return;
+    }
+    Quaternion q_wb;
+    _ahrs.get_quat_body_to_ned(q_wb);
+    sync_bf_targets_from_att(q_wb, reset_rate);
+    _attitude_ang_error.initialise();
+    publish_ang_vel_body_rads(_ang_vel_target_rads);
+}
+
+void AC_AttitudeControl_Multi_6DoF::reset_yaw_target_and_rate(bool reset_rate)
+{
+    if (!_body_frame_active) {
+        AC_AttitudeControl_Multi::reset_yaw_target_and_rate(reset_rate);
+        return;
+    }
+    const float psi_b = _ahrs.get_heading_312_rad();
+    _bf_state.yaw_target_unwrapped_rad += M22Route2::wrap_pi_d(double(psi_b) - _bf_state.yaw_target_unwrapped_rad);
+    Matrix3f R_t;
+    R_t.from_euler312(_bf_roll_target_rad, _bf_pitch_target_rad, psi_b);
+    _attitude_target.from_rotation_matrix(R_t);
+    _attitude_target.to_euler(_euler_angle_target_rad);
+    if (reset_rate) {
+        _euler_rate_target_rads.z = 0.0f;
+        _ang_accel_target_rads.z = 0.0f;
+        _ang_vel_target_rads = M22Route2::j312(_bf_roll_target_rad, _bf_pitch_target_rad) * Vector3f(_bf_roll_rate_rads, _bf_pitch_rate_rads, 0.0f);
+    }
+    publish_ang_vel_body_rads(_ang_vel_target_rads);
+}
+
+void AC_AttitudeControl_Multi_6DoF::inertial_frame_reset()
+{
+    if (!_body_frame_active) {
+        AC_AttitudeControl_Multi::inertial_frame_reset();
+        return;
+    }
+    Quaternion q_wb;
+    _ahrs.get_quat_body_to_ned(q_wb);
+    const Quaternion q_new = q_wb * _attitude_ang_error;
+    sync_bf_targets_from_att(q_new, false);
+    publish_ang_vel_body_rads(_ang_vel_target_rads);
+}
+
+void AC_AttitudeControl_Multi_6DoF::run_body_frame_attitude(
+    float roll_cmd_rad, float pitch_cmd_rad, float pitch_rate_ff_rads,
+    bool has_yaw_goal, float yaw_goal_rad, float yaw_rate_rads, bool slew_yaw)
+{
+    const float dt = MAX(_dt_s, 1.0e-4f);
+    const float acc_r = is_positive(get_accel_roll_max_radss()) ? get_accel_roll_max_radss() : radians(550.0f);
+    const float acc_p = is_positive(get_accel_pitch_max_radss()) ? get_accel_pitch_max_radss() : radians(550.0f);
+    const float acc_y = is_positive(get_accel_yaw_max_radss()) ? get_accel_yaw_max_radss() : radians(135.0f);
+    const float rmax_x = is_positive(get_ang_vel_roll_max_rads()) ? get_ang_vel_roll_max_rads() : radians(220.0f);
+    const float rmax_y = is_positive(get_ang_vel_pitch_max_rads()) ? get_ang_vel_pitch_max_rads() : radians(220.0f);
+    const float rmax_z = is_positive(get_ang_vel_yaw_max_rads()) ? get_ang_vel_yaw_max_rads() : radians(120.0f);
+
+    // 1. Shape 312 roll & pitch target smoothly (zero 321 singularity across +-180 deg pitch)
+    const float roll_des = constrain_float(roll_cmd_rad, -radians(60.0f), radians(60.0f));
+    const float pitch_des = constrain_float(pitch_cmd_rad, -radians(130.0f), radians(130.0f));
+    if (_rate_bf_ff_enabled) {
+        const float r_err = wrap_PI(roll_des - _bf_roll_target_rad);
+        _bf_roll_rate_rads = sqrt_controller(r_err, _p_angle_roll.kP(), 0.5f * acc_r, dt);
+        _bf_roll_rate_rads = constrain_float(_bf_roll_rate_rads, -rmax_x * 0.5f, rmax_x * 0.5f);
+        _bf_roll_target_rad = constrain_float(_bf_roll_target_rad + _bf_roll_rate_rads * dt, -radians(60.0f), radians(60.0f));
+
+        const float p_err = wrap_PI(pitch_des - _bf_pitch_target_rad);
+        const float p_corr = sqrt_controller(p_err, _p_angle_pitch.kP(), 0.5f * acc_p, dt);
+        _bf_pitch_rate_rads = constrain_float(pitch_rate_ff_rads + p_corr, -rmax_y * 0.6f, rmax_y * 0.6f);
+        _bf_pitch_target_rad = constrain_float(_bf_pitch_target_rad + _bf_pitch_rate_rads * dt, -radians(130.0f), radians(130.0f));
+    } else {
+        _bf_roll_target_rad = roll_des;
+        _bf_pitch_target_rad = pitch_des;
+        _bf_roll_rate_rads = 0.0f;
+        _bf_pitch_rate_rads = pitch_rate_ff_rads;
+    }
+
+    // 2. Execute single-mode hysteresis 312-Lyapunov / isotropic SO(3) outer loop (M22Route2::body_outer_step)
+    M22Route2::OuterLoopConfig cfg {};
+    cfg.kp_roll = _p_angle_roll.kP();
+    cfg.kp_pitch = _p_angle_pitch.kP();
+    cfg.kp_yaw = _p_angle_yaw.kP();
+    cfg.accel_roll_max_radss = 0.5f * acc_r;
+    cfg.accel_pitch_max_radss = 0.5f * acc_p;
+    cfg.accel_yaw_max_radss = 0.5f * acc_y;
+    cfg.yaw_slew_max_rads = slew_yaw ? MAX(get_slew_yaw_max_rads(), radians(30.0f)) : rmax_z;
+    cfg.yaw_err_max_rad = AC_ATTITUDE_YAW_MAX_ERROR_ANGLE_RAD;
+    cfg.rate_max_rads = Vector3f(rmax_x, rmax_y, rmax_z);
+
+    Quaternion q_wb;
+    _ahrs.get_quat_body_to_ned(q_wb);
+    const M22Route2::OuterLoopOutput out = M22Route2::body_outer_step(
+        q_wb,
+        _bf_roll_target_rad, _bf_pitch_target_rad,
+        _bf_roll_rate_rads, _bf_pitch_rate_rads, yaw_rate_rads,
+        dt, has_yaw_goal, double(yaw_goal_rad),
+        true, cfg, _bf_state);
+
+    _attitude_target = out.att_target;
+    _attitude_target.to_euler(_euler_angle_target_rad); // 321 compatibility mirror only
+    _attitude_ang_error = out.att_ang_error;
+    _thrust_error_angle_rad = out.tilt_err_rad;
+    _ang_vel_target_rads = out.omega_cmd_body_rads;
+    _euler_rate_target_rads = out.td_eff_rads;
+    publish_ang_vel_body_rads(_ang_vel_target_rads);
+}
 
 AC_AttitudeControl_Multi_6DoF *AC_AttitudeControl_Multi_6DoF::_singleton = nullptr;
 

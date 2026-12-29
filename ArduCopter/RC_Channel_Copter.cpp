@@ -873,6 +873,11 @@ void Copter::AHRSTrimming::auto_run()
     float roll_trim_adjustment_rad = copter.attitude_control->get_att_target_euler_rad().x / 20.0f;
 
     // calculate pitch trim adjustment, divisor set subjectively to give same "feel" as previous RC input method
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    if (copter.tritilt_body_frame_active() && fabsf(copter._tritilt.pitch_off_deg) > 5.0f) {
+        return;
+    }
+#endif
     float pitch_trim_adjustment_rad = copter.attitude_control->get_att_target_euler_rad().y / 20.0f;
 
     // add trim to ahrs object, but do not save to permanent storage:

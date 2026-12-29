@@ -36,10 +36,39 @@ void Copter::tritilt_update_frame_latch()
             if (ahrs_view != nullptr) {
                 ahrs_view->set_pitch_trim(0.0f);
             }
+#if AP_M22_FORCE_SENSOR_ENABLED
+            force_sensor.reset_lpf();
+#endif
             attitude_control->reset_target_and_rate(true);
         }
-        // P1-V3-7: propagate atomically to AP_AHRS and all NavEKF3 cores
+        // P1-V3-7: propagate atomically to AP_AHRS, NavEKF3, and 6DoF attitude controller
         ahrs.set_body_frame_euler312_only(_tritilt.body_frame_active);
+        AC_AttitudeControl_Multi_6DoF *att6 = AC_AttitudeControl_Multi_6DoF::get_singleton();
+        if (att6 != nullptr) {
+            att6->set_body_frame_active(_tritilt.body_frame_active);
+        }
+    }
+}
+
+bool Copter::tritilt_mode_allowed_body_frame(Mode::Number mode) const
+{
+    switch (mode) {
+    case Mode::Number::STABILIZE:
+    case Mode::Number::ALT_HOLD:
+    case Mode::Number::LOITER:
+    case Mode::Number::GUIDED:
+    case Mode::Number::RTL:
+    case Mode::Number::LAND:
+    case Mode::Number::BRAKE:
+#if MODE_TILTPOS_ENABLED
+    case Mode::Number::TILTPOS:
+#endif
+#if MODE_TILTCONTACT_ENABLED
+    case Mode::Number::TILTCONTACT:
+#endif
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -320,30 +349,40 @@ void Copter::tritilt_update()
     }
 
     // -----------------------------------------------------------------------
-    // Write to INS and compass
+    // Write to INS/compass (legacy) OR pass morph pitch to 6DoF body-frame controller
     // -----------------------------------------------------------------------
-    AP::ins().set_imu_pitch_rot_rate_deg_per_sec(pitch_rate);
-    AP::ins().set_imu_pitch_rot_deg(pitch_off_deg);
-    AP::compass().set_imu_pitch_rot_deg(pitch_off_deg);
-
-    // Keep the EKF bias estimates attached to the physical IMU (TTLT_BIAS_ROT)
-#if AP_AHRS_NAVEKF3_ENABLED
-    if (_tritilt.bias_rot.get() != 0) {
-        const float dtheta_deg = pitch_off_deg - _tritilt.bias_rot_prev_deg;
-        if (!is_zero(dtheta_deg)) {
-            ahrs.ekf3.EKF3.rotateBiasStatesPitch(radians(dtheta_deg));
+    if (_tritilt.body_frame_active) {
+        // Route-2: ZERO virtual rotation on IMU, compass, bias states, or ahrs_view
+        AP::ins().set_imu_pitch_rot_rate_deg_per_sec(0.0f);
+        AP::ins().set_imu_pitch_rot_deg(0.0f);
+        AP::compass().set_imu_pitch_rot_deg(0.0f);
+        _tritilt.bias_rot_prev_deg = 0.0f;
+        if (AC_AttitudeControl_Multi_6DoF *att6_bf = AC_AttitudeControl_Multi_6DoF::get_singleton()) {
+            att6_bf->set_body_frame_active(true);
+            att6_bf->set_morph_pitch_deg_rate(pitch_off_deg, pitch_rate);
         }
-    }
+    } else {
+        AP::ins().set_imu_pitch_rot_rate_deg_per_sec(pitch_rate);
+        AP::ins().set_imu_pitch_rot_deg(pitch_off_deg);
+        AP::compass().set_imu_pitch_rot_deg(pitch_off_deg);
+#if AP_AHRS_NAVEKF3_ENABLED
+        if (_tritilt.bias_rot.get() != 0) {
+            const float dtheta_deg = pitch_off_deg - _tritilt.bias_rot_prev_deg;
+            if (!is_zero(dtheta_deg)) {
+                ahrs.ekf3.EKF3.rotateBiasStatesPitch(radians(dtheta_deg));
+            }
+        }
 #endif
-    _tritilt.bias_rot_prev_deg = pitch_off_deg;
+        _tritilt.bias_rot_prev_deg = pitch_off_deg;
+    }
 
     // -----------------------------------------------------------------------
-    // Logging (TTLT)
+    // Logging (TTLT + M22B)
     // -----------------------------------------------------------------------
 #if HAL_LOGGING_ENABLED
     {
         const float pit_virt = AP::ins().get_imu_pitch_rot_deg();
-        const float pit_ahrs = degrees(ahrs.get_pitch());
+        const float pit_ahrs = _tritilt.body_frame_active ? degrees(ahrs.get_euler312_rad().y) : degrees(ahrs.get_pitch());
         Log_Write_TriTilt(pitch_off_deg, pit_virt, pit_ahrs,
                           pit_ahrs + pit_virt,
                           pitch_rate,
@@ -368,7 +407,9 @@ void Copter::tritilt_update()
     if (now_ms - _tritilt.named_float_send_ms >= 200U) {
         _tritilt.named_float_send_ms = now_ms;
         pitoff_fast_send_ms = now_ms;
-        const float pit_true = degrees(ahrs.get_pitch()) + AP::ins().get_imu_pitch_rot_deg();
+        const float pit_true = _tritilt.body_frame_active
+            ? degrees(ahrs.get_euler312_rad().y)
+            : (degrees(ahrs.get_pitch()) + AP::ins().get_imu_pitch_rot_deg());
         gcs().send_named_float("PitOff",  pitch_off_deg);
         gcs().send_named_float("PitTrue", pit_true);
         gcs().send_named_float("RTZCh",   return_zero_is_low ? 0.0f : 1.0f);

@@ -49,9 +49,57 @@ bool AP_Arming_Copter::run_pre_arm_checks(bool display_failure)
     }
 
 #if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    copter.tritilt_update_frame_latch();
     if (copter.tritilt_lidar_cal_locked()) {
         check_failed(display_failure, "LiDAR calibration active");
         passed = false;
+    }
+    if (copter.tritilt_body_frame_active()) {
+        if (!copter.tritilt_mode_allowed_body_frame(copter.flightmode->mode_number())) {
+            check_failed(display_failure, "M22 body-frame: mode not supported");
+            passed = false;
+        }
+        if (copter._tritilt.fstrate_compiled && copter._tritilt.fstrate_latched != 0) {
+            check_failed(display_failure, "M22 body-frame requires FSTRATE_ENABLE=0");
+            passed = false;
+        }
+        if (!is_zero(AP::ins().get_imu_pitch_rot_deg()) ||
+            !is_zero(AP::compass().get_imu_pitch_rot_deg()) ||
+            (copter.ahrs_view != nullptr && !is_zero(copter.ahrs_view->get_pitch_trim()))) {
+            check_failed(display_failure, "M22 body-frame: residual virtual rotation");
+            passed = false;
+        }
+        if (fabsf(copter._tritilt.pitch_off_deg) >= 5.0f) {
+            check_failed(display_failure, "M22 body-frame: pitch_off >= 5 deg");
+            passed = false;
+        }
+        if (copter.attitude_control->get_rate_yaw_pid().kP() > 0.15f) {
+            check_failed(display_failure, "M22 body-frame: ATC_RAT_YAW_P > 0.15");
+            passed = false;
+        }
+#if HAL_VISUALODOM_ENABLED
+        const uint32_t now_ms = AP_HAL::millis();
+        for (uint8_t inst = 0; inst < 2; inst++) {
+            AP_VisualOdom *vo = AP::visualodom(inst);
+            if (vo == nullptr || !vo->enabled()) {
+                continue;
+            }
+            bool in_any_src = copter.ahrs.ext_nav_active(inst);
+            for (uint8_t s = 0; s < 3; s++) {
+                in_any_src = in_any_src || copter.ahrs.ext_nav_in_source_set(s, inst);
+            }
+            if (in_any_src && !vo->get_pos_offset().is_zero()) {
+                check_failed(display_failure, "M22 body-frame: VISO/LIO2 POS offset must be 0");
+                passed = false;
+            }
+            if (copter.ahrs.ext_nav_active(inst)) {
+                if (!vo->body_odom_healthy_continuous(now_ms, 1000U, 300U)) {
+                    check_failed(display_failure, "M22 body-frame: need >=1s ODOMETRY(#331)");
+                    passed = false;
+                }
+            }
+        }
+#endif
     }
 #endif
 
@@ -604,7 +652,10 @@ bool AP_Arming_Copter::arm_checks(AP_Arming::Method method)
 
     // check lean angle
     if (check_enabled(Check::INS)) {
-        if (acosf(ahrs.cos_roll()*ahrs.cos_pitch()) > copter.attitude_control->lean_angle_max_rad()) {
+        const float arm_lean_rad = copter.attitude_control->is_body_frame_tilt_active()
+            ? norm(ahrs.get_euler312_rad().x, ahrs.get_euler312_rad().y)
+            : acosf(ahrs.cos_roll()*ahrs.cos_pitch());
+        if (arm_lean_rad > copter.attitude_control->lean_angle_max_rad()) {
             check_failed(Check::INS, true, "Leaning");
             return false;
         }
@@ -726,7 +777,9 @@ bool AP_Arming_Copter::arm(const AP_Arming::Method method, const bool do_arming_
 
     auto &ahrs = AP::ahrs();
 
-    copter.initial_armed_bearing_rad = ahrs.get_yaw_rad();
+    copter.initial_armed_bearing_rad = copter.attitude_control->is_body_frame_tilt_active()
+        ? ahrs.get_heading_312_rad()
+        : ahrs.get_yaw_rad();
 
     if (!ahrs.home_is_set()) {
         // Reset EKF altitude if home hasn't been set yet (we use EKF altitude as substitute for alt above home)

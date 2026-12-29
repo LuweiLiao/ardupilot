@@ -24,6 +24,7 @@ public:
 
     // read replies, update body-X specific force filter, and send next request (100 Hz)
     void update();
+    void reset_lpf() { _acc_bx_lpf.reset(0.0f); _acc_bz_lpf.reset(0.0f); _acc_bx_init = false; }
 
     // true if a serial port is assigned to SERIALn_PROTOCOL = 51
     bool configured() const { return _uart != nullptr; }

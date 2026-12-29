@@ -144,7 +144,7 @@ public:
 
     // rate loop visible functions
     // Ensure attitude controller have zero errors to relax rate controller output
-    void relax_attitude_controllers();
+    virtual void relax_attitude_controllers();
 
     // Used by child class AC_AttitudeControl_TS to change behaviour for tailsitter quadplanes
     virtual void relax_attitude_controllers(bool exclude_pitch) { relax_attitude_controllers(); }
@@ -168,13 +168,21 @@ public:
 
     // Sets the attitude and angular rate targets to the current vehicle state.
     // If reset_rate is false, only the attitude target is reset and current rate targets are preserved.
-    void reset_target_and_rate(bool reset_rate = true);
+    virtual void reset_target_and_rate(bool reset_rate = true);
 
     // Sets the yaw angle target to the vehicle's current heading. Optionally resets yaw rate to zero.
-    void reset_yaw_target_and_rate(bool reset_rate = true);
+    virtual void reset_yaw_target_and_rate(bool reset_rate = true);
 
     // handle reset of attitude from EKF since the last iteration
-    void inertial_frame_reset();
+    virtual void inertial_frame_reset();
+
+    // M22 Route-2 explicit body-frame 312/thrust-direction interfaces (never alters get_att_target_euler_rad 321 contract)
+    virtual bool is_body_frame_tilt_active() const { return false; }
+    virtual Vector3f get_att_target_euler312_rad() const { return _attitude_target.to_vector312(); }
+    virtual float get_target_heading_312_rad() const { return _attitude_target.to_vector312().z; }
+    virtual bool get_thrust_dir_ned(Vector3f &dir_ned) const { return false; }
+    virtual float get_thrust_angle_rad() const { return _thrust_angle_rad; }
+    virtual bool is_body_frame_in_upset() const { return false; }
 
     // Commands a body-frame roll angle (in centidegrees), an euler pitch angle (in centidegrees), and a yaw rate (in centidegrees/s).
     // See input_euler_rate_yaw_euler_angle_pitch_bf_roll_rad() for full details.

@@ -62,8 +62,10 @@ void Copter::crash_check()
         return;
     }
 
-    // check for lean angle over 15 degrees
-    const float lean_angle_deg = degrees(acosf(ahrs.cos_roll()*ahrs.cos_pitch()));
+    // check for lean angle over 15 degrees (in body-frame tilt mode use true thrust/tilt error angle)
+    const float lean_angle_deg = attitude_control->is_body_frame_tilt_active()
+        ? degrees(MAX(attitude_control->get_thrust_angle_rad(), attitude_control->get_att_error_angle_deg() * DEG_TO_RAD))
+        : degrees(acosf(ahrs.cos_roll()*ahrs.cos_pitch()));
     if (lean_angle_deg <= CRASH_CHECK_ANGLE_MIN_DEG) {
         crash_counter = 0;
         return;
@@ -124,8 +126,10 @@ void Copter::thrust_loss_check()
 
     // check for desired angle over 15 degrees
     // todo: add thrust angle to AC_AttitudeControl
-    const Vector3f& angle_target_rad = attitude_control->get_att_target_euler_rad();
-    if (angle_target_rad.xy().length_squared() > sq(THRUST_LOSS_CHECK_ANGLE_DEVIATION_RAD)) {
+    const bool high_thrust_tilt = attitude_control->is_body_frame_tilt_active()
+        ? (attitude_control->get_thrust_angle_rad() > THRUST_LOSS_CHECK_ANGLE_DEVIATION_RAD)
+        : (attitude_control->get_att_target_euler_rad().xy().length_squared() > sq(THRUST_LOSS_CHECK_ANGLE_DEVIATION_RAD));
+    if (high_thrust_tilt) {
         thrust_loss_counter = 0;
         return;
     }
