@@ -368,4 +368,48 @@ inline PlaneEvalOut evaluate_plane_limits(const UnpackedShield &sh,
     return out;
 }
 
+// Direct 3-iteration Dykstra half-space projection on NED acceleration only (n_k . a <= a_lim[k])
+// for active non-exempt planes so final post-feedforward acceleration strictly obeys a_max (Confirm-D P1-05).
+inline bool project_accel_only_dykstra(Vector3f &a_ned,
+                                       const ShieldPlane planes[4],
+                                       uint8_t num_planes,
+                                       const bool active_mask[4],
+                                       const float a_lim[4])
+{
+    const uint8_t npl = MIN(num_planes, uint8_t(4));
+    bool clamped = false;
+    Vector3f da[4]{};
+    for (uint8_t iter = 0; iter < 3; iter++) {
+        for (uint8_t k = 0; k < npl; k++) {
+            if (!planes[k].valid || !active_mask[k]) {
+                continue;
+            }
+            const Vector3f &n = planes[k].n_ned;
+            const Vector3f y = a_ned + da[k];
+            const float exc = (y * n) - a_lim[k];
+            if (exc > 0.0f) {
+                a_ned = y - n * exc;
+                da[k] = y - a_ned;
+                clamped = true;
+            } else {
+                a_ned = y;
+                da[k].zero();
+            }
+        }
+    }
+    // Reverse-order final sweep guarantees planes[0] (closest obstacle) has strict top priority!
+    for (int k = int(npl) - 1; k >= 0; k--) {
+        if (!planes[k].valid || !active_mask[k]) {
+            continue;
+        }
+        const Vector3f &n = planes[k].n_ned;
+        const float exc = (a_ned * n) - a_lim[k];
+        if (exc > 0.0f) {
+            a_ned -= n * exc;
+            clamped = true;
+        }
+    }
+    return clamped;
+}
+
 }  // namespace M22ShieldMath

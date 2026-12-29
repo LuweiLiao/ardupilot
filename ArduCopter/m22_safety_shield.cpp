@@ -92,19 +92,23 @@ bool M22SafetyShield::handle_shield_wire(uint8_t sysid, uint8_t compid, const ui
             return false;
         }
     }
-    // Enforce monotonic obs_stamp_ms & cross-check against FCU clock when T1 sync is claimed (Final-B P0-N2)
+    // Enforce monotonic non-zero obs_stamp_ms & cross-check against FCU clock when T1 sync is claimed (Final-B P0-N2 / Confirm-D)
     const bool sync_ok = (u.flags & M22ShieldMath::FLAG_FCU_SYNC_OK) != 0U;
-    if (sync_ok && u.obs_stamp_ms != 0U) {
-        if (_has_obs_stamp && int32_t(u.obs_stamp_ms - _last_obs_stamp_ms) < 0) {
-            _rx_drop_count++;
-            return false;
-        }
-        const int32_t obs_skew_ms = int32_t(now_ms - u.obs_stamp_ms);
-        if (obs_skew_ms > 250 || obs_skew_ms < -50) {
+    if (sync_ok) {
+        if (u.obs_stamp_ms == 0U) {
             u.flags = uint16_t(u.flags & ~M22ShieldMath::FLAG_GUARD_OK);
+        } else {
+            if (_has_obs_stamp && int32_t(u.obs_stamp_ms - _last_obs_stamp_ms) < 0) {
+                _rx_drop_count++;
+                return false;
+            }
+            const int32_t obs_skew_ms = int32_t(now_ms - u.obs_stamp_ms);
+            if (obs_skew_ms > 250 || obs_skew_ms < -50) {
+                u.flags = uint16_t(u.flags & ~M22ShieldMath::FLAG_GUARD_OK);
+            }
+            _has_obs_stamp = true;
+            _last_obs_stamp_ms = u.obs_stamp_ms;
         }
-        _has_obs_stamp = true;
-        _last_obs_stamp_ms = u.obs_stamp_ms;
     }
     if (!sync_ok || u.age_ms > 250U) {
         u.flags = uint16_t(u.flags & ~M22ShieldMath::FLAG_GUARD_OK);
@@ -296,8 +300,19 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
         act.min_clear_m = ev.min_clear_m;
         _last_min_clear_m = ev.min_clear_m;
 
+        for (uint8_t k = 0; k < 4; k++) {
+            _last_plane_active[k] = (k < _sh.num_planes && _sh.planes[k].valid && !ev.exempt[k]) &&
+                                    ((v_ned * _sh.planes[k].n_ned) >= ev.v_max[k] - 0.05f || ev.v_max[k] <= 0.05f);
+        }
         const bool proj_clamped = M22ShieldMath::project_vel_accel_dykstra(
             v_ned, a_ned, _sh.planes, _sh.num_planes, ev.v_max, ev.a_max);
+        if (proj_clamped) {
+            for (uint8_t k = 0; k < _sh.num_planes && k < 4; k++) {
+                if (_sh.planes[k].valid && !ev.exempt[k] && (v_ned * _sh.planes[k].n_ned) >= ev.v_max[k] - 0.05f) {
+                    _last_plane_active[k] = true;
+                }
+            }
+        }
         act.clamped = proj_clamped;
         _last_clamped = proj_clamped;
         _last_ev = ev;
@@ -359,27 +374,22 @@ void M22SafetyShield::clamp_final_accel_ned(Vector3f &accel_ned, float &ff_d_mss
         return;
     }
     Vector3f a_tot(accel_ned.x, accel_ned.y, accel_ned.z + ff_d_mss);
-    Vector3f v_dummy(0.0f, 0.0f, 0.0f);
     if (_last_ev_guard_lost) {
         const float ax = a_tot * _last_ev_xT_ned;
         if (ax > 0.0f) {
             a_tot -= _last_ev_xT_ned * ax;
         }
     } else if (_has_rx && _sh.num_planes > 0) {
-        float v_big[4]{};
+        bool active_mask[4]{};
         float a_lim[4]{};
         for (uint8_t k = 0; k < 4; k++) {
-            v_big[k] = 100.0f;
             // In CONTACT (no hard intrusion), exempt planes aligned with xT so intentional contact force ff passes
-            if (_last_ev.exempt[k] ||
-                (_last_ev_in_contact && !_last_ev.hard_intrusion && _sh.planes[k].valid &&
-                 fabsf(_sh.planes[k].n_ned * _last_ev_xT_ned) > 0.35f)) {
-                a_lim[k] = 100.0f;
-            } else {
-                a_lim[k] = _last_ev.a_max[k];
-            }
+            const bool contact_exempt = _last_ev_in_contact && !_last_ev.hard_intrusion && _sh.planes[k].valid &&
+                                        fabsf(_sh.planes[k].n_ned * _last_ev_xT_ned) > 0.35f;
+            active_mask[k] = _last_plane_active[k] && !_last_ev.exempt[k] && !contact_exempt;
+            a_lim[k] = _last_ev.a_max[k];
         }
-        (void)M22ShieldMath::project_vel_accel_dykstra(v_dummy, a_tot, _sh.planes, _sh.num_planes, v_big, a_lim);
+        (void)M22ShieldMath::project_accel_only_dykstra(a_tot, _sh.planes, _sh.num_planes, active_mask, a_lim);
     }
     accel_ned.x = a_tot.x;
     accel_ned.y = a_tot.y;

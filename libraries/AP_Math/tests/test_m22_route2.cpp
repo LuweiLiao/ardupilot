@@ -629,6 +629,48 @@ TEST(M22Route2, T22_EnvelopeDisturbanceMargin)
     EXPECT_GT(sig_ok, 0.05f);
     // Severely sagged battery (comp_gain=1.42 at hover 0.61 -> surge exceeds 0.98) MUST be rejected!
     EXPECT_FALSE(body_envelope_check(g, nullptr, 0.61f, 1.42f));
+    // Explicitly verify BOTH -0.15 and +0.15 yaw disturbances at 90 deg + 12% surge (Confirm-A)
+    Matrix3f R90;
+    R90.from_euler312(0.0f, radians(90.0f), 0.0f);
+    const Vector3f d_B90 = R90.mul_transpose(Vector3f(0.0f, 0.0f, -1.0f));
+    Vector3f t2p(0.0f, 1.0f, 0.0f);
+    float ap[2]{ 0.0f, 0.0f };
+    for (float yd : { -0.15f, 0.15f }) {
+        bool t2v = false, apv = false;
+        const auto r = solve_body_wrench(g, d_B90, 0.61f * 1.12f, 1.0f, 1.0f, 0.85f,
+                                         Vector3f(0.0f, 0.0f, yd), 0.2f, t2p, t2v, ap, apv);
+        EXPECT_TRUE(r.ok);
+        EXPECT_FALSE(r.roll_joint_sat);
+        for (uint8_t m = 0; m < 4; m++) {
+            EXPECT_LE(r.thrust[m], 0.98f);
+        }
+        EXPECT_LE(fabsf(r.thrust[4]), 0.98f);
+    }
+}
+
+TEST(M22Route2, T23_FinalAccelHalfSpaceClamp)
+{
+    using namespace M22ShieldMath;
+    ShieldPlane planes[4]{};
+    planes[0].n_ned = Vector3f(1.0f, 0.0f, 0.0f);
+    planes[0].d_margin_m = 0.35f;
+    planes[0].valid = true;
+    planes[1].n_ned = Vector3f(0.0f, 0.0f, -1.0f);
+    planes[1].d_margin_m = 0.40f;
+    planes[1].valid = true;
+
+    bool active[4]{ true, true, false, false };
+    float a_lim[4]{ 0.0f, -0.5f, 100.0f, 100.0f };
+    Vector3f a_tot(3.0f, 0.5f, -2.0f); // Violates both plane 0 (+3.0 > 0) and plane 1 (+2.0 > -0.5)!
+    EXPECT_TRUE(project_accel_only_dykstra(a_tot, planes, 2, active, a_lim));
+    EXPECT_LE(a_tot * planes[0].n_ned, 1.0e-5f);
+    EXPECT_LE(a_tot * planes[1].n_ned, -0.5f + 1.0e-5f);
+    EXPECT_NEAR(a_tot.y, 0.5f, 1.0e-5f); // tangential axis preserved!
+    // Inactive plane must NOT be clamped
+    bool active_none[4]{ false, false, false, false };
+    Vector3f a_free(3.0f, 0.5f, -2.0f);
+    EXPECT_FALSE(project_accel_only_dykstra(a_free, planes, 2, active_none, a_lim));
+    EXPECT_FLOAT_EQ(a_free.x, 3.0f);
 }
 
 AP_GTEST_MAIN()

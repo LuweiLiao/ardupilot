@@ -79,6 +79,7 @@ private:
     bool _last_ev_valid{false};
     bool _last_ev_guard_lost{false};
     bool _last_ev_in_contact{false};
+    bool _last_plane_active[4]{};
     Vector3f _last_ev_xT_ned{};
     M22ShieldMath::PlaneEvalOut _last_ev{};
 
