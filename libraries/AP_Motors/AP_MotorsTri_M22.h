@@ -121,6 +121,8 @@ public:
 #endif
     uint32_t get_motor_mask() override;
     bool get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_mask) const override;
+    Vector3f get_achieved_rpy_b0_scale() const override;
+    float get_alloc_spin_scale() const;
     bool arming_checks(size_t buflen, char *buffer) const override;
 
     static const struct AP_Param::GroupInfo var_info[];
@@ -246,6 +248,8 @@ private:
         float k_x;
         float k_y;
         float k_z;
+        float k_x_ref;
+        float k_z_ref;
         float pitch_jff;
         float pitch_vff;
         float k_tot;

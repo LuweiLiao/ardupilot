@@ -81,11 +81,27 @@ void Copter::tritilt_update()
     tritilt_update_frame_latch();
     using State = TriTiltState::State;
 
-    // Early exit: only run for the M22 frame with tilt enabled
+    // Early exit if not M22 frame
     const auto ft = (AP_Motors::motor_frame_type)g.frame_type.get();
     if ((AP_Motors::motor_frame_class)g2.frame_class.get() != AP_Motors::MOTOR_FRAME_TRI ||
-        ft != AP_Motors::MOTOR_FRAME_TYPE_TRI_M22 ||
-        !motors->get_tilt_enable()) {
+        ft != AP_Motors::MOTOR_FRAME_TYPE_TRI_M22) {
+        return;
+    }
+
+    // Always broadcast M22Frm (including to UNICAST/NO_FORWARD companion links, R1-C P0-2)
+    // and run LIO2 failover even if TTLT_ENABLE=0!
+    {
+        const uint32_t now_ms_early = AP_HAL::millis();
+        tritilt_update_lio2_failover(now_ms_early);
+        const int8_t cur_frm = _tritilt.body_frame_active ? 1 : 0;
+        if (cur_frm != _tritilt.last_frame_sent || (now_ms_early - _tritilt.frame_float_send_ms >= 1000U)) {
+            _tritilt.last_frame_sent = cur_frm;
+            _tritilt.frame_float_send_ms = now_ms_early;
+            gcs().send_named_float_all_active("M22Frm", static_cast<float>(cur_frm));
+        }
+    }
+
+    if (!motors->get_tilt_enable()) {
         return;
     }
 
@@ -409,10 +425,7 @@ void Copter::tritilt_update()
     }
 #endif
 
-    // -----------------------------------------------------------------------
-    // Automatic failover: SRC1 (LIO2) -> SRC2 (MoCap/VISO) on LIO2 anomaly
-    // -----------------------------------------------------------------------
-    tritilt_update_lio2_failover(now_ms);
+    // (tritilt_update_lio2_failover and M22Frm now run at top of tritilt_update before TTLT_ENABLE check)
 
     // -----------------------------------------------------------------------
     // MAVLink telemetry: PitOff / PitTrue / RTZCh at 5 Hz (PitOff boosted to 20 Hz while tilting)
@@ -441,12 +454,7 @@ void Copter::tritilt_update()
             _tritilt.ekf_src_send_ms = now_ms;
             gcs().send_named_float("M22EkfSrc", static_cast<float>(ekf_mask));
         }
-        const int8_t cur_frm = _tritilt.body_frame_active ? 1 : 0;
-        if (cur_frm != _tritilt.last_frame_sent || (now_ms - _tritilt.frame_float_send_ms >= 1000U)) {
-            _tritilt.last_frame_sent = cur_frm;
-            _tritilt.frame_float_send_ms = now_ms;
-            gcs().send_named_float("M22Frm", static_cast<float>(cur_frm));
-        }
+        // M22Frm emitted unconditionally at top of tritilt_update() via send_named_float_all_active()
     }
 
 

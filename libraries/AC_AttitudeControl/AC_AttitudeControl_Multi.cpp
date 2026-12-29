@@ -494,19 +494,24 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
     const bool leso_active = !reset_req && !grounded && has_achieved && _motors.armed() &&
                              (_motors.get_spool_state() == AP_Motors::SpoolState::THROTTLE_UNLIMITED);
 
+    const Vector3f b0_sc = _motors.get_achieved_rpy_b0_scale();
+    const Vector3f u_eso_in(u_eff_prev.x * b0_sc.x, u_eff_prev.y * b0_sc.y, u_eff_prev.z * b0_sc.z);
     float u_eso_r = 0.0f;
     float u_eso_p = 0.0f;
     float u_eso_y = 0.0f;
     if (leso_active && _rate_modifiers.leso_relax) {
         const float tc = _rate_modifiers.leso_relax_tc;
-        u_eso_r = _leso_roll.relax(gyro_rads.x, u_eff_prev.x, dt, tc);
-        u_eso_p = _leso_pitch.relax(gyro_rads.y, u_eff_prev.y, dt, tc);
-        u_eso_y = _leso_yaw.relax(gyro_rads.z, u_eff_prev.z, dt, tc);
+        u_eso_r = _leso_roll.relax(gyro_rads.x, u_eso_in.x, dt, tc);
+        u_eso_p = _leso_pitch.relax(gyro_rads.y, u_eso_in.y, dt, tc);
+        u_eso_y = _leso_yaw.relax(gyro_rads.z, u_eso_in.z, dt, tc);
     } else {
-        u_eso_r = _leso_roll.update(gyro_rads.x, u_eff_prev.x, dt, leso_active, (sat_mask & (1U << 0)) != 0);
-        u_eso_p = _leso_pitch.update(gyro_rads.y, u_eff_prev.y, dt, leso_active, (sat_mask & (1U << 1)) != 0);
-        u_eso_y = _leso_yaw.update(gyro_rads.z, u_eff_prev.z, dt, leso_active, (sat_mask & (1U << 2)) != 0);
+        u_eso_r = _leso_roll.update(gyro_rads.x, u_eso_in.x, dt, leso_active, (sat_mask & (1U << 0)) != 0);
+        u_eso_p = _leso_pitch.update(gyro_rads.y, u_eso_in.y, dt, leso_active, (sat_mask & (1U << 1)) != 0);
+        u_eso_y = _leso_yaw.update(gyro_rads.z, u_eso_in.z, dt, leso_active, (sat_mask & (1U << 2)) != 0);
     }
+    if (is_positive(b0_sc.x) && fabsf(b0_sc.x - 1.0f) > 1.0e-5f) { u_eso_r = constrain_float(u_eso_r / b0_sc.x, -0.45f, 0.45f); }
+    if (is_positive(b0_sc.y) && fabsf(b0_sc.y - 1.0f) > 1.0e-5f) { u_eso_p = constrain_float(u_eso_p / b0_sc.y, -0.45f, 0.45f); }
+    if (is_positive(b0_sc.z) && fabsf(b0_sc.z - 1.0f) > 1.0e-5f) { u_eso_y = constrain_float(u_eso_y / b0_sc.z, -0.45f, 0.45f); }
 
     const float u_pid_r = get_rate_roll_pid().update_all(ang_vel_body.x, gyro_rads.x,  dt, _motors.limit.roll, pd_scale.x, _rate_modifiers.i_scale.x) + _rate_modifiers.actuator_sysid.x;
     _motors.set_roll(u_pid_r + u_eso_r);

@@ -101,10 +101,10 @@ public:
     // it will roll and pitch to move, its also possible to enable only forward or lateral to suit the vehicle configuration.
     // by default the vehicle is full 6DoF, these can be set in flight via scripting
     void set_forward_enable(bool b) {
-        forward_enable = b;
+        forward_enable = _body_frame_active ? true : b;
     }
     void set_lateral_enable(bool b) {
-        lateral_enable = b;
+        lateral_enable = _body_frame_active ? true : b;
     }
 
     // 三维力方式：电机支持（MOT_ALC_EN=1 且 MOT_ALC_F3D=1）且前向、侧向都打开时使用

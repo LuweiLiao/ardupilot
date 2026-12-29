@@ -285,6 +285,30 @@ bool ModeRTL::run_wp_controllers()
 //      called by rtl_run at 100hz or more
 void ModeRTL::climb_return_run()
 {
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    // Hold position & zero climb until large body tilt levels back near 0 deg (R1-D P1-4)
+    if (copter.tritilt_level_before_landing()) {
+        if (is_disarmed_or_landed()) {
+            make_safe_ground_handling();
+            return;
+        }
+        motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
+        if (!pos_control->NE_is_active()) {
+            pos_control->NE_init_controller();
+        }
+        if (!pos_control->D_is_active()) {
+            pos_control->D_init_controller();
+        }
+        Vector2f vel_zero;
+        Vector2f accel_zero;
+        pos_control->input_vel_accel_NE_m(vel_zero, accel_zero);
+        pos_control->NE_update_controller();
+        pos_control->D_set_pos_target_from_climb_rate_ms(0.0f);
+        pos_control->D_update_controller();
+        attitude_control->input_thrust_vector_heading(pos_control->get_thrust_vector(), auto_yaw.get_heading());
+        return;
+    }
+#endif
     if (!run_wp_controllers()) {
         return;
     }
@@ -318,7 +342,9 @@ void ModeRTL::hold_at_return_point_run()
         if (auto_yaw.mode() == AutoYaw::Mode::RESET_TO_ARMED_YAW) {
             // check if heading is within 2 degrees of heading when vehicle was armed
             // todo: Use the target heading instead of the actual heading to allow landing even if yaw control is lost.
-            const float cur_yaw = attitude_control->is_body_frame_tilt_active() ? ahrs.get_heading_312_rad() : ahrs.get_yaw_rad();
+            const float cur_yaw = attitude_control->is_body_frame_tilt_active()
+                ? (attitude_control->is_body_frame_in_upset() ? attitude_control->get_target_heading_312_rad() : ahrs.get_heading_312_rad())
+                : ahrs.get_yaw_rad();
             if (fabsf(wrap_PI(cur_yaw - copter.initial_armed_bearing_rad)) <= radians(2.0)) {
                 _state_complete = true;
             }

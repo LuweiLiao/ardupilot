@@ -194,7 +194,9 @@ void GCS_MAVLINK_Copter::send_nav_controller_output() const
     if (!copter.ap.initialised) {
         return;
     }
-    const Vector3f &targets_rad = copter.attitude_control->get_att_target_euler_rad();
+    const Vector3f targets_rad = copter.attitude_control->is_body_frame_tilt_active()
+        ? copter.attitude_control->get_att_target_euler312_rad()
+        : copter.attitude_control->get_att_target_euler_rad();
     const Mode *flightmode = copter.flightmode;
     mavlink_msg_nav_controller_output_send(
         chan,

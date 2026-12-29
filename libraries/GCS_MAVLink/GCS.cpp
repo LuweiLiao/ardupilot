@@ -373,6 +373,43 @@ void GCS::send_named_float(const char *name, float value) const
 #endif  // HAL_LOGGING_ENABLED
 }
 
+void GCS::send_named_float_all_active(const char *name, float value) const
+{
+    mavlink_named_value_float_t packet {};
+    packet.time_boot_ms = AP_HAL::millis();
+    packet.value = value;
+    memcpy(packet.name, name, MIN(strlen(name), (uint8_t)MAVLINK_MSG_NAMED_VALUE_FLOAT_FIELD_NAME_LEN));
+
+    const mavlink_msg_entry_t *entry = mavlink_get_msg_entry(MAVLINK_MSG_ID_NAMED_VALUE_FLOAT);
+    if (entry != nullptr) {
+        GCS &g = gcs();
+        for (uint8_t i = 0; i < g.num_gcs(); i++) {
+            GCS_MAVLINK &c = *g.chan(i);
+            if (c.is_private() || !c.is_active()) {
+                continue;
+            }
+#if HAL_HIGH_LATENCY2_ENABLED
+            if (c.is_high_latency_link) {
+                continue;
+            }
+#endif
+            c.send_message((const char *)&packet, entry);
+        }
+    }
+#if HAL_LOGGING_ENABLED
+    AP::logger().Write(
+        "NVF",
+        "TimeUS," "Name," "Value",
+        "s"       "#"     "-",
+        "F"       "-"     "-",
+        "Q"       "N"     "f",
+        AP_HAL::micros64(),
+        name,
+        value
+    );
+#endif
+}
+
 void GCS::send_named_int(const char *name, int32_t value) const
 {
     mavlink_named_value_int_t packet {};

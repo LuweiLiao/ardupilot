@@ -493,6 +493,22 @@ bool AP_LKJoint::get_angle_deg_checked(uint8_t i, float &deg, uint32_t max_age_m
     return true;
 }
 
+bool AP_LKJoint::has_unique_functions() const
+{
+    for (uint8_t i = 0; i < AP_LKJOINT_MAX_JOINTS; i++) {
+        const int16_t fi = _func[i].get();
+        if (fi <= 0) {
+            continue;
+        }
+        for (uint8_t j = i + 1; j < AP_LKJOINT_MAX_JOINTS; j++) {
+            if (_func[j].get() == fi) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool AP_LKJoint::get_angle_deg_for_func_checked(int16_t func, float &deg, uint32_t max_age_ms) const
 {
     for (uint8_t i = 0; i < AP_LKJOINT_MAX_JOINTS; i++) {

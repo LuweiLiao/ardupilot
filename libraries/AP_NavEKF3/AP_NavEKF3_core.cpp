@@ -526,16 +526,25 @@ bool NavEKF3_core::InitialiseFilterBootstrap(void)
     ftype pitch=0, roll=0;
     if (initAccVec.length() > 0.001f) {
         initAccVec.normalize();
+        if (frontend->get_body_frame_euler312_only()) {
+            // 312 gravity alignment: singularity-free at +-90/+-120 deg pitch (R1-C P1-2)
+            roll = asinF(constrain_float(-initAccVec.y, -1.0f, 1.0f));
+            pitch = atan2F(initAccVec.x, -initAccVec.z);
+        } else {
+            // calculate initial pitch angle
+            pitch = asinF(constrain_float(initAccVec.x, -1.0f, 1.0f));
 
-        // calculate initial pitch angle
-        pitch = asinF(initAccVec.x);
-
-        // calculate initial roll angle
-        roll = atan2F(-initAccVec.y , -initAccVec.z);
+            // calculate initial roll angle
+            roll = atan2F(-initAccVec.y , -initAccVec.z);
+        }
     }
 
     // calculate initial roll and pitch orientation
-    stateStruct.quat.from_euler(roll, pitch, 0.0f);
+    if (frontend->get_body_frame_euler312_only()) {
+        stateStruct.quat.from_vector312(roll, pitch, 0.0f);
+    } else {
+        stateStruct.quat.from_euler(roll, pitch, 0.0f);
+    }
 
     // initialise dynamic states
     stateStruct.velocity.zero();

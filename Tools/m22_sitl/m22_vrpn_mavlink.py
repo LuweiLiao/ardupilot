@@ -246,12 +246,16 @@ def main():
     cov_pose_body[15] = cov_pose_body[18] = cov_pose_body[20] = (0.05 * 0.05) / 3.0
     cov_vel_body = [0.0] * 21
     cov_vel_body[0] = cov_vel_body[6] = cov_vel_body[11] = 0.05 * 0.05
+    cov_vel_nan = [float("nan")] * 21
     fcu_frame_mode = None
     fcu_frame_rx_t = 0.0
+    fcu_armed = False
+    fcu_frame_armed_latched = False
     last_frm_warn = 0.0
     last_tx_usec = 0
     latest_R_nf = np.eye(3, dtype=np.float64)
-    latest_vel_ned_vec = np.zeros(3, dtype=np.float64)
+    latest_vel_ned_vec = None
+    latest_vel_rx_t = 0.0
 
     mav = mavutil.mavlink_connection(args.mav_url, source_system=253, source_component=197)
     # The FCU uses a new UDP source port after every reboot, and udpin sends to every address it has ever seen.
@@ -323,6 +327,15 @@ def main():
             if mt == "HEARTBEAT" and msg.get_srcComponent() == 1:
                 if not fcu_seen or (now - last_fcu_hb > 3.0):
                     origin_ack = False
+                    fcu_frame_mode = None
+                    fcu_frame_rx_t = 0.0
+                    fcu_frame_armed_latched = False
+                armed_now = bool(msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+                if not armed_now:
+                    fcu_frame_armed_latched = False
+                elif fcu_frame_mode == 1 and fcu_frame_rx_t > 0.0:
+                    fcu_frame_armed_latched = True
+                fcu_armed = armed_now
                 fcu_seen = True
                 last_fcu_hb = now
             elif mt == "GPS_GLOBAL_ORIGIN":
@@ -332,9 +345,16 @@ def main():
                 if nm == "M22Frm" and math.isfinite(msg.value):
                     fcu_frame_mode = 1 if msg.value >= 0.5 else 0
                     fcu_frame_rx_t = now
+                    if fcu_armed and fcu_frame_mode == 1:
+                        fcu_frame_armed_latched = True
+                    elif fcu_frame_mode == 0:
+                        fcu_frame_armed_latched = False
             elif mt == "ATTITUDE":
                 if last_boot_ms is not None and msg.time_boot_ms + 5000 < last_boot_ms:
                     origin_ack = False
+                    fcu_frame_mode = None
+                    fcu_frame_rx_t = 0.0
+                    fcu_frame_armed_latched = False
                 last_boot_ms = msg.time_boot_ms
                 fcu_att_deg = (
                     round(math.degrees(msg.roll), 2),
@@ -378,6 +398,8 @@ def main():
                 print(f"[VRPN] {time.strftime('%F %T')} {err}; reconnecting...", flush=True)
                 vrpn.close()
                 stale_dropped = True
+                latest_vel_ned_vec = None
+                latest_vel_rx_t = 0.0
                 reconnects += 1
                 next_connect = time.monotonic() + 0.2
                 pos_pkt = vel_pkt = None
@@ -398,6 +420,8 @@ def main():
 
                 if is_frozen:
                     stale_dropped = True
+                    latest_vel_ned_vec = None
+                    latest_vel_rx_t = 0.0
                 else:
                     pose = enu_flu_quat_to_ned_frd_pose(qx, qy, qz, qw)
                     if pose is not None:
@@ -418,26 +442,34 @@ def main():
                             stale_dropped = False
                         want_body = (args.frame_mode == "body")
                         fcu_frm_fresh = (fcu_frame_mode is not None and (now - fcu_frame_rx_t) < 5.0)
-                        body_unconfirmed = want_body and (not fcu_frm_fresh or fcu_frame_mode != 1)
+                        body_confirmed = (fcu_frm_fresh and fcu_frame_mode == 1) or (fcu_armed and fcu_frame_armed_latched)
+                        body_unconfirmed = want_body and (not body_confirmed)
                         virtual_mismatch = (not want_body) and fcu_frm_fresh and (fcu_frame_mode != 0)
                         if body_unconfirmed or virtual_mismatch:
                             if now - last_frm_warn >= 2.0:
                                 last_frm_warn = now
-                                print(f"[BRIDGE WARN] Frame gate blocked TX (fail-closed): bridge={args.frame_mode} fresh={fcu_frm_fresh} FCU M22Frm={fcu_frame_mode}", flush=True)
+                                print(f"[BRIDGE WARN] Frame gate blocked TX (fail-closed): bridge={args.frame_mode} fresh={fcu_frm_fresh} FCU M22Frm={fcu_frame_mode} armed_latch={fcu_frame_armed_latched}", flush=True)
                         elif fcu_seen and (now - last_pos_send >= send_period):
                             usec = max(last_tx_usec + 1, int(time.monotonic() * 1e6))
                             last_tx_usec = usec
                             if want_body:
                                 q_wxyz = rot_to_quat_wxyz(R_nf)
-                                v_frd = R_nf.T @ latest_vel_ned_vec
+                                vel_fresh = bool(args.enable_vel) and (latest_vel_ned_vec is not None) and ((now - latest_vel_rx_t) < 0.25)
+                                if vel_fresh:
+                                    v_frd = R_nf.T @ latest_vel_ned_vec
+                                    vx_b, vy_b, vz_b = float(v_frd[0]), float(v_frd[1]), float(v_frd[2])
+                                    cvel = cov_vel_body
+                                else:
+                                    vx_b = vy_b = vz_b = float("nan")
+                                    cvel = cov_vel_nan
                                 mav.mav.odometry_send(
                                     usec,
                                     mavutil.mavlink.MAV_FRAME_LOCAL_FRD,
                                     mavutil.mavlink.MAV_FRAME_BODY_FRD,
                                     xn, yn, zn, q_wxyz,
-                                    float(v_frd[0]), float(v_frd[1]), float(v_frd[2]),
+                                    vx_b, vy_b, vz_b,
                                     0.0, 0.0, 0.0,
-                                    cov_pose_body, cov_vel_body,
+                                    cov_pose_body, cvel,
                                     reset_counter, mavutil.mavlink.MAV_ESTIMATOR_TYPE_MOCAP, 98,
                                 )
                             else:
@@ -455,6 +487,7 @@ def main():
                 vz_n = -vz_e * args.scale
                 latest_vel_ned = (round(vx_n, 4), round(vy_n, 4), round(vz_n, 4))
                 latest_vel_ned_vec = np.array([vx_n, vy_n, vz_n], dtype=np.float64)
+                latest_vel_rx_t = now
                 if args.frame_mode != "body" and fcu_seen and (now - last_vel_send >= send_period):
                     usec = max(last_tx_usec + 1, int(time.monotonic() * 1e6))
                     last_tx_usec = usec

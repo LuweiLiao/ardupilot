@@ -113,9 +113,10 @@ void Copter::update_land_detector()
         }
 #endif
 
-        // check for aggressive flight requests - requested roll or pitch angle below 15 degrees
-        const Vector3f& angle_target_rad = attitude_control->get_att_target_euler_rad();
-        bool large_angle_request = angle_target_rad.xy().length_squared() > sq(LAND_CHECK_LARGE_ANGLE_RAD);
+        // check for aggressive flight requests - in body-frame tilt mode use true thrust angle (R1-D P0-2)
+        const bool large_angle_request = attitude_control->is_body_frame_tilt_active()
+            ? (attitude_control->get_thrust_angle_rad() > LAND_CHECK_LARGE_ANGLE_RAD)
+            : (attitude_control->get_att_target_euler_rad().xy().length_squared() > sq(LAND_CHECK_LARGE_ANGLE_RAD));
         SET_LOG_FLAG(large_angle_request, LandDetectorLoggingFlag::LARGE_ANGLE_REQUEST);
 
         // check for large external disturbance - angle error over 30 degrees
@@ -145,7 +146,13 @@ void Copter::update_land_detector()
 #endif
         SET_LOG_FLAG(WoW_check, LandDetectorLoggingFlag::WOW);
 
-        if (motor_at_lower_limit && throttle_mix_at_min && !large_angle_request && !large_angle_error && accel_stationary && descent_rate_low && rangefinder_check && WoW_check) {
+#if MODE_TILTCONTACT_ENABLED && AP_M22_FORCE_SENSOR_ENABLED
+        const bool m22_contact_push = (flightmode == &mode_tiltcontact) &&
+            (mode_tiltcontact.tilt_locked() || (force_sensor.healthy() && force_sensor.get_force_n() >= 0.2f));
+#else
+        const bool m22_contact_push = false;
+#endif
+        if (!m22_contact_push && motor_at_lower_limit && throttle_mix_at_min && !large_angle_request && !large_angle_error && accel_stationary && descent_rate_low && rangefinder_check && WoW_check) {
             // landed criteria met - increment the counter and check if we've triggered
             if( land_detector_count < land_trigger_sec*scheduler.get_loop_rate_hz()) {
                 land_detector_count++;
@@ -301,9 +308,10 @@ void Copter::update_throttle_mix()
     } else {
         // autopilot controlled throttle
 
-        // check for aggressive flight requests - requested roll or pitch angle below 15 degrees
-        const Vector3f& angle_target_rad = attitude_control->get_att_target_euler_rad();
-        bool large_angle_request = angle_target_rad.xy().length_squared() > sq(LAND_CHECK_LARGE_ANGLE_RAD);
+        // check for aggressive flight requests - in body-frame tilt mode use true thrust angle (R1-D P0-2)
+        const bool large_angle_request = attitude_control->is_body_frame_tilt_active()
+            ? (attitude_control->get_thrust_angle_rad() > LAND_CHECK_LARGE_ANGLE_RAD)
+            : (attitude_control->get_att_target_euler_rad().xy().length_squared() > sq(LAND_CHECK_LARGE_ANGLE_RAD));
 
         // check for large external disturbance - angle error over 30 degrees
         const float angle_error = attitude_control->get_att_error_angle_deg();

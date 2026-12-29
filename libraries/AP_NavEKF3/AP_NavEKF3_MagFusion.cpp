@@ -154,9 +154,15 @@ void NavEKF3_core::controlMagYawReset()
 // vector from GPS. It is used to align the yaw angle after launch or takeoff.
 void NavEKF3_core::realignYawGPS(bool emergency_reset)
 {
-    // get quaternion from existing filter states and calculate roll, pitch and yaw angles
+    // get quaternion from existing filter states and calculate yaw using bestRotationOrder (R1-C P2-1)
     Vector3F eulerAngles;
-    stateStruct.quat.to_euler(eulerAngles.x, eulerAngles.y, eulerAngles.z);
+    rotationOrder curOrder;
+    bestRotationOrder(curOrder);
+    if (curOrder == rotationOrder::TAIT_BRYAN_312) {
+        eulerAngles = stateStruct.quat.to_vector312();
+    } else {
+        stateStruct.quat.to_euler(eulerAngles.x, eulerAngles.y, eulerAngles.z);
+    }
 
     if (gpsDataDelayed.vel.xy().length_squared() > sq(GPS_VEL_YAW_ALIGN_MIN_SPD)) {
         // calculate course yaw angle
@@ -1480,8 +1486,8 @@ bool NavEKF3_core::learnMagBiasFromGPS(void)
     }
 
     // combine yaw with current quaternion to get yaw corrected quaternion
-    if (frontend->_body_frame_euler312_only) {
-        if (gpsYaw.dataDelayed.order != rotationOrder::TAIT_BRYAN_312 || fabsf(prevTnb[1][2]) > 0.85f) {
+    if (frontend->get_body_frame_euler312_only()) {
+        if (gpsYaw.dataDelayed.order != rotationOrder::TAIT_BRYAN_312 || fabsF(prevTnb[1][2]) > 0.85f) {
             return false;
         }
     }
@@ -1607,7 +1613,7 @@ bool NavEKF3_core::EKFGSF_getYaw(ftype &yaw, ftype &yawVariance) const
     return false;
 }
 
-void NavEKF3_core::resetQuatStateYawOnly(ftype yaw, ftype yawVariance, rotationOrder order)
+bool NavEKF3_core::resetQuatStateYawOnly(ftype yaw, ftype yawVariance, rotationOrder order)
 {
     QuaternionF quatBeforeReset = stateStruct.quat;
 
@@ -1616,7 +1622,7 @@ void NavEKF3_core::resetQuatStateYawOnly(ftype yaw, ftype yawVariance, rotationO
     stateStruct.quat.inverse().rotation_matrix(prevTnb);
     if (frontend->get_body_frame_euler312_only()) {
         if (order != rotationOrder::TAIT_BRYAN_312 || fabsF(prevTnb[1][2]) > 0.85f) {
-            return;
+            return false;
         }
     }
     Vector3F eulerAngles;
@@ -1630,7 +1636,7 @@ void NavEKF3_core::resetQuatStateYawOnly(ftype yaw, ftype yawVariance, rotationO
         stateStruct.quat.from_vector312(eulerAngles.x, eulerAngles.y, yaw);
     } else {
         // rotation order not supported
-        return;
+        return false;
     }
 
     // Update the rotation matrix
@@ -1649,4 +1655,5 @@ void NavEKF3_core::resetQuatStateYawOnly(ftype yaw, ftype yawVariance, rotationO
 
     // record the yaw reset event
     recordYawResetsCompleted();
+    return true;
 }

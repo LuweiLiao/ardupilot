@@ -823,10 +823,11 @@ void NavEKF3_core::checkGyroCalStatus(void)
          !isExtNavYaw(yaw_source_last))) {
         // rotate the variances into earth frame and evaluate horizontal terms only as yaw component is poorly observable without a yaw reference
         // which can make this check fail. A configured yaw source that is not being fused is no reference either
-        const Vector3F delAngBiasVarVec { P[10][10], P[11][11], P[12][12] };
-        const Vector3F temp = prevTnb * delAngBiasVarVec;
-        delAngBiasLearned = (fabsF(temp.x) < delAngBiasVarMax) &&
-                            (fabsF(temp.y) < delAngBiasVarMax);
+        // Transform body gyro bias diagonal variances into NED via T_bn = prevTnb^T using squared elements (R1-C P1-5)
+        const ftype var_n = sq(prevTnb.a.x) * P[10][10] + sq(prevTnb.b.x) * P[11][11] + sq(prevTnb.c.x) * P[12][12];
+        const ftype var_e = sq(prevTnb.a.y) * P[10][10] + sq(prevTnb.b.y) * P[11][11] + sq(prevTnb.c.y) * P[12][12];
+        delAngBiasLearned = (var_n < delAngBiasVarMax) &&
+                            (var_e < delAngBiasVarMax);
     } else {
         delAngBiasLearned = (P[10][10] <= delAngBiasVarMax) &&
                             (P[11][11] <= delAngBiasVarMax) &&

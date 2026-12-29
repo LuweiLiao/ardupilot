@@ -123,6 +123,7 @@ public:
     // P1-V3-4: 严格检查 STATE_ON、无故障字且收包年龄 < max_age_ms 的实测输出端角度
     bool get_angle_deg_checked(uint8_t i, float &deg, uint32_t max_age_ms = 50U) const;
     bool get_angle_deg_for_func_checked(int16_t func, float &deg, uint32_t max_age_ms = 50U) const;
+    bool has_unique_functions() const;
 
     static AP_LKJoint *get_singleton() { return _singleton; }
 

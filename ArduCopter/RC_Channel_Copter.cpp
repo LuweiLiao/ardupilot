@@ -712,6 +712,15 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
             return false;
         }
         const bool enable_trans = (ch_flag == AuxSwitchPos::HIGH);
+        if (copter.tritilt_body_frame_active() && !enable_trans) {
+            copter._tritilt.trans_req = true;
+            att6->set_forward_enable(true);
+            att6->set_lateral_enable(true);
+            if (trigger.source != AuxFuncTrigger::Source::INIT) {
+                gcs().send_text(MAV_SEVERITY_WARNING, "M22 body-frame: 6DoF trans locked ON");
+            }
+            break;
+        }
         copter._tritilt.trans_req = enable_trans;
 #if MODE_TILTPOS_ENABLED
         if (copter.flightmode == &copter.mode_tiltpos) {

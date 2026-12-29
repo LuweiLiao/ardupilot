@@ -261,8 +261,9 @@ void EKFGSF_yaw::alignTilt()
 
     // Calculate earth frame North axis unit vector rotated into body frame, orthogonal to 'down_in_bf'
     // * operator is overloaded to provide a dot product
-    const Vector3F i_vec_bf(1.0f,0.0f,0.0f);
-    Vector3F north_in_bf = i_vec_bf - down_in_bf * (i_vec_bf * down_in_bf);
+    // Orthonormal reference fallback near +-90 deg pitch where down_in_bf || +-X (R1-C P1-7)
+    const Vector3F ref_vec_bf = (fabsF(down_in_bf.x) > 0.7f) ? Vector3F(0.0f, 1.0f, 0.0f) : Vector3F(1.0f, 0.0f, 0.0f);
+    Vector3F north_in_bf = ref_vec_bf - down_in_bf * (ref_vec_bf * down_in_bf);
     north_in_bf.normalize();
 
     // Calculate earth frame East axis unit vector rotated into body frame, orthogonal to 'down_in_bf' and 'north_in_bf'

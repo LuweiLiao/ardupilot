@@ -56,10 +56,12 @@ void AP_VisualOdom_MAV::handle_pose_estimate(uint64_t remote_time_us, uint32_t t
     }
 
     // calculate euler orientation for logging
-    float roll;
-    float pitch;
-    float yaw;
-    attitude.to_euler(roll, pitch, yaw);
+    float roll = 0.0f;
+    float pitch = 0.0f;
+    float yaw = 0.0f;
+    if (!attitude.is_nan()) {
+        attitude.to_euler(roll, pitch, yaw);
+    }
 
 #if HAL_LOGGING_ENABLED
     // log sensor data (legacy VISP preserved in 321)

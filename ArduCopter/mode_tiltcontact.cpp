@@ -212,9 +212,16 @@ bool ModeTiltContact::tilt_locked() const
     if (_cnt.state == ContactState::CONTACT) {
         return true;
     }
-    return _cnt.state == ContactState::DETACH &&
-           copter.force_sensor.healthy() &&
-           copter.force_sensor.get_force_n() >= constrain_float(_f_loss.get(), 0.0f, 2.0f);
+    // Keep tilt locked during DETACH / LOST_HOLD whenever probe still bears load >= f_loss,
+    // and during FAULT_HOLD when sensor dropped while loaded (R1-D P1-3).
+    const float f_loss_min = constrain_float(_f_loss.get(), 0.0f, 2.0f);
+    if (_cnt.state == ContactState::DETACH || _cnt.state == ContactState::LOST_HOLD) {
+        return copter.force_sensor.healthy() && copter.force_sensor.get_force_n() >= f_loss_min;
+    }
+    if (_cnt.state == ContactState::FAULT_HOLD) {
+        return _cnt.engage_ms != 0;
+    }
+    return false;
 }
 
 void ModeTiltContact::reset_contact_state()
@@ -723,6 +730,9 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         const float v_down_max = sqrt_controller(MAX(h_target - hmin, 0.0f), kp, acc, 0.0f);
         if (v_down > v_down_max) {
             _plan.vel_t_ms -= down_t * (v_down - v_down_max);
+            if (in_contact) {
+                _cnt.v_adm = _plan.vel_t_ms.x;
+            }
             const float a_down = _plan.accel_t_mss * down_t;
             const float a_down_max = -MIN(kp * v_down_max, acc);
             if (a_down > a_down_max) {

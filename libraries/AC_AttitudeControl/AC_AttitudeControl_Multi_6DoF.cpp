@@ -155,7 +155,15 @@ void AC_AttitudeControl_Multi_6DoF::set_forward_lateral_rad(float &euler_pitch_a
         const float y_h = sinf(euler_roll_angle_rad) / cz;
         float cy, sy;
         if (_body_frame_active) {
-            _ahrs.get_heading_312_trig(cy, sy);
+            // Near |phi_312| >= 58 deg or upset, use continuous target heading to avoid atan2(0,0) flip (R1-A P1-1)
+            const Vector3f e312 = _ahrs.get_euler312_rad();
+            if (_bf_state.in_upset || fabsf(e312.x) >= radians(58.0f)) {
+                const float h_safe = get_target_heading_312_rad();
+                cy = cosf(h_safe);
+                sy = sinf(h_safe);
+            } else {
+                _ahrs.get_heading_312_trig(cy, sy);
+            }
         } else {
             cy = _ahrs.cos_yaw();
             sy = _ahrs.sin_yaw();
@@ -279,6 +287,12 @@ void AC_AttitudeControl_Multi_6DoF::input_quaternion(Quaternion& attitude_desire
 #if CONFIG_HAL_BOARD == HAL_BOARD_SITL
     AP_HAL::panic("input_quaternion not implemented AC_AttitudeControl_Multi_6DoF");
 #endif
+    if (_body_frame_active) {
+        // Hold current 312 body-frame attitude safely instead of zeroing thrust vectoring into 321 (R1-D P2-1)
+        run_body_frame_attitude(radians(roll_offset_deg), radians(_morph_pitch_deg),
+                                radians(_morph_pitch_rate_degs), false, 0.0f, 0.0f, false);
+        return;
+    }
 
     zero_thrust_vectoring();
 
@@ -302,6 +316,10 @@ void AC_AttitudeControl_Multi_6DoF::set_body_frame_active(bool enable)
 {
     if (enable != _body_frame_active) {
         _body_frame_active = enable;
+    if (enable) {
+        forward_enable = true;
+        lateral_enable = true;
+    }
         reset_target_and_rate(true);
     }
 }
@@ -443,7 +461,7 @@ void AC_AttitudeControl_Multi_6DoF::run_body_frame_attitude(
     float roll_cmd_rad, float pitch_cmd_rad, float pitch_rate_ff_rads,
     bool has_yaw_goal, float yaw_goal_rad, float yaw_rate_rads, bool slew_yaw)
 {
-    const float dt = MAX(_dt_s, 1.0e-4f);
+    const float dt = (isfinite(_dt_s) && _dt_s > 0.0f) ? constrain_float(_dt_s, 1.0e-4f, 0.05f) : 0.0025f;
     const float acc_r = is_positive(get_accel_roll_max_radss()) ? get_accel_roll_max_radss() : radians(550.0f);
     const float acc_p = is_positive(get_accel_pitch_max_radss()) ? get_accel_pitch_max_radss() : radians(550.0f);
     const float acc_y = is_positive(get_accel_yaw_max_radss()) ? get_accel_yaw_max_radss() : radians(135.0f);

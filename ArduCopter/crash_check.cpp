@@ -46,6 +46,13 @@ void Copter::crash_check()
         crash_counter = 0;
         return;
     }
+#if MODE_TILTCONTACT_ENABLED
+    // Suppress 2s crash-disarm while Mode 30 probe is physically pressed against a surface (R1-D P1-1)
+    if (flightmode == &mode_tiltcontact && mode_tiltcontact.tilt_locked()) {
+        crash_counter = 0;
+        return;
+    }
+#endif
 
 #if MODE_AUTOROTATE_ENABLED
     //return immediately if in autorotation mode

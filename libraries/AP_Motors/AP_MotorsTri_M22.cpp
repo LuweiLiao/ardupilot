@@ -395,6 +395,24 @@ bool AP_MotorsTri_M22::get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_m
     return true;
 }
 
+Vector3f AP_MotorsTri_M22::get_achieved_rpy_b0_scale() const
+{
+    if (!_body_frame_active || !_body_ctx.valid || !is_positive(_body_ctx.k_x_ref) || !is_positive(_body_ctx.k_z_ref)) {
+        return Vector3f(1.0f, 1.0f, 1.0f);
+    }
+    return Vector3f(
+        constrain_float(_body_ctx.k_x / _body_ctx.k_x_ref, 0.05f, 20.0f),
+        1.0f,
+        constrain_float(_body_ctx.k_z / _body_ctx.k_z_ref, 0.05f, 20.0f));
+}
+
+float AP_MotorsTri_M22::get_alloc_spin_scale() const
+{
+    const float km = _alloc_km.get();
+    const float yf = MAX(float(_yaw_torque_factor), 0.1f);
+    return 2.0f * MAX(km, 1.0e-4f) * yf;
+}
+
 bool AP_MotorsTri_M22::arming_checks(size_t buflen, char *buffer) const
 {
     // 4 路舵机必须都已分配
@@ -725,6 +743,13 @@ float AP_MotorsTri_M22::calc_pitch_vel_ff()
     }
     float cy, sy;
     if (_body_frame_active) {
+        // Gate off forward-velocity pitch FF near |phi_312| >= 50 deg singular zone (R1-A P1-1)
+        const Vector3f e312 = ahrs->get_euler312_rad();
+        if (fabsf(e312.x) >= radians(50.0f)) {
+            _fwd_vel_lpf.reset(0.0f);
+            _fwd_vel_ff_init = false;
+            return 0.0f;
+        }
         ahrs->get_heading_312_trig(cy, sy);
     } else {
         cy = ahrs->cos_yaw();
@@ -1435,7 +1460,9 @@ bool AP_MotorsTri_M22::wrench_alloc_body_envelope_check() const
     g.coax_dw = coax_downwash();
     g.roll_joint_max_deg = constrain_float(_tp->jnt_rol_max.get(), 0.0f, AP_MotorsTri_M22_TiltParams::ROLL_JOINT_LIMIT_DEG);
     g.pitch_joint_max_deg = constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX));
-    return M22Route2::body_envelope_check(g);
+    const float hov_chk = constrain_float(get_throttle_hover(), 0.35f, 0.80f);
+    const float cg_chk = constrain_float(thr_lin.get_compensation_gain(), 1.0f, 1.50f);
+    return M22Route2::body_envelope_check(g, nullptr, hov_chk, cg_chk);
 }
 
 bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()
@@ -1461,15 +1488,6 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()
     const float pitch_vff = calc_pitch_vel_ff();
     const float pitch_ff = pitch_jff + pitch_vff;
 
-    // Symmetric physical body-frame torque scales: k_x = k_z = 2*nom_arm_y, k_y = -nom_rear_x*rear_tr
-    const float k_x = 2.0f * params.nom_arm_y;
-    const float k_y = -params.nom_rear_x * params.rear_tr;
-    const float k_z = 2.0f * params.nom_arm_y;
-    const float roll_thrust  = (_roll_in  + _roll_in_ff) * compensation_gain;
-    const float pitch_thrust = (_pitch_in + _pitch_in_ff + pitch_ff) * compensation_gain;
-    const float yaw_thrust   = (_yaw_in   + _yaw_in_ff) * compensation_gain;
-    const Vector3f tau_des_B(k_x * roll_thrust, k_y * pitch_thrust, k_z * yaw_thrust);
-
     M22Route2::BodyAllocGeom g {};
     g.r_right_b = params.r_right_b;
     g.r_left_b = params.r_left_b;
@@ -1482,6 +1500,18 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()
     g.coax_dw = coax_downwash();
     g.roll_joint_max_deg = constrain_float(_tp->jnt_rol_max.get(), 0.0f, AP_MotorsTri_M22_TiltParams::ROLL_JOINT_LIMIT_DEG);
     g.pitch_joint_max_deg = constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX));
+
+    // Physical thrust-direction torque authority scales (closes R1-B P0 & R1-E P0-1):
+    // 0 deg: k_x=2*arm_y, k_z=2*km*yaw_fac (matches legacy 1:1); 90 deg: k_x=2*km*yaw_fac, k_z=2*arm_y.
+    const float yaw_fac = MAX(float(_yaw_torque_factor), 0.1f);
+    const Vector3f k_scales = M22Route2::body_torque_scales(g, d_hat_B, yaw_fac);
+    const float k_x = k_scales.x;
+    const float k_y = k_scales.y;
+    const float k_z = k_scales.z;
+    const float roll_thrust  = (_roll_in  + _roll_in_ff) * compensation_gain;
+    const float pitch_thrust = (_pitch_in + _pitch_in_ff + pitch_ff) * compensation_gain;
+    const float yaw_thrust   = (_yaw_in   + _yaw_in_ff) * compensation_gain;
+    const Vector3f tau_des_B(k_x * roll_thrust, k_y * pitch_thrust, k_z * yaw_thrust);
 
     const M22Route2::BodyAllocResult res = M22Route2::solve_body_wrench(
         g, _thrust_dir, get_throttle(), compensation_gain,
@@ -1523,6 +1553,8 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()
     _body_ctx.k_x = k_x;
     _body_ctx.k_y = k_y;
     _body_ctx.k_z = k_z;
+    _body_ctx.k_x_ref = 2.0f * params.nom_arm_y;
+    _body_ctx.k_z_ref = 2.0f * params.km * yaw_fac;
     _body_ctx.pitch_jff = pitch_jff;
     _body_ctx.pitch_vff = pitch_vff;
     _body_ctx.k_tot = res.tc.k_tot_alloc;
@@ -1546,14 +1578,15 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()
     const bool thr_lim = alloc_limit.throttle_lower || alloc_limit.throttle_upper;
     const bool rp_scaled = res.s_perp < 0.9999f || alloc_limit.roll || alloc_limit.pitch;
     const bool yaw_scaled = res.s_par < 0.9999f || alloc_limit.yaw;
-    const bool any_lim = thr_lim || rp_scaled || yaw_scaled || rear_curve_sat || _joint_limited_cycle;
+    const bool joint_clip = _joint_limited_cycle || res.roll_joint_sat;
+    const bool any_lim = thr_lim || rp_scaled || yaw_scaled || rear_curve_sat || joint_clip;
     uint8_t lim_mask = (1U << 0);
     if (any_lim)              { lim_mask |= (1U << 1); }
     if (thr_lim)              { lim_mask |= (1U << 2); }
     if (rp_scaled)            { lim_mask |= (1U << 3); }
     if (yaw_scaled)           { lim_mask |= (1U << 4); }
     if (rear_curve_sat)       { lim_mask |= (1U << 5); }
-    if (_joint_limited_cycle) { lim_mask |= (1U << 6); }
+    if (joint_clip)           { lim_mask |= (1U << 6); }
 
     _alloc_diag.tho_req = get_throttle();
     _alloc_diag.tho_alloc = _throttle_out;

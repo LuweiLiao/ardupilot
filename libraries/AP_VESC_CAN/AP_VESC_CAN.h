@@ -30,6 +30,7 @@ public:
 
     // Thread-safe rear VESC telemetry snapshot (returns false if not registered)
     bool get_rear_telem(float &signed_rpm, float &cmd_duty, float &meas_duty, bool &healthy) const;
+    bool is_reversed() const { return _reverse.get() != 0; }
 
 private:
     void handle_frame(const AP_HAL::CANFrame &frame);

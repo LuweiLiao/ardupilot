@@ -321,7 +321,8 @@ TEST(M22Route2, T14_ThrottleContractConstrainedAllocAndFailsafe)
                                 EXPECT_LE(rm.thrust[m], 1.0f);
                             }
                             EXPECT_LE(fabsf(rm.thrust[4]), 1.0f);
-                            if (degrees(MAX(fabsf(rm.tilt_rad[1]), fabsf(rm.tilt_rad[3]))) > 12.0f) {
+                            EXPECT_LE(degrees(MAX(fabsf(rm.tilt_rad[1]), fabsf(rm.tilt_rad[3]))), 12.15f);
+                            if (rm.roll_joint_sat) {
                                 roll_clamped++;
                             }
                         }
@@ -409,6 +410,99 @@ TEST(M22Route2, T15_PerArmPostActuatorTorque)
             }
         }
     }
+}
+
+// ============================================================================
+// T18: Real M22 Aircraft Parameter Scales, Roll-Joint Cone & True min_eig_M
+// ============================================================================
+TEST(M22Route2, T18_RealAircraftScaleAndRollLimit)
+{
+    // Exact real aircraft geometry from contact_after.param (MOT_ARM_X=0.054, ARM_Y=0.360, REAR_X=-0.536, CG=(0.019,0.003,0.012))
+    BodyAllocGeom g {};
+    g.r_right_b = Vector3f(0.054f - 0.019f,  0.360f - 0.003f, -0.012f);
+    g.r_left_b  = Vector3f(0.054f - 0.019f, -0.360f - 0.003f, -0.012f);
+    g.r_rear_b  = Vector3f(-0.536f - 0.019f, 0.0f - 0.003f,   -0.012f);
+    g.nom_arm_y = 0.360f;
+    g.nom_rear_x = -0.536f;
+    g.km = 0.035f;
+    g.rear_tr = 0.454f;
+    g.tangential_weight = 16.0f;
+    g.coax_dw = 0.26f;
+    g.roll_joint_max_deg = 12.0f;
+    g.pitch_joint_max_deg = 170.0f;
+    // 1. Verify body_torque_scales at 0 deg (matches legacy 1:1) and +90 deg (swaps X/Z cleanly)
+    const Vector3f k0 = body_torque_scales(g, Vector3f(0.0f, 0.0f, -1.0f), 1.0f);
+    const Vector3f k90 = body_torque_scales(g, Vector3f(1.0f, 0.0f, 0.0f), 1.0f);
+    EXPECT_NEAR(k0.x, 0.720f, 1.0e-5f);
+    EXPECT_NEAR(k0.z, 0.070f, 1.0e-5f);
+    EXPECT_NEAR(k0.y, 0.555f * 0.454f, 1.0e-4f); // CG-corrected lever arm (0.536 + 0.019 = 0.555)
+    EXPECT_NEAR(k90.x, 0.070f, 1.0e-5f);
+    EXPECT_NEAR(k90.z, 0.720f, 1.0e-5f);
+    EXPECT_NEAR(k90.y, k0.y, 1.0e-6f);
+
+    // 2. Verify real-aircraft 0.612 hover passes envelope at fresh battery (comp_gain=1.08)
+    //    and FAILS envelope at severe voltage sag (comp_gain=1.40 -> front motors >0.95)
+    float worst_sig = 0.0f;
+    EXPECT_TRUE(body_envelope_check(g, &worst_sig, 0.612f, 1.08f));
+    EXPECT_GT(worst_sig, 0.05f);
+    EXPECT_FALSE(body_envelope_check(g, nullptr, 0.612f, 1.40f));
+
+    // 3. Verify 25 deg lateral demand is clamped inside +-12 deg mechanical roll joint cone!
+    Vector3f t2p(0.0f, 1.0f, 0.0f); bool t2v = false;
+    float ap[2] { 0.0f, 0.0f }; bool av = false;
+    const Vector3f d_lat(0.0f, tanf(radians(25.0f)), -1.0f);
+    const BodyAllocResult rl = solve_body_wrench(g, d_lat, 0.612f, 1.05f, 1.0f, 0.80f, Vector3f(0.08f, 0.04f, 0.02f), 0.2f, t2p, t2v, ap, av);
+    ASSERT_TRUE(rl.ok);
+    EXPECT_TRUE(rl.roll_joint_sat);
+    EXPECT_LE(degrees(MAX(fabsf(rl.tilt_rad[1]), fabsf(rl.tilt_rad[3]))), 12.15f);
+    EXPECT_GT(rl.min_eig_M, 0.0025f);
+}
+
+// ============================================================================
+// T19: Upset Transition Smoothness, Antipodal Log Continuity & Bad-Input Guards
+// ============================================================================
+TEST(M22Route2, T19_UpsetSmoothnessAndSingularityGuards)
+{
+    OuterLoopConfig cfg {};
+    cfg.kp_roll = 4.5f;
+    cfg.kp_pitch = 4.5f;
+    cfg.kp_yaw = 3.0f;
+    cfg.accel_yaw_max_radss = radians(90.0f);
+    cfg.yaw_err_max_rad = radians(45.0f);
+    cfg.rate_max_rads = Vector3f(radians(220.0f), radians(220.0f), radians(120.0f));
+
+    OuterLoopState st {};
+    const float dt = 0.0025f;
+    // Sweep roll across 65 deg entry and 55 deg exit at 90 deg pitch; verify bounded per-step delta omega
+    Vector3f prev_w;
+    bool has_prev = false;
+    float max_dw_trans = 0.0f;
+    for (int k = 0; k <= 120; k++) {
+        const float roll_deg = (k <= 60) ? (50.0f + 0.4f * k) : (74.0f - 0.4f * (k - 60));
+        Matrix3f R_wb;
+        R_wb.from_euler312(radians(roll_deg), radians(90.0f), radians(30.0f));
+        Quaternion q_wb;
+        q_wb.from_rotation_matrix(R_wb);
+        const bool was_upset = st.in_upset;
+        const OuterLoopOutput o = body_outer_step(q_wb, 0.0f, radians(90.0f), 0.0f, 0.0f, 0.0f, dt, false, 0.0, true, cfg, st);
+        if (has_prev && (st.in_upset != was_upset)) {
+            max_dw_trans = MAX(max_dw_trans, (o.omega_cmd_body_rads - prev_w).length());
+        }
+        prev_w = o.omega_cmd_body_rads;
+        has_prev = true;
+    }
+    EXPECT_LT(max_dw_trans, 0.10f); // bounded by slew rate (~0.043 rad/s max norm per 2.5ms tick)
+
+    // Verify invalid dt / NaN quaternion guard returns finite zero command without corrupting state
+    const OuterLoopOutput bad = body_outer_step(Quaternion(NAN, 0.0f, 0.0f, 0.0f), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, false, 0.0, true, cfg, st);
+    EXPECT_TRUE(isfinite(bad.omega_cmd_body_rads.x));
+    EXPECT_NEAR(bad.omega_cmd_body_rads.length(), 0.0f, 1.0e-7f);
+
+    // Verify antipodal 180 deg axis continuity
+    Vector3f prev_ax(0.0f, 1.0f, 0.0f);
+    const Vector3f l1 = quat_log_shortest(Quaternion(1.0e-4f, 0.0f, 1.0f, 0.0f), &prev_ax);
+    const Vector3f l2 = quat_log_shortest(Quaternion(1.0e-4f, 0.0f, -1.0f, 0.0f), &prev_ax);
+    EXPECT_GT(l1 * l2, 0.0f);
 }
 
 AP_GTEST_MAIN()

@@ -1629,10 +1629,12 @@ bool AP_AHRS::attitudes_consistent(char *failure_msg, const uint8_t failure_msg_
                 return false;
             }
 
-            // check yaw difference
+            // check yaw difference (world-Z 312 heading in body-frame tilt mode; R1-C P1-4)
             Vector3f angle_diff;
             primary_quat.angular_difference(ekf3_quat).to_axis_angle(angle_diff);
-            const float yaw_diff = fabsf(angle_diff.z);
+            const float yaw_diff = _body_frame_euler312_only
+                ? fabsf(wrap_PI(primary_quat.to_vector312().z - ekf3_quat.to_vector312().z))
+                : fabsf(angle_diff.z);
             if (check_yaw && (yaw_diff > ATTITUDE_CHECK_THRESH_YAW_RAD)) {
                 set_failure_inconsistent_message("EKF3", "Yaw", yaw_diff, failure_msg, failure_msg_len);
                 return false;

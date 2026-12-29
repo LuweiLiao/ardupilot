@@ -1,4 +1,6 @@
 #include "Copter.h"
+#include <AP_LKJoint/AP_LKJoint.h>
+#include <AP_VESC_CAN/AP_VESC_CAN.h>
 
 #pragma GCC diagnostic push
 #if defined(__clang_major__) && __clang_major__ >= 14
@@ -73,10 +75,29 @@ bool AP_Arming_Copter::run_pre_arm_checks(bool display_failure)
             check_failed(display_failure, "M22 body-frame: pitch_off >= 5 deg");
             passed = false;
         }
-        if (copter.attitude_control->get_rate_yaw_pid().kP() > 0.15f) {
-            check_failed(display_failure, "M22 body-frame: ATC_RAT_YAW_P > 0.15");
+        // Physical yaw authority check: yaw_p * (2*km*yaw_fac) <= 0.10 and yaw_p <= 0.60
+        // (allows real M22 0.45*0.070=0.0315 & Gazebo 0.18*0.200=0.036 while blocking excessive gain; R1-B/R1-E/R1-F)
+        const float yaw_p = copter.attitude_control->get_rate_yaw_pid().kP();
+        const AP_MotorsTri_M22 *m22 = AP_MotorsTri_M22::get_singleton();
+        const float spin_sc = (m22 != nullptr) ? m22->get_alloc_spin_scale() : 0.20f;
+        if (yaw_p * spin_sc > 0.10f || yaw_p > 0.60f) {
+            check_failed(display_failure, "M22 body-frame: ATC_RAT_YAW_P too high");
             passed = false;
         }
+#if AP_LKJOINT_ENABLED
+        const AP_LKJoint *lkj = AP::lkjoint();
+        if (lkj != nullptr && !lkj->has_unique_functions()) {
+            check_failed(display_failure, "M22 body-frame: duplicate LKJ_FN mapping");
+            passed = false;
+        }
+#endif
+#if AP_VESC_CAN_ENABLED
+        const AP_VESC_CAN *vesc = AP::vesc_can();
+        if (vesc != nullptr && vesc->is_reversed()) {
+            check_failed(display_failure, "M22 body-frame: VESC_REV must be 0");
+            passed = false;
+        }
+#endif
 #if HAL_VISUALODOM_ENABLED
         const uint32_t now_ms = AP_HAL::millis();
         for (uint8_t inst = 0; inst < 2; inst++) {

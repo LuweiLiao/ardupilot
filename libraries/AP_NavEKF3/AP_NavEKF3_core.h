@@ -1118,7 +1118,7 @@ private:
     // yaw          : new yaw angle (rad)
     // yaw_variance : variance of new yaw angle (rad^2)
     // order : enum defining Tait-Bryan rotation order used in calculation of the yaw angle
-    void resetQuatStateYawOnly(ftype yaw, ftype yawVariance, rotationOrder order);
+    bool resetQuatStateYawOnly(ftype yaw, ftype yawVariance, rotationOrder order);
 
     // attempt to reset the yaw to the EKF-GSF value
     // emergency_reset should be true if this reset is triggered by the loss of the yaw estimate

@@ -9,7 +9,9 @@ float Mode::AutoYaw::roi_yaw_rad() const
     if (AP::ahrs().get_relative_position_NE_origin_float(pos_ne_m)){
         return get_bearing_rad(pos_ne_m, roi_ned_m.xy());
     }
-    return copter.attitude_control->get_att_target_euler_rad().z;
+    return copter.attitude_control->is_body_frame_tilt_active()
+        ? copter.attitude_control->get_target_heading_312_rad()
+        : copter.attitude_control->get_att_target_euler_rad().z;
 }
 
 // Returns the yaw angle (in radians) representing the direction of horizontal motion.
@@ -70,7 +72,9 @@ void Mode::AutoYaw::set_mode(Mode yaw_mode)
     switch (_mode) {
 
     case Mode::HOLD:
-        _yaw_angle_rad = copter.attitude_control->get_att_target_euler_rad().z;
+        _yaw_angle_rad = copter.attitude_control->is_body_frame_tilt_active()
+            ? copter.attitude_control->get_target_heading_312_rad()
+            : copter.attitude_control->get_att_target_euler_rad().z;
         break;
 
     case Mode::LOOK_AT_NEXT_WP:
@@ -308,7 +312,9 @@ float Mode::AutoYaw::yaw_rad()
     case Mode::RATE:
     case Mode::WEATHERVANE:
     case Mode::PILOT_RATE:
-        _yaw_angle_rad = copter.attitude_control->get_att_target_euler_rad().z;
+        _yaw_angle_rad = copter.attitude_control->is_body_frame_tilt_active()
+            ? copter.attitude_control->get_target_heading_312_rad()
+            : copter.attitude_control->get_att_target_euler_rad().z;
         break;
 
     case Mode::LOOK_AT_NEXT_WP:

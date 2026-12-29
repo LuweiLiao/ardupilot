@@ -87,20 +87,33 @@ inline Quaternion quat_neg(const Quaternion &q)
 }
 
 // Shortest-hemisphere quaternion logarithm Log(q_e) in R^3, invariant to q <-> -q sign flips.
-inline Vector3f quat_log_shortest(const Quaternion &q_in)
+// Optional prev_axis preserves axis continuity near the 180-deg antipodal cut (|q1| < 1e-3).
+inline Vector3f quat_log_shortest(const Quaternion &q_in, Vector3f *prev_axis = nullptr)
 {
+    if (!(isfinite(q_in.q1) && isfinite(q_in.q2) && isfinite(q_in.q3) && isfinite(q_in.q4)) || q_in.length() < 1.0e-4f) {
+        return Vector3f();
+    }
     Quaternion q = q_in;
     q.normalize();
     if (q.q1 < 0.0f) {
         q = quat_neg(q);
     }
-    const Vector3f v(q.q2, q.q3, q.q4);
+    Vector3f v(q.q2, q.q3, q.q4);
     const float nv = v.length();
     if (nv < 1.0e-7f) {
         return v * 2.0f;
     }
+    Vector3f axis = v / nv;
+    if (prev_axis != nullptr && fabsf(q.q1) < 1.0e-3f && prev_axis->length() > 0.5f) {
+        if ((axis * (*prev_axis)) < 0.0f) {
+            axis = -axis;
+        }
+    }
+    if (prev_axis != nullptr) {
+        *prev_axis = axis;
+    }
     const float ang = 2.0f * atan2f(nv, q.q1);
-    return v * (ang / nv);
+    return axis * ang;
 }
 
 // Continuous unwrapped wrap_PI in double precision (for scalar error computation only)
@@ -131,10 +144,18 @@ struct OuterLoopConfig {
 struct OuterLoopState {
     double yaw_target_unwrapped_rad;
     bool in_upset;
+    Vector3f prev_log_axis {};
+    Vector3f prev_omega_cmd {};
+    bool omega_init = false;
+    float mode_trans_s = 0.0f;
 
     void reset(double yaw_rad, bool upset_flag = false) {
         yaw_target_unwrapped_rad = yaw_rad;
         in_upset = upset_flag;
+        prev_log_axis.zero();
+        prev_omega_cmd.zero();
+        omega_init = false;
+        mode_trans_s = 0.0f;
     }
 };
 
@@ -169,6 +190,15 @@ inline OuterLoopOutput body_outer_step(
     OuterLoopState &st)
 {
     OuterLoopOutput out {};
+    // Guard bad dt or invalid/zero quaternion (R1-A P2-1, P2-3)
+    const bool dt_valid = isfinite(dt) && dt > 0.0f;
+    const float dt_eff = dt_valid ? constrain_float(dt, 1.0e-4f, 0.05f) : 0.0f;
+    if (!(isfinite(q_wb_in.q1) && isfinite(q_wb_in.q2) && isfinite(q_wb_in.q3) && isfinite(q_wb_in.q4)) || q_wb_in.length() < 0.1f) {
+        out.att_target = Quaternion(1.0f, 0.0f, 0.0f, 0.0f);
+        out.att_ang_error = Quaternion(1.0f, 0.0f, 0.0f, 0.0f);
+        out.in_upset = st.in_upset;
+        return out;
+    }
     Quaternion q_wb = q_wb_in;
     q_wb.normalize();
     Matrix3f R_wb;
@@ -179,12 +209,31 @@ inline OuterLoopOutput body_outer_step(
     const float theta_b = e312.y;
     const float psi_b = e312.z;
 
-    // 1. Single-mode hysteresis switch (enter >= 65 deg, exit <= 55 deg, ZERO blending)
+    // 1. Single-mode hysteresis switch (enter >= 65 deg, exit <= 55 deg, ZERO linear vector blending)
+    const bool prev_upset = st.in_upset;
     if (!st.in_upset && fabsf(phi_b) >= ENTER_UPSET_RAD) {
         st.in_upset = true;
     } else if (st.in_upset && fabsf(phi_b) <= EXIT_UPSET_RAD) {
         st.in_upset = false;
     }
+    if (st.in_upset != prev_upset) {
+        st.mode_trans_s = 0.20f; // 200 ms bounded omega slew window across mode transition (R1-A P1-4)
+    } else if (st.mode_trans_s > 0.0f && dt_eff > 0.0f) {
+        st.mode_trans_s = MAX(0.0f, st.mode_trans_s - dt_eff);
+    }
+    auto apply_trans_slew = [&](const Vector3f &w_cmd) -> Vector3f {
+        Vector3f w = w_cmd;
+        if (st.omega_init && st.mode_trans_s > 0.0f && dt_eff > 0.0f) {
+            // Limit per-axis rate step across 65/55 deg hysteresis transition (~10 rad/s^2 -> <=0.025 rad/s per 400Hz tick)
+            const float dw_max = 10.0f * dt_eff;
+            for (uint8_t i = 0; i < 3; i++) {
+                w[i] = st.prev_omega_cmd[i] + constrain_float(w[i] - st.prev_omega_cmd[i], -dw_max, dw_max);
+            }
+        }
+        st.prev_omega_cmd = w;
+        st.omega_init = true;
+        return w;
+    };
 
     // 2. True vertical-plane tilt error (excludes pure world-Z yaw)
     Matrix3f R_mid;
@@ -205,12 +254,12 @@ inline OuterLoopOutput body_outer_step(
     float psi_td_cmd = psi_td_in;
     if (has_yaw_goal && !st.in_upset) {
         const float e_goal = float(wrap_pi_d(psi_goal_rad - st.yaw_target_unwrapped_rad));
-        psi_td_cmd = sqrt_controller(e_goal, cfg.kp_yaw, cfg.accel_yaw_max_radss, dt);
+        psi_td_cmd = sqrt_controller(e_goal, cfg.kp_yaw, cfg.accel_yaw_max_radss, dt_eff);
         psi_td_cmd = constrain_float(psi_td_cmd, -yaw_slew_max, yaw_slew_max);
     }
     const float psi_td_eff = ff_scale * psi_td_cmd;
-    if (!st.in_upset && is_positive(dt)) {
-        const float step_adv = constrain_float(psi_td_eff * dt, -yaw_slew_max * dt, yaw_slew_max * dt);
+    if (!st.in_upset && dt_eff > 0.0f) {
+        const float step_adv = constrain_float(psi_td_eff * dt_eff, -yaw_slew_max * dt_eff, yaw_slew_max * dt_eff);
         st.yaw_target_unwrapped_rad += double(step_adv);
     }
 
@@ -226,8 +275,8 @@ inline OuterLoopOutput body_outer_step(
     out.ff_scale = ff_scale;
 
     if (st.in_upset) {
-        // Mode A: Pure isotropic SO(3) geodesic recovery
-        const Vector3f e_iso = quat_log_shortest(out.att_ang_error);
+        // Mode A: Pure isotropic SO(3) geodesic recovery (explicitly freezes yaw target during upset to prioritize level recovery)
+        const Vector3f e_iso = quat_log_shortest(out.att_ang_error, &st.prev_log_axis);
         const float kp_iso = MIN(cfg.kp_roll, cfg.kp_pitch);
         const Vector3f omega_raw = e_iso * kp_iso;
         float s = 1.0f;
@@ -237,7 +286,7 @@ inline OuterLoopOutput body_outer_step(
                 s = MIN(s, cfg.rate_max_rads[i] / a);
             }
         }
-        out.omega_cmd_body_rads = omega_raw * s;
+        out.omega_cmd_body_rads = apply_trans_slew(omega_raw * s);
         out.euler312_err_rad = e_iso;
         out.tilt_err_rad = e_iso.length();
         out.rate_scale_fb = s;
@@ -253,9 +302,9 @@ inline OuterLoopOutput body_outer_step(
     const double e_psi_d = constrain_value(e_psi_raw_d, -double(yaw_err_lim), double(yaw_err_lim));
 
     // P1-V3-1: Rate-limited continuous pullback on unwrapped target (NEVER jumps 135 deg or 358 deg!)
-    if (allow_yaw_pullback && is_positive(dt) && std::fabs(e_psi_raw_d) > double(yaw_err_lim)) {
+    if (allow_yaw_pullback && dt_eff > 0.0f && std::fabs(e_psi_raw_d) > double(yaw_err_lim)) {
         const double excess = e_psi_raw_d - e_psi_d;
-        const double max_pb_step = double(yaw_slew_max * dt);
+        const double max_pb_step = double(yaw_slew_max * dt_eff);
         const double pb = constrain_value(excess, -max_pb_step, max_pb_step);
         st.yaw_target_unwrapped_rad -= pb;
         // Refresh target quaternion after smooth pullback
@@ -296,7 +345,7 @@ inline OuterLoopOutput body_outer_step(
             s_fb = MIN(s_fb, rem / a);
         }
     }
-    out.omega_cmd_body_rads = omega_ff + omega_fb * s_fb;
+    out.omega_cmd_body_rads = apply_trans_slew(omega_ff + omega_fb * s_fb);
     out.euler312_err_rad = Vector3f(e_phi, e_theta, float(e_psi_raw_d));
     out.tilt_err_rad = tilt_err_rad;
     out.rate_scale_fb = s_fb;
@@ -453,7 +502,72 @@ struct BodyAllocResult {
     bool lim_thr_lower;
     bool front_cmd_sat;
     bool rear_cmd_sat;
+    bool roll_joint_sat;
+    float min_eig_M;
 };
+
+// Physical thrust-direction torque authority scales (closes R1-B P0 & R1-E P0-1):
+// At 0 deg (d_hat=(0,0,-1)): k_x=2*arm_y, k_z=2*km*yaw_fac (1:1 identical to legacy!).
+// At +-90 deg (d_hat=(+-1,0,0)): k_x=2*km*yaw_fac (body X = spin), k_z=2*arm_y (body Z = diff lift).
+// k_y uses CG-corrected actual rear lever arm (-r_rear_b.x) * rear_tr (closes R1-B P1 3.54% bias).
+inline Vector3f body_torque_scales(const BodyAllocGeom &g, const Vector3f &d_hat_B, float yaw_fac = 1.0f)
+{
+    const float k_diff = 2.0f * g.nom_arm_y;
+    const float k_spin = 2.0f * g.km * MAX(yaw_fac, 0.1f);
+    const float dx2 = constrain_float(d_hat_B.x * d_hat_B.x, 0.0f, 1.0f);
+    const float dz2 = constrain_float(d_hat_B.z * d_hat_B.z, 0.0f, 1.0f);
+    const float k_x = sqrtf((1.0f - dx2) * k_diff * k_diff + dx2 * k_spin * k_spin);
+    const float k_y = MAX(-g.r_rear_b.x, 0.05f) * g.rear_tr;
+    const float k_z = sqrtf((1.0f - dz2) * k_diff * k_diff + dz2 * k_spin * k_spin);
+    return Vector3f(k_x, k_y, k_z);
+}
+
+// Deterministic 6x6 symmetric Jacobi minimum eigenvalue solver (4 sweeps, exact to ~1e-6, zero heap).
+inline float sym6_min_eig(const float M_in[BODY_NW][BODY_NW])
+{
+    float A[BODY_NW][BODY_NW];
+    for (uint8_t i = 0; i < BODY_NW; i++) {
+        for (uint8_t j = 0; j < BODY_NW; j++) {
+            A[i][j] = 0.5f * (M_in[i][j] + M_in[j][i]);
+        }
+    }
+    for (uint8_t sweep = 0; sweep < 5; sweep++) {
+        for (uint8_t p = 0; p < BODY_NW; p++) {
+            for (uint8_t q = p + 1; q < BODY_NW; q++) {
+                const float apq = A[p][q];
+                if (fabsf(apq) < 1.0e-10f) {
+                    continue;
+                }
+                const float tau = (A[q][q] - A[p][p]) / (2.0f * apq);
+                const float t = (tau >= 0.0f) ? (1.0f / (tau + sqrtf(1.0f + tau * tau)))
+                                              : (-1.0f / (-tau + sqrtf(1.0f + tau * tau)));
+                const float c = 1.0f / sqrtf(1.0f + t * t);
+                const float s = t * c;
+                const float app = A[p][p] - t * apq;
+                const float aqq = A[q][q] + t * apq;
+                A[p][p] = app;
+                A[q][q] = aqq;
+                A[p][q] = A[q][p] = 0.0f;
+                for (uint8_t r = 0; r < BODY_NW; r++) {
+                    if (r == p || r == q) {
+                        continue;
+                    }
+                    const float arp = A[r][p];
+                    const float arq = A[r][q];
+                    A[r][p] = A[p][r] = c * arp - s * arq;
+                    A[r][q] = A[q][r] = s * arp + c * arq;
+                }
+            }
+        }
+    }
+    float min_e = A[0][0];
+    for (uint8_t i = 1; i < BODY_NW; i++) {
+        if (A[i][i] < min_e) {
+            min_e = A[i][i];
+        }
+    }
+    return min_e;
+}
 
 template <typename F>
 inline float bisect_range(float lo, float hi, bool feasible_at_lo, const F &feasible, uint8_t iters = 12)
@@ -510,7 +624,8 @@ inline bool wls_spd(
     const float *const v[],
     float *const u[],
     uint8_t nv,
-    float *min_pivot_out = nullptr)
+    float *min_pivot_out = nullptr,
+    float M_out[BODY_NW][BODY_NW] = nullptr)
 {
     if (nrows == 0 || nrows > BODY_NW) {
         return false;
@@ -540,6 +655,9 @@ inline bool wls_spd(
             float sum = 0.0f;
             for (uint8_t j = 0; j < BODY_NU; j++) {
                 sum += C[i][j] * B[k][j];
+            }
+            if (M_out != nullptr && nrows == BODY_NW) {
+                M_out[i][k] = M_out[k][i] = sum;
             }
             const float diagonal = sum;
             for (uint8_t j = 0; j < k; j++) {
@@ -648,45 +766,71 @@ inline BodyAllocResult solve_body_wrench(
         return res;
     }
 
-    const Vector3f d_hat_B = d_B / d_len;
-    res.d_hat_B = d_hat_B;
-
-    // 1. Build constant-geometry B_body and parallel-transport B5
-    float B[BODY_NW][BODY_NU];
-    build_body_matrix(g, d_hat_B, B);
-
-    Vector3f t1, t2;
-    parallel_transport_ortho_basis(d_hat_B, t2_prev, t2_prev_valid, t1, t2);
-    float B5[BODY_NW][BODY_NU] {};
-    for (uint8_t j = 0; j < BODY_NU; j++) {
-        B5[0][j] = B[0][j];
-        B5[1][j] = B[1][j];
-        B5[2][j] = B[2][j];
-        B5[3][j] = t1.x * B[3][j] + t1.y * B[4][j] + t1.z * B[5][j];
-        B5[4][j] = t2.x * B[3][j] + t2.y * B[4][j] + t2.z * B[5][j];
-    }
-
-    // 2. Decompose desired body torque along and perpendicular to d_hat_B
-    const Vector3f tau_par = d_hat_B * (tau_des_B * d_hat_B);
-    const Vector3f tau_perp = tau_des_B - tau_par;
-    const float v_F[BODY_NW]    { 4.0f * d_hat_B.x, 4.0f * d_hat_B.y, 4.0f * d_hat_B.z, 0.0f, 0.0f, 0.0f };
-    const float v_perp[BODY_NW] { 0.0f, 0.0f, 0.0f, tau_perp.x, tau_perp.y, tau_perp.z };
-    const float v_par[BODY_NW]  { 0.0f, 0.0f, 0.0f, tau_par.x,  tau_par.y,  tau_par.z };
-    const float v_F5[BODY_NW]   { 4.0f * d_hat_B.x, 4.0f * d_hat_B.y, 4.0f * d_hat_B.z, 0.0f, 0.0f, 0.0f };
-
-    float u_F[BODY_NU], u_perp[BODY_NU], u_par[BODY_NU], u_F_ns[BODY_NU];
-    const float *const vs3[3] { v_F, v_perp, v_par };
-    float *const us3[3] { u_F, u_perp, u_par };
-    const float *const vs1[1] { v_F5 };
-    float *const us1[1] { u_F_ns };
+    Vector3f d_hat_B = d_B / d_len;
+    const bool enforce_rol = (g.roll_joint_max_deg > 1.0f && g.roll_joint_max_deg < 89.0f);
+    const float rol_tan_lim = enforce_rol ? tanf(radians(g.roll_joint_max_deg)) : 1.0e6f;
     const float wt_inv = 1.0f / MAX(g.tangential_weight, 1.0f);
 
+    float B[BODY_NW][BODY_NU];
+    float B5[BODY_NW][BODY_NU] {};
+    float u_F[BODY_NU], u_perp[BODY_NU], u_par[BODY_NU], u_F_ns[BODY_NU];
     float min_piv = 0.0f;
-    if (!wls_spd(B, BODY_NW, d_hat_B, wt_inv, 1.0f, vs3, us3, 3, &min_piv) ||
-        !wls_spd(B5, BODY_NW - 1, d_hat_B, wt_inv, 0.0f, vs1, us1, 1, nullptr)) {
+    float M6[BODY_NW][BODY_NW] {};
+    bool roll_cone_clamped = false;
+
+    auto solve_linear_basis = [&](const Vector3f &dh) -> bool {
+        build_body_matrix(g, dh, B);
+        Vector3f t1, t2;
+        parallel_transport_ortho_basis(dh, t2_prev, t2_prev_valid, t1, t2);
+        for (uint8_t j = 0; j < BODY_NU; j++) {
+            B5[0][j] = B[0][j];
+            B5[1][j] = B[1][j];
+            B5[2][j] = B[2][j];
+            B5[3][j] = t1.x * B[3][j] + t1.y * B[4][j] + t1.z * B[5][j];
+            B5[4][j] = t2.x * B[3][j] + t2.y * B[4][j] + t2.z * B[5][j];
+        }
+        const Vector3f tau_par = dh * (tau_des_B * dh);
+        const Vector3f tau_perp = tau_des_B - tau_par;
+        const float v_F[BODY_NW]    { 4.0f * dh.x, 4.0f * dh.y, 4.0f * dh.z, 0.0f, 0.0f, 0.0f };
+        const float v_perp[BODY_NW] { 0.0f, 0.0f, 0.0f, tau_perp.x, tau_perp.y, tau_perp.z };
+        const float v_par[BODY_NW]  { 0.0f, 0.0f, 0.0f, tau_par.x,  tau_par.y,  tau_par.z };
+        const float v_F5[BODY_NW]   { 4.0f * dh.x, 4.0f * dh.y, 4.0f * dh.z, 0.0f, 0.0f, 0.0f };
+        const float *const vs3[3] { v_F, v_perp, v_par };
+        float *const us3[3] { u_F, u_perp, u_par };
+        const float *const vs1[1] { v_F5 };
+        float *const us1[1] { u_F_ns };
+        return wls_spd(B, BODY_NW, dh, wt_inv, 1.0f, vs3, us3, 3, &min_piv, M6) &&
+               wls_spd(B5, BODY_NW - 1, dh, wt_inv, 0.0f, vs1, us1, 1, nullptr);
+    };
+
+    if (!solve_linear_basis(d_hat_B)) {
         return res;
     }
+
+    // Mechanical roll-joint cone guard on pure lift direction (closes R1-B P1 & R1-E P1-4):
+    // Pure lift arm roll angle is scale-invariant in k; clamp d_hat_B.y smoothly inside the feasible cone
+    // when lateral thrust demand exceeds the physical +-TTLT_JNT_ROL_MAX arm limit.
+    if (enforce_rol) {
+        const float tan_r = fabsf(u_F_ns[1]) / MAX(norm(u_F_ns[0], u_F_ns[2]), 1.0e-4f);
+        const float tan_l = fabsf(u_F_ns[4]) / MAX(norm(u_F_ns[3], u_F_ns[5]), 1.0e-4f);
+        const float tan_max = MAX(tan_r, tan_l);
+        const float tan_target = rol_tan_lim * 0.96f;
+        if (tan_max > tan_target && fabsf(d_hat_B.y) > 1.0e-4f) {
+            const float xz = norm(d_hat_B.x, d_hat_B.z);
+            if (xz > 1.0e-4f) {
+                const float ratio = tan_target / tan_max;
+                Vector3f dh_clamped(d_hat_B.x, d_hat_B.y * ratio, d_hat_B.z);
+                dh_clamped.normalize();
+                if (solve_linear_basis(dh_clamped)) {
+                    d_hat_B = dh_clamped;
+                    roll_cone_clamped = true;
+                }
+            }
+        }
+    }
+    res.d_hat_B = d_hat_B;
     res.sigma_min = min_piv;
+    res.min_eig_M = sym6_min_eig(M6);
 
     float u_F_sp[BODY_NU];
     for (uint8_t j = 0; j < BODY_NU; j++) {
@@ -708,7 +852,8 @@ inline BodyAllocResult solve_body_wrench(
     struct Eval {
         bool upper;
         bool lower;
-        bool ok() const { return !upper && !lower; }
+        bool roll_over;
+        bool ok() const { return !upper && !lower && !roll_over; }
     };
     auto evaluate = [&](float k_val, float sp_perp, float sp_par, float *u_out) -> Eval {
         for (uint8_t j = 0; j < BODY_NU; j++) {
@@ -728,6 +873,9 @@ inline BodyAllocResult solve_body_wrench(
         Eval e;
         e.upper = (MAX(MAX(t_ru, t_rd), MAX(t_lu, t_ld)) > 1.0f) || (fabsf(u_out[6]) > 1.0f);
         e.lower = (MIN(MIN(t_ru, t_rd), MIN(t_lu, t_ld)) < 0.0f) || ((f_r * d_hat_B) < 0.0f) || ((f_l * d_hat_B) < 0.0f);
+        const bool rr_over = enforce_rol && (f_r.length() > 0.02f) && (fabsf(f_r.y) > rol_tan_lim * norm(f_r.x, f_r.z) * 1.001f);
+        const bool rl_over = enforce_rol && (f_l.length() > 0.02f) && (fabsf(f_l.y) > rol_tan_lim * norm(f_l.x, f_l.z) * 1.001f);
+        e.roll_over = rr_over || rl_over;
         return e;
     };
     auto flag_par_axes = [&]() {
@@ -777,13 +925,21 @@ inline BodyAllocResult solve_body_wrench(
         e = evaluate(k, s_perp, s_par, u);
     }
 
-    // Still infeasible: scale tau_perp and tau_par proportionally
+    // Still infeasible (motor sat or roll-joint limit): scale tau_perp and tau_par proportionally
+    bool torque_roll_clamped = false;
     if (!e.ok()) {
+        if (e.roll_over) {
+            torque_roll_clamped = true;
+        }
         const float s_par0 = s_par;
         const float scale = bisect_range(0.0f, 1.0f, true, [&](float x) { return evaluate(k, x, x * s_par0, u).ok(); });
         s_perp = scale;
         s_par = scale * s_par0;
         lim_r = lim_p = lim_y = true;
+    }
+    res.roll_joint_sat = roll_cone_clamped || torque_roll_clamped;
+    if (res.roll_joint_sat) {
+        lim_r = true;
     }
 
     evaluate(k, s_perp, s_par, u);
@@ -846,18 +1002,20 @@ inline BodyAllocResult solve_body_wrench(
     return res;
 }
 
-// 21-point constrained feasibility Pre-Arm check (P1-V2-3):
-// theta in {-120,-90,-45,0,45,90,120} deg x {(0 deg,0), (8 deg fwd), (8 deg lat)}
-inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out = nullptr)
+// 21-point + real-hover constrained feasibility Pre-Arm check (closes R1-B P1 & R1-E P0-2):
+// Uses true sigma_min(B W^{-1/2}) = sqrt(sym6_min_eig(M)) >= 0.05, actual hover_thr & comp_gain,
+// and verifies roll_joint_max_deg is NOT exceeded at 8 deg lateral hover across -120..+120 deg.
+inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out = nullptr,
+                                float hover_thr = 0.45f, float comp_gain = 1.0f)
 {
-    if (!g.valid()) {
+    if (!g.valid() || !isfinite(hover_thr) || !isfinite(comp_gain) || hover_thr < 0.15f || hover_thr > 0.90f || comp_gain < 0.8f || comp_gain > 2.0f) {
         return false;
     }
     static const float thetas_deg[7] = { -120.0f, -90.0f, -45.0f, 0.0f, 45.0f, 90.0f, 120.0f };
     static const float leans_deg[3]  = { 0.0f, 8.0f, 8.0f };
     static const float azs_deg[3]    = { 0.0f, 0.0f, 90.0f };
 
-    float worst_sigma = 1.0e9f;
+    float worst_true_sigma = 1.0e9f;
     for (uint8_t ti = 0; ti < 7; ti++) {
         Matrix3f R_wb;
         R_wb.from_euler312(0.0f, radians(thetas_deg[ti]), 0.0f);
@@ -871,14 +1029,19 @@ inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out =
             float arm_prev[2] { 0.0f, 0.0f };
             bool arm_valid = false;
             const BodyAllocResult r = solve_body_wrench(
-                g, d_B, 0.45f, 1.0f, 1.0f, 0.70f,
+                g, d_B, hover_thr, comp_gain, 1.0f, MAX(0.75f, hover_thr + 0.15f),
                 Vector3f(0.0f, 0.0f, 0.0f), 0.2f,
                 t2_prev, t2_valid, arm_prev, arm_valid);
-            if (!r.ok || r.sigma_min < 0.02f) {
+            if (!r.ok || r.sigma_min < 0.02f || !isfinite(r.min_eig_M) || r.min_eig_M < 0.0025f) {
                 return false;
             }
-            if (r.sigma_min < worst_sigma) {
-                worst_sigma = r.sigma_min;
+            const float true_sig = sqrtf(r.min_eig_M);
+            if (true_sig < worst_true_sigma) {
+                worst_true_sigma = true_sig;
+            }
+            // Must not saturate motors or roll-joint cone at 8 deg hover under current hover_thr & comp_gain
+            if (r.roll_joint_sat) {
+                return false;
             }
             for (uint8_t m = 0; m < 4; m++) {
                 if (r.thrust[m] < 0.05f || r.thrust[m] > 0.95f) {
@@ -895,7 +1058,7 @@ inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out =
         }
     }
     if (worst_sigma_out != nullptr) {
-        *worst_sigma_out = worst_sigma;
+        *worst_sigma_out = worst_true_sigma;
     }
     return true;
 }
