@@ -363,6 +363,47 @@ void AP_LKJoint::update()
                                         AP_HAL::micros64(), i, node, cmd, ang, spd, iq, temp, state, err, age);
         }
     }
+#if !defined(HAL_BOOTLOADER_BUILD)
+    // 1 Hz CAN2 bus statistics using standard ArduPilot CANS schema
+    if (now_ms - _cans_log_ms >= 1000U) {
+        _cans_log_ms = now_ms;
+        AP_HAL::CANIface::bus_stats_t snap {};
+        if (_driver->get_can_statistics(snap)) {
+            uint32_t etx = 0;
+            uint32_t stx = 0;
+            uint32_t ftx = 0;
+            {
+                WITH_SEMAPHORE(_driver->sem);
+                etx = _driver->ext_tx_ok;
+                stx = _driver->joint_tx_ok;
+                ftx = _driver->ext_tx_fail;
+                for (uint8_t i = 0; i < AP_LKJOINT_MAX_JOINTS; i++) {
+                    ftx += _driver->joints[i].tx_fail;
+                }
+            }
+            AP::logger().WriteStreaming("CANS",
+                                        "TimeUS,I,T,Trq,Trej,Tov,Tto,Tab,R,Rov,Rer,Bo,Etx,Stx,Ftx",
+                                        "s#-------------",
+                                        "F--------------",
+                                        "QBIIIIIIIIIIIII",
+                                        AP_HAL::micros64(),
+                                        _driver->get_driver_index(),
+                                        snap.tx_success,
+                                        snap.tx_requests,
+                                        snap.tx_rejected,
+                                        snap.tx_overflow,
+                                        snap.tx_timedout,
+                                        snap.tx_abort,
+                                        snap.rx_received,
+                                        snap.rx_overflow,
+                                        snap.rx_errors,
+                                        snap.num_busoff_err,
+                                        etx,
+                                        stx,
+                                        ftx);
+        }
+    }
+#endif
 #endif
 }
 
@@ -454,7 +495,12 @@ AP_LKJoint_Driver::AP_LKJoint_Driver(AP_LKJoint &frontend) :
 bool AP_LKJoint_Driver::send(uint8_t node, const uint8_t data[8])
 {
     AP_HAL::CANFrame frame(LKJ_ID_BASE + node, data, 8, false);
-    return write_frame(frame, 1000);
+    const bool ok = write_frame(frame, 1000);
+    if (ok) {
+        WITH_SEMAPHORE(sem);
+        joint_tx_ok++;
+    }
+    return ok;
 }
 
 bool AP_LKJoint_Driver::register_ext_handler(ExtFrameHandler receive, ExtFrameProvider transmit)
@@ -621,7 +667,13 @@ void AP_LKJoint_Driver::loop()
                 uint32_t interval_us = period_us;
                 if (transmit(frame, interval_us)) {
                     // Do not block joint writes or leave an old command queued on a stalled bus.
-                    write_frame(frame, 0, 1000);
+                    const bool ok = write_frame(frame, 0, 1000);
+                    WITH_SEMAPHORE(sem);
+                    if (ok) {
+                        ext_tx_ok++;
+                    } else {
+                        ext_tx_fail++;
+                    }
                 }
                 ext_next_us = now_us + interval_us;
             }

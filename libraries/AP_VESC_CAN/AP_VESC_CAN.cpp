@@ -18,6 +18,47 @@ constexpr uint8_t SET_CURRENT = 1;
 constexpr uint8_t STATUS1 = 9;
 constexpr uint8_t STATUS4 = 16;
 constexpr uint8_t STATUS5 = 27;
+constexpr uint8_t DIAG1 = 0xE0;
+constexpr uint8_t DIAG2 = 0xE1;
+constexpr uint8_t DIAG3 = 0xE2;
+constexpr uint8_t CRASH = 0xE3;
+
+const char *vesc_fault_name(uint8_t code)
+{
+    switch (code) {
+    case 0:  return "NONE";
+    case 1:  return "OVER_VOLT";
+    case 2:  return "UNDER_VOLT";
+    case 3:  return "DRV";
+    case 4:  return "ABS_OVER_CURR";
+    case 5:  return "OVER_TEMP_FET";
+    case 6:  return "OVER_TEMP_MOT";
+    case 7:  return "GATE_DRV_OV";
+    case 8:  return "GATE_DRV_UV";
+    case 9:  return "MCU_UNDER_VOLT";
+    case 10: return "WDT_RESET";
+    case 11: return "ENC_SPI";
+    case 12: return "ENC_SC_MIN";
+    case 13: return "ENC_SC_MAX";
+    case 14: return "FLASH_CORRUPT";
+    case 15: return "HI_OFS_CURR1";
+    case 16: return "HI_OFS_CURR2";
+    case 17: return "HI_OFS_CURR3";
+    case 18: return "UNBAL_CURR";
+    case 19: return "BRK";
+    case 20: return "RES_LOT";
+    case 21: return "RES_DOS";
+    case 22: return "RES_LOS";
+    case 23: return "FLASH_APPCFG";
+    case 24: return "FLASH_MCCFG";
+    case 25: return "ENC_NO_MAG";
+    case 26: return "ENC_MAG_STR";
+    case 27: return "PHASE_FILTER";
+    case 28: return "ENC_FAULT";
+    case 29: return "LV_OUT_FAULT";
+    default: return "UNKNOWN";
+    }
+}
 constexpr uint32_t STATUS1_FRESH_MS = 50U; // 2.5 periods at 50 Hz
 constexpr float OUTPUT_FAULT_CMD_DUTY = 0.10f;
 constexpr int16_t OUTPUT_FAULT_MIN_CURRENT_DA = 3;
@@ -213,6 +254,9 @@ void AP_VESC_CAN::update()
             if (online) { st_flags |= (1U << 0); }
             if (status1_fresh(now_ms)) { st_flags |= (1U << 1); }
             if (_reported_output_fault) { st_flags |= (1U << 2); }
+            const bool diag1_fresh = _have_diag1 && (now_ms - _diag1_ms <= STATUS_TIMEOUT_MS);
+            if (diag1_fresh && _diag1_fault_now != 0) { st_flags |= (1U << 3); }
+            if (diag1_fresh && (_diag1_status_drv & 0x8000U) != 0U) { st_flags |= (1U << 4); }
         }
         // @LoggerMessage: M22V
         // @Description: M22 rear VESC CAN telemetry with signed RPM
@@ -223,11 +267,147 @@ void AP_VESC_CAN::update()
         // @Field: Curr: Motor current from STATUS1 (A)
         // @Field: Temp: FET temperature (degC)
         // @Field: Volt: Input voltage (V)
-        // @Field: St: Bitmask: bit0=online, bit1=status1_fresh, bit2=output_fault
+        // @Field: St: Bitmask: bit0=online, bit1=status1_fresh, bit2=output_fault, bit3=vesc_fault, bit4=last_gasp
         AP::logger().WriteStreaming("M22V", "TimeUS,RPM,CDty,MDty,Curr,Temp,Volt,St", "QffffffB",
                                     AP_HAL::micros64(), s_rpm, duty, m_duty, curr_a, temp_c, volt_v, st_flags);
     }
 #endif
+
+    // Drain VESC diagnostic blackbox queues (M22D / M22R) and emit edge-triggered GCS alerts
+    Diag1Sample d1_local[DIAG1_Q_SIZE];
+    uint8_t d1_n = 0;
+    Diag2Sample d2_local[DIAG2_Q_SIZE];
+    uint8_t d2_n = 0;
+    {
+        WITH_SEMAPHORE(_sem);
+        const uint32_t sem_now_ms = AP_HAL::millis();
+        // Independent timeout flush: if DIAG2 reported a crash and DIAG3 never arrived within 1500 ms,
+        // emit exactly one PC=0 fallback M22R and lock this crash generation until next VESC reboot.
+        if (_have_diag2 && ((_diag2_latest.boot_crash >> 4) != 0U) &&
+            !_have_diag3 && !_diag3_logged && !_diag3_fallback_done &&
+            _diag2_waiting_diag3 &&
+            int32_t(sem_now_ms - _diag2_wait_diag3_ms) >= 1500) {
+            _diag3_fallback_done = true;
+            _diag3_logged = true;
+            _diag2_waiting_diag3 = false;
+            _diag2_wait_diag3_ms = 0;
+            enqueue_diag2_locked(_diag2_latest);
+        }
+        while (_diag1_q_count > 0 && d1_n < DIAG1_Q_SIZE) {
+            d1_local[d1_n++] = _diag1_q[_diag1_q_head];
+            _diag1_q_head = (_diag1_q_head + 1U) % DIAG1_Q_SIZE;
+            _diag1_q_count--;
+        }
+        while (_diag2_q_count > 0 && d2_n < DIAG2_Q_SIZE) {
+            d2_local[d2_n++] = _diag2_q[_diag2_q_head];
+            _diag2_q_head = (_diag2_q_head + 1U) % DIAG2_Q_SIZE;
+            _diag2_q_count--;
+        }
+    }
+
+    for (uint8_t i = 0; i < d1_n; i++) {
+        const Diag1Sample &s = d1_local[i];
+#if HAL_LOGGING_ENABLED
+        // @LoggerMessage: M22D
+        // @Description: M22 VESC real-time fault, DRV8301, and 20kHz min input voltage diagnostics
+        // @Field: TimeUS: Arrival timestamp on flight controller
+        // @Field: Flt: Active VESC mc_fault_code
+        // @Field: LFlt: Latched most recent non-zero VESC fault code
+        // @Field: Drv: Bits 0..11 DRV8301 faults, b12 nFAULT, b13 gateEn, b14 timeout, b15 lastGasp
+        // @Field: VMin: Window minimum raw ADC input voltage (V)
+        // @Field: FCnt: Wrapping fault event count since VESC boot
+        // @Field: Flg: Bits 0..3 seq, b4 BOR3, b5 emergency, b6 prevCrash, b7 IWDGboot
+        AP::logger().WriteStreaming("M22D", "TimeUS,Flt,LFlt,Drv,VMin,FCnt,Flg", "QBBHfBB",
+                                    s.time_us,
+                                    s.fault_now,
+                                    s.fault_latched,
+                                    s.status_drv,
+                                    s.vin_min_cv * 0.01f,
+                                    s.fault_count,
+                                    s.flags_seq);
+#endif
+        if (s.fault_now != _reported_vesc_fault) {
+            _reported_vesc_fault = s.fault_now;
+            if (s.fault_now != 0) {
+                GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "VESC %d fault: %s (%u) drv=0x%03x vMin=%.2fV",
+                              int(_can_id), vesc_fault_name(s.fault_now), unsigned(s.fault_now),
+                              unsigned(s.status_drv & 0x0FFFU), double(s.vin_min_cv * 0.01f));
+            } else {
+                GCS_SEND_TEXT(MAV_SEVERITY_INFO, "VESC %d fault cleared", int(_can_id));
+            }
+        }
+        const bool lg = (s.status_drv & 0x8000U) != 0U;
+        const bool emerg = (s.flags_seq & (1U << 5)) != 0U;
+        if (lg && (!_reported_last_gasp || (emerg && (now_ms - _last_gasp_alert_ms >= 1000U)))) {
+            _reported_last_gasp = true;
+            _last_gasp_alert_ms = now_ms;
+            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "VESC %d LAST-GASP power drop! vMin=%.2fV",
+                          int(_can_id), double(s.vin_min_cv * 0.01f));
+        } else if (!lg) {
+            _reported_last_gasp = false;
+        }
+    }
+
+    for (uint8_t i = 0; i < d2_n; i++) {
+        const Diag2Sample &s = d2_local[i];
+#if HAL_LOGGING_ENABLED
+        // @LoggerMessage: M22R
+        // @Description: M22 VESC reset reason, crash forensic blackbox, and VESC-side CAN ESR stats
+        // @Field: TimeUS: Frame arrival timestamp on flight controller
+        // @Field: Rst: Boot RCC->CSR bits 31..24 (0xFF = live CRASH 0xE3 bare-metal frame)
+        // @Field: BSeq: Bits 0..3 boot count, bits 4..7 crash kind (1=HF 2=MM 3=BF 4=UF 5=Halt 6=NMI)
+        // @Field: UpS: VESC uptime seconds (or vin_cv on live CRASH 0xE3 frame)
+        // @Field: Tec: VESC STM32 CAN1 transmit error counter
+        // @Field: Rec: VESC STM32 CAN1 receive error counter
+        // @Field: Esr: VESC CAN1 ESR flags/LEC and RX overflow bit7
+        // @Field: CErr: VESC CAN RX overflow + TX failure count
+        // @Field: PC: Crash stacked PC or halt return address
+        // @Field: Cfsr: Crash SCB->CFSR or halt ASCII tag (or cached fault on live CRASH 0xE3)
+        AP::logger().WriteStreaming("M22R", "TimeUS,Rst,BSeq,UpS,Tec,Rec,Esr,CErr,PC,Cfsr", "QBBHBBBBII",
+                                    s.time_us,
+                                    s.rcc_csr,
+                                    s.boot_crash,
+                                    s.uptime_s,
+                                    s.can_tec,
+                                    s.can_rec,
+                                    s.can_esr_flags,
+                                    s.can_err_cnt,
+                                    s.crash_pc,
+                                    s.crash_cfsr);
+#endif
+        if (s.is_live_crash) {
+            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "VESC %d CRASH! kind=%u flt=%u pc=0x%08lx v=%.2fV",
+                          int(_can_id), unsigned(s.boot_crash >> 4), unsigned(s.crash_cfsr),
+                          (unsigned long)s.crash_pc, double(s.uptime_s * 0.01f));
+            continue;
+        }
+        const uint8_t boot_seq = s.boot_crash & 0x0FU;
+        const uint8_t crash_kind = s.boot_crash >> 4;
+        if (_have_prev_uptime) {
+            if ((s.uptime_s + 2U < _prev_uptime_s) || (boot_seq != _prev_boot_seq)) {
+                _reported_boot_anom = false;
+                _reported_crash_pc = false;
+                GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "VESC %d REBOOTED! csr=0x%02x cr=%u up=%us",
+                              int(_can_id), unsigned(s.rcc_csr), unsigned(crash_kind), unsigned(s.uptime_s));
+            }
+        }
+        _have_prev_uptime = true;
+        _prev_uptime_s = s.uptime_s;
+        _prev_boot_seq = boot_seq;
+
+        const bool abnormal_csr = ((s.rcc_csr & 0xE0U) != 0U) ||
+                                  (((s.rcc_csr & 0x02U) != 0U) && ((s.rcc_csr & 0x08U) == 0U));
+        if (!_reported_boot_anom && (abnormal_csr || crash_kind != 0U)) {
+            _reported_boot_anom = true;
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "VESC %d prev reset: csr=0x%02x cr=%u boot=%u",
+                          int(_can_id), unsigned(s.rcc_csr), unsigned(crash_kind), unsigned(boot_seq));
+        }
+        if (!_reported_crash_pc && crash_kind != 0U && (s.crash_pc != 0U || s.crash_cfsr != 0U)) {
+            _reported_crash_pc = true;
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "VESC %d crash: pc=0x%08lx cfsr=0x%08lx",
+                          int(_can_id), (unsigned long)s.crash_pc, (unsigned long)s.crash_cfsr);
+        }
+    }
 }
 
 bool AP_VESC_CAN::get_rear_telem(float &signed_rpm, float &cmd_duty, float &meas_duty, bool &healthy) const
@@ -264,6 +444,18 @@ bool AP_VESC_CAN::get_tx_frame(AP_HAL::CANFrame &frame, uint32_t &interval_us)
     const uint32_t id = AP_HAL::CANFrame::FlagEFF | (uint32_t(packet) << 8) | uint32_t(_can_id);
     frame = AP_HAL::CANFrame(id, payload, sizeof(payload), false);
     return true;
+}
+
+void AP_VESC_CAN::enqueue_diag2_locked(const Diag2Sample &sample)
+{
+    const uint8_t tail = (_diag2_q_head + _diag2_q_count) % DIAG2_Q_SIZE;
+    if (_diag2_q_count < DIAG2_Q_SIZE) {
+        _diag2_q[tail] = sample;
+        _diag2_q_count++;
+    } else {
+        const uint8_t last = (_diag2_q_head + DIAG2_Q_SIZE - 1U) % DIAG2_Q_SIZE;
+        _diag2_q[last] = sample;
+    }
 }
 
 void AP_VESC_CAN::handle_frame(const AP_HAL::CANFrame &frame)
@@ -334,6 +526,166 @@ void AP_VESC_CAN::handle_frame(const AP_HAL::CANFrame &frame)
         break;
     }
 
+    case DIAG1: {
+        if (frame.dlc != 8) {
+            return;
+        }
+        Diag1Sample s {};
+        s.time_us = AP_HAL::micros64();
+        s.fault_now = frame.data[0];
+        s.fault_latched = frame.data[1];
+        s.status_drv = be16toh_ptr(&frame.data[2]);
+        s.vin_min_cv = be16toh_ptr(&frame.data[4]);
+        s.fault_count = frame.data[6];
+        s.flags_seq = frame.data[7];
+        {
+            WITH_SEMAPHORE(_sem);
+            _have_diag1 = true;
+            _diag1_ms = AP_HAL::millis();
+            _diag1_fault_now = s.fault_now;
+            _diag1_status_drv = s.status_drv;
+            const uint8_t tail = (_diag1_q_head + _diag1_q_count) % DIAG1_Q_SIZE;
+            if (_diag1_q_count < DIAG1_Q_SIZE) {
+                _diag1_q[tail] = s;
+                _diag1_q_count++;
+            } else {
+                const uint8_t last = (_diag1_q_head + DIAG1_Q_SIZE - 1U) % DIAG1_Q_SIZE;
+                _diag1_q[last] = s;
+            }
+        }
+        return;
+    }
+
+    case DIAG2: {
+        if (frame.dlc != 8) {
+            return;
+        }
+        const uint64_t t_us = AP_HAL::micros64();
+        {
+            WITH_SEMAPHORE(_sem);
+            const uint32_t now_ms = AP_HAL::millis();
+            const uint8_t new_boot_crash = frame.data[1];
+            const uint16_t new_uptime = be16toh_ptr(&frame.data[2]);
+            if (_have_diag2 &&
+                ((new_uptime + 2U < _diag2_latest.uptime_s) ||
+                 ((new_boot_crash & 0x0FU) != (_diag2_latest.boot_crash & 0x0FU)))) {
+                // VESC rebooted: reset per-boot DIAG3 pairing and fallback generation lock
+                _have_diag3 = false;
+                _diag3_logged = false;
+                _diag3_fallback_done = false;
+                _diag3_pc = 0;
+                _diag3_cfsr = 0;
+                _diag2_waiting_diag3 = false;
+                _diag2_wait_diag3_ms = 0;
+            }
+            _have_diag2 = true;
+            _diag2_latest.time_us = t_us;
+            _diag2_latest.rcc_csr = frame.data[0];
+            _diag2_latest.boot_crash = new_boot_crash;
+            _diag2_latest.uptime_s = new_uptime;
+            _diag2_latest.can_tec = frame.data[4];
+            _diag2_latest.can_rec = frame.data[5];
+            _diag2_latest.can_esr_flags = frame.data[6];
+            _diag2_latest.can_err_cnt = frame.data[7];
+            _diag2_latest.is_live_crash = false;
+            bool enqueue_now = true;
+            if ((new_boot_crash >> 4) != 0U) {
+                if (_diag3_logged || _diag3_fallback_done) {
+                    // Already emitted one M22R (combined or timeout fallback) for this crash generation:
+                    // suppress repeated 500 ms / 5 s DIAG2 frames until next VESC reboot.
+                    _diag2_latest.crash_pc = _have_diag3 ? _diag3_pc : 0;
+                    _diag2_latest.crash_cfsr = _have_diag3 ? _diag3_cfsr : 0;
+                    _diag2_waiting_diag3 = false;
+                    _diag2_wait_diag3_ms = 0;
+                    enqueue_now = false;
+                } else if (_have_diag3) {
+                    _diag2_latest.crash_pc = _diag3_pc;
+                    _diag2_latest.crash_cfsr = _diag3_cfsr;
+                    _diag3_logged = true;
+                    _diag2_waiting_diag3 = false;
+                    _diag2_wait_diag3_ms = 0;
+                    enqueue_now = true;
+                } else {
+                    _diag2_latest.crash_pc = 0;
+                    _diag2_latest.crash_cfsr = 0;
+                    if (!_diag2_waiting_diag3) {
+                        _diag2_waiting_diag3 = true;
+                        _diag2_wait_diag3_ms = now_ms;
+                        enqueue_now = false;
+                    } else if (int32_t(now_ms - _diag2_wait_diag3_ms) < 1500) {
+                        enqueue_now = false;
+                    } else {
+                        _diag3_fallback_done = true;
+                        _diag3_logged = true;
+                        _diag2_waiting_diag3 = false;
+                        _diag2_wait_diag3_ms = 0;
+                        enqueue_now = true;
+                    }
+                }
+            } else {
+                _diag2_latest.crash_pc = 0;
+                _diag2_latest.crash_cfsr = 0;
+                _diag2_waiting_diag3 = false;
+                _diag2_wait_diag3_ms = 0;
+            }
+            if (enqueue_now) {
+                enqueue_diag2_locked(_diag2_latest);
+            }
+        }
+        return;
+    }
+
+    case DIAG3: {
+        if (frame.dlc != 8) {
+            return;
+        }
+        const uint64_t t_us = AP_HAL::micros64();
+        const uint32_t pc = be32toh_ptr(&frame.data[0]);
+        const uint32_t cfsr = be32toh_ptr(&frame.data[4]);
+        {
+            WITH_SEMAPHORE(_sem);
+            if (_diag3_logged || _diag3_fallback_done) {
+                // Crash generation already logged (combined or fallback): suppress repeat/late DIAG3
+                return;
+            }
+            _have_diag3 = true;
+            _diag3_pc = pc;
+            _diag3_cfsr = cfsr;
+            // Only enqueue one combined M22R once matching DIAG2 exists (avoid duplicates / zero-CSR records)
+            if (_have_diag2 && ((_diag2_latest.boot_crash >> 4) != 0U)) {
+                Diag2Sample snap = _diag2_latest;
+                snap.time_us = t_us;
+                snap.crash_pc = pc;
+                snap.crash_cfsr = cfsr;
+                snap.is_live_crash = false;
+                _diag3_logged = true;
+                _diag2_waiting_diag3 = false;
+                _diag2_wait_diag3_ms = 0;
+                enqueue_diag2_locked(snap);
+            }
+        }
+        return;
+    }
+
+    case CRASH: {
+        if (frame.dlc != 8) {
+            return;
+        }
+        Diag2Sample snap {};
+        snap.time_us = AP_HAL::micros64();
+        snap.rcc_csr = 0xFFU;
+        snap.boot_crash = uint8_t((frame.data[0] & 0x0FU) << 4);
+        snap.uptime_s = be16toh_ptr(&frame.data[2]); // vin_cv on live CRASH frame
+        snap.crash_pc = be32toh_ptr(&frame.data[4]);
+        snap.crash_cfsr = frame.data[1]; // cached mc_fault_code
+        snap.is_live_crash = true;
+        {
+            WITH_SEMAPHORE(_sem);
+            enqueue_diag2_locked(snap);
+        }
+        return;
+    }
+
     default:
         return;
     }
@@ -370,6 +722,10 @@ bool AP_VESC_CAN::pre_arm_check(char *fail_msg, uint8_t fail_msg_len) const
             reason = "FET temperature out of range";
         } else if (_have_status5 && _input_voltage_dv <= 0) {
             reason = "invalid input voltage";
+        } else if (_have_diag1 && (AP_HAL::millis() - _diag1_ms <= STATUS_TIMEOUT_MS) && _diag1_fault_now != 0) {
+            hal.util->snprintf(fail_msg, fail_msg_len, "VESC: active fault %s (%u)",
+                               vesc_fault_name(_diag1_fault_now), unsigned(_diag1_fault_now));
+            return false;
         } else {
             return true;
         }

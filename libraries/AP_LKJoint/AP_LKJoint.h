@@ -79,6 +79,9 @@ public:
     bool register_ext_handler(ExtFrameHandler receive, ExtFrameProvider transmit);
 
     HAL_Semaphore sem;
+    uint32_t ext_tx_ok;
+    uint32_t ext_tx_fail;
+    uint32_t joint_tx_ok;
 
     static constexpr uint8_t STATE_INIT  = 0;
     static constexpr uint8_t STATE_ERROR = 1;
@@ -137,6 +140,7 @@ private:
     AP_LKJoint_Driver *_driver;
 
     uint32_t _log_us;
+    uint32_t _cans_log_ms;
     bool     _online[AP_LKJOINT_MAX_JOINTS];
     bool     _fault[AP_LKJOINT_MAX_JOINTS];
 };

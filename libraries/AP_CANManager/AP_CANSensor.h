@@ -39,6 +39,21 @@ public:
     // Return true if this sensor has been successfully registered to a driver and initialized.
     bool initialized() const { return _initialized; }
 
+#if !defined(HAL_BOOTLOADER_BUILD)
+    bool get_can_statistics(AP_HAL::CANIface::bus_stats_t &out) const {
+        if (!_initialized || _can_iface == nullptr) {
+            return false;
+        }
+        const AP_HAL::CANIface::bus_stats_t *s = _can_iface->get_statistics();
+        if (s == nullptr) {
+            return false;
+        }
+        out = *s;
+        return true;
+    }
+#endif
+    uint8_t get_driver_index() const { return _driver_index; }
+
     // handler for incoming frames
     virtual void handle_frame(AP_HAL::CANFrame &frame) = 0;
 

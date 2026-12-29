@@ -70,6 +70,63 @@ private:
     bool _have_status5;
     int16_t _fet_temp_ddeg;
     int16_t _input_voltage_dv;
+
+    // M22 VESC diagnostic blackbox telemetry (DIAG1=0xE0, DIAG2=0xE1, DIAG3=0xE2, CRASH=0xE3)
+    struct Diag1Sample {
+        uint64_t time_us;
+        uint8_t fault_now;
+        uint8_t fault_latched;
+        uint16_t status_drv;
+        uint16_t vin_min_cv;
+        uint8_t fault_count;
+        uint8_t flags_seq;
+    };
+    struct Diag2Sample {
+        uint64_t time_us;
+        uint8_t rcc_csr;
+        uint8_t boot_crash;
+        uint16_t uptime_s;
+        uint8_t can_tec;
+        uint8_t can_rec;
+        uint8_t can_esr_flags;
+        uint8_t can_err_cnt;
+        uint32_t crash_pc;
+        uint32_t crash_cfsr;
+        bool is_live_crash;
+    };
+    static constexpr uint8_t DIAG1_Q_SIZE = 4;
+    static constexpr uint8_t DIAG2_Q_SIZE = 4;
+    Diag1Sample _diag1_q[DIAG1_Q_SIZE];
+    uint8_t _diag1_q_head;
+    uint8_t _diag1_q_count;
+    Diag2Sample _diag2_q[DIAG2_Q_SIZE];
+    uint8_t _diag2_q_head;
+    uint8_t _diag2_q_count;
+    bool _have_diag1;
+    uint32_t _diag1_ms;
+    uint8_t _diag1_fault_now;
+    uint16_t _diag1_status_drv;
+    void enqueue_diag2_locked(const Diag2Sample &sample);
+
+    bool _have_diag2;
+    bool _diag2_waiting_diag3;
+    uint32_t _diag2_wait_diag3_ms;
+    Diag2Sample _diag2_latest;
+    bool _have_diag3;
+    bool _diag3_logged;
+    bool _diag3_fallback_done;
+    uint32_t _diag3_pc;
+    uint32_t _diag3_cfsr;
+
+    // Main-thread GCS alert tracking
+    uint8_t _reported_vesc_fault;
+    bool _reported_last_gasp;
+    uint32_t _last_gasp_alert_ms;
+    bool _have_prev_uptime;
+    uint16_t _prev_uptime_s;
+    uint8_t _prev_boot_seq;
+    bool _reported_boot_anom;
+    bool _reported_crash_pc;
 };
 
 namespace AP {
