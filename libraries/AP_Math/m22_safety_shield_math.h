@@ -293,7 +293,7 @@ inline PlaneEvalOut evaluate_plane_limits(const UnpackedShield &sh,
             continue;
         }
         const Vector3f &n = sh.planes[k].n_ned;
-        const float d_eff = sh.planes[k].d_margin_m - (stale_extrap ? (dp_extrap_ned * n) : 0.0f);
+        const float d_eff = sh.planes[k].d_margin_m - (dp_extrap_ned * n);
         out.d_eff[k] = d_eff;
         if (d_eff < out.min_clear_m) {
             out.min_clear_m = d_eff;
@@ -339,8 +339,11 @@ inline PlaneEvalOut evaluate_plane_limits(const UnpackedShield &sh,
             // Keep axial contact admittance unblocked while rotors are safely above ceiling floor
             vmax = 0.30f;
         } else {
-            const float d_brake = MAX(0.0f, d_eff - cfg.safe_lat_m);
-            vmax = safe_sqrt(2.0f * cfg.brk_accel_mss * d_brake);
+            // Compensate ~80 ms position-loop tracking lag along closing normal & use conservative 0.65x braking curve
+            const float vc_pos = MAX(0.0f, sh.planes[k].vc_mps);
+            const float d_brake = MAX(0.0f, d_eff - cfg.safe_lat_m - 0.08f * vc_pos);
+            const float a_eff = MAX(0.3f, 0.65f * cfg.brk_accel_mss);
+            vmax = MIN(cfg.kp_brk * d_brake, safe_sqrt(2.0f * a_eff * d_brake));
         }
 
         if (stale_extrap) {
