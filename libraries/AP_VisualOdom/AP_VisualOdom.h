@@ -130,6 +130,35 @@ public:
         return _type;
     }
 
+    // M22 Route-2 per-instance ODOMETRY(#331) epoch & continuous health state (P0-8, P1-V2-2)
+    struct BodyOdomTrack {
+        uint8_t  last_compid;
+        uint8_t  last_reset_counter;
+        bool     initialized;
+        uint64_t last_rx_time_usec;
+        uint32_t last_rx_wall_ms;
+        uint32_t healthy_since_ms;
+        uint32_t reject_count;
+        uint32_t proto_mismatch_count;
+        float    last_pitch312_rad;
+        bool     last_pitch312_valid;
+    };
+    BodyOdomTrack &body_odom_track() { return _body_odom_track; }
+    const BodyOdomTrack &body_odom_track() const { return _body_odom_track; }
+    void mark_body_odom_unhealthy(bool proto_mismatch = false) {
+        _body_odom_track.healthy_since_ms = 0;
+        _body_odom_track.reject_count++;
+        if (proto_mismatch) {
+            _body_odom_track.proto_mismatch_count++;
+        }
+    }
+    bool body_odom_healthy_continuous(uint32_t now_ms, uint32_t min_duration_ms = 1000U, uint32_t max_age_ms = 300U) const {
+        return _body_odom_track.healthy_since_ms != 0 &&
+               _body_odom_track.last_pitch312_valid &&
+               (now_ms - _body_odom_track.last_rx_wall_ms) < max_age_ms &&
+               (now_ms - _body_odom_track.healthy_since_ms) >= min_duration_ms;
+    }
+
 private:
 
     static AP_VisualOdom *_instances[MAX_INSTANCES];
@@ -143,6 +172,7 @@ private:
     AP_Int16 _delay_ms;         // average delay relative to inertial measurements
     AP_Float _vel_noise;        // velocity measurement noise in m/s
     AP_Float _pos_noise;        // position measurement noise in meters
+    BodyOdomTrack _body_odom_track {};
     AP_Float _yaw_noise;        // yaw measurement noise in radians
     AP_Int8 _quality_min;       // positions and velocities will only be sent to EKF if over this value.  if 0 all values sent to EKF
     AP_Int16 _compid;           // MAVLink source component ID routed to secondary LIO2 instance (default 191)

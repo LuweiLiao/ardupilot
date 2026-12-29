@@ -4089,28 +4089,131 @@ void GCS_MAVLINK::handle_odometry(const mavlink_message_t &msg)
     mavlink_odometry_t m;
     mavlink_msg_odometry_decode(&msg, &m);
 
-    if (m.frame_id != MAV_FRAME_LOCAL_FRD ||
-        m.child_frame_id != MAV_FRAME_BODY_FRD) {
-        // only support local FRD frame data
+    const bool body_mode = AP::ahrs().get_body_frame_euler312_only();
+    if (!body_mode) {
+        // Legacy virtual-frame mode keeps #102/#103 path; reject mismatched #331 from M22 bridges
+        if (m.frame_id != MAV_FRAME_LOCAL_FRD ||
+            m.child_frame_id != MAV_FRAME_BODY_FRD) {
+            return;
+        }
+        Quaternion q{m.q[0],m.q[1],m.q[2],m.q[3]};
+        float posErr = 0;
+        float angErr = 0;
+        if (!isnan(m.pose_covariance[0])) {
+            posErr = sqrtf(m.pose_covariance[0]+m.pose_covariance[6]+m.pose_covariance[11]);
+            angErr = sqrtf(m.pose_covariance[15]+m.pose_covariance[18]+m.pose_covariance[20]);
+        }
+        const uint32_t timestamp_ms = correct_offboard_timestamp_usec_to_ms_inst(visual_odom->get_instance(), m.time_usec, PAYLOAD_SIZE(chan, ODOMETRY));
+        visual_odom->handle_pose_estimate(m.time_usec, timestamp_ms, m.x, m.y, m.z, q, posErr, angErr, m.reset_counter, m.quality);
+        Vector3f vel{m.vx, m.vy, m.vz};
+        vel = q * vel;
+        visual_odom->handle_vision_speed_estimate(m.time_usec, timestamp_ms, vel, 0, m.reset_counter, m.quality);
         return;
     }
 
-    Quaternion q{m.q[0],m.q[1],m.q[2],m.q[3]};
-
-    float posErr = 0;
-    float angErr = 0;
-    if (!isnan(m.pose_covariance[0])) {
-        posErr = sqrtf(m.pose_covariance[0]+m.pose_covariance[6]+m.pose_covariance[11]);
-        angErr = sqrtf(m.pose_covariance[15]+m.pose_covariance[18]+m.pose_covariance[20]);
+    // M22 Route-2 strict 10-step ODOMETRY(#331) validator (P0-8, P1-V2-2)
+    const uint32_t now_ms = AP_HAL::millis();
+    auto &trk = visual_odom->body_odom_track();
+    // Step 2: frame contract
+    if (m.frame_id != MAV_FRAME_LOCAL_FRD || m.child_frame_id != MAV_FRAME_BODY_FRD) {
+        visual_odom->mark_body_odom_unhealthy(true);
+        return;
     }
-
+    // Step 3: quality contract (quality <= 0 including 0 and -1 is rejected)
+    const int8_t qmin = MAX(int8_t(1), visual_odom->get_quality_min());
+    if (m.quality < qmin) {
+        visual_odom->mark_body_odom_unhealthy(false);
+        return;
+    }
+    // Step 4: epoch/restart detection & intra-epoch monotonic time_usec > 0
+    if (m.time_usec == 0) {
+        visual_odom->mark_body_odom_unhealthy(false);
+        return;
+    }
+    const bool new_epoch = (!trk.initialized) ||
+                           (msg.compid != trk.last_compid) ||
+                           (m.reset_counter != trk.last_reset_counter) ||
+                           ((now_ms - trk.last_rx_wall_ms > 1000U) && (m.time_usec <= trk.last_rx_time_usec));
+    if (new_epoch) {
+        trk.initialized = true;
+        trk.last_compid = msg.compid;
+        trk.last_reset_counter = m.reset_counter;
+        trk.last_rx_time_usec = m.time_usec;
+        trk.last_rx_wall_ms = now_ms;
+        trk.healthy_since_ms = 0; // force fresh >=1.0s continuous window after restart/epoch change
+    } else if (m.time_usec <= trk.last_rx_time_usec) {
+        visual_odom->mark_body_odom_unhealthy(false);
+        return;
+    }
+    // Step 5: finite position & velocity
+    if (!isfinite(m.x) || !isfinite(m.y) || !isfinite(m.z) ||
+        !isfinite(m.vx) || !isfinite(m.vy) || !isfinite(m.vz)) {
+        visual_odom->mark_body_odom_unhealthy(false);
+        return;
+    }
+    // Step 6: finite unit quaternion |norm(q)-1| <= 0.02
+    Quaternion q{m.q[0], m.q[1], m.q[2], m.q[3]};
+    const float qlen = q.length();
+    if (q.is_nan() || !isfinite(qlen) || fabsf(qlen - 1.0f) > 0.02f) {
+        visual_odom->mark_body_odom_unhealthy(false);
+        return;
+    }
+    q.normalize();
+    // Step 7: finite non-negative covariance diagonals (pose & velocity)
+    float posErr = 0.0f;
+    float angErr = 0.0f;
+    if (!isnan(m.pose_covariance[0])) {
+        const uint8_t pidx[6] = {0, 6, 11, 15, 18, 20};
+        for (uint8_t k = 0; k < 6; k++) {
+            const float v = m.pose_covariance[pidx[k]];
+            if (!isfinite(v) || v < 0.0f) {
+                visual_odom->mark_body_odom_unhealthy(false);
+                return;
+            }
+        }
+        posErr = sqrtf(m.pose_covariance[0] + m.pose_covariance[6] + m.pose_covariance[11]);
+        angErr = sqrtf(m.pose_covariance[15] + m.pose_covariance[18] + m.pose_covariance[20]);
+    }
+    float velErr = 0.0f;
+    if (!isnan(m.velocity_covariance[0])) {
+        const uint8_t vidx[3] = {0, 6, 11};
+        for (uint8_t k = 0; k < 3; k++) {
+            const float v = m.velocity_covariance[vidx[k]];
+            if (!isfinite(v) || v < 0.0f) {
+                visual_odom->mark_body_odom_unhealthy(false);
+                return;
+            }
+        }
+        velErr = sqrtf((m.velocity_covariance[0] + m.velocity_covariance[6] + m.velocity_covariance[11]) / 3.0f);
+    }
+    // Step 8: physical 312 pitch consistency guard against mismatched frames (>25 deg)
+    const Vector3f ext_e312 = q.to_vector312();
+    const Vector3f ekf_e312 = AP::ahrs().get_euler312_rad();
+    const float pit_diff = fabsf(wrap_PI(ext_e312.y - ekf_e312.y));
+    trk.last_pitch312_rad = ext_e312.y;
+    trk.last_pitch312_valid = (pit_diff <= radians(20.0f));
+    Quaternion q_for_ekf = q;
+    if ((hal.util->get_soft_armed() || fabsf(ekf_e312.y) > radians(20.0f)) && pit_diff > radians(25.0f)) {
+        static uint32_t last_pit_warn_ms;
+        if (now_ms - last_pit_warn_ms >= 2000U) {
+            last_pit_warn_ms = now_ms;
+            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "M22: ODOMETRY pitch mismatch %.1f deg", double(degrees(pit_diff)));
+        }
+        q_for_ekf = Quaternion(NAN, NAN, NAN, NAN); // drop attitude yaw fusion, keep pos guarded
+        visual_odom->mark_body_odom_unhealthy(false);
+    }
+    // Step 9: deliver pose + FRD->NED velocity
     const uint32_t timestamp_ms = correct_offboard_timestamp_usec_to_ms_inst(visual_odom->get_instance(), m.time_usec, PAYLOAD_SIZE(chan, ODOMETRY));
-    visual_odom->handle_pose_estimate(m.time_usec, timestamp_ms, m.x, m.y, m.z, q, posErr, angErr, m.reset_counter, m.quality);
-
-    // convert velocity vector from FRD to NED frame
+    visual_odom->handle_pose_estimate(m.time_usec, timestamp_ms, m.x, m.y, m.z, q_for_ekf, posErr, angErr, m.reset_counter, m.quality);
     Vector3f vel{m.vx, m.vy, m.vz};
     vel = q * vel;
-    visual_odom->handle_vision_speed_estimate(m.time_usec, timestamp_ms, vel, 0, m.reset_counter, m.quality);
+    visual_odom->handle_vision_speed_estimate(m.time_usec, timestamp_ms, vel, velErr, m.reset_counter, m.quality);
+    // Step 10: advance epoch & continuous health timer
+    trk.last_rx_time_usec = m.time_usec;
+    trk.last_rx_wall_ms = now_ms;
+    if (trk.healthy_since_ms == 0 && trk.last_pitch312_valid) {
+        trk.healthy_since_ms = now_ms;
+    }
 }
 
 // there are several messages which all have identical fields in them.
@@ -4130,6 +4233,16 @@ void GCS_MAVLINK::handle_common_vision_position_estimate_data(const uint64_t use
 {
     AP_VisualOdom *visual_odom = select_visual_odom_for_compid(src_compid);
     if (visual_odom == nullptr) {
+        return;
+    }
+    if (AP::ahrs().get_body_frame_euler312_only()) {
+        visual_odom->mark_body_odom_unhealthy(true);
+        static uint32_t last_warn_ms;
+        const uint32_t now_ms = AP_HAL::millis();
+        if (now_ms - last_warn_ms >= 2000U) {
+            last_warn_ms = now_ms;
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "M22: body-frame requires ODOMETRY(#331)");
+        }
         return;
     }
 
@@ -4174,6 +4287,10 @@ void GCS_MAVLINK::handle_vision_speed_estimate(const mavlink_message_t &msg)
 {
     AP_VisualOdom *visual_odom = select_visual_odom_for_compid(msg.compid);
     if (visual_odom == nullptr) {
+        return;
+    }
+    if (AP::ahrs().get_body_frame_euler312_only()) {
+        visual_odom->mark_body_odom_unhealthy(true);
         return;
     }
     mavlink_vision_speed_estimate_t m;

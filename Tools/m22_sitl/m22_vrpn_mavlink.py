@@ -93,7 +93,25 @@ def enu_flu_quat_to_ned_frd_pose(qx: float, qy: float, qz: float, qw: float):
 
     if not (math.isfinite(yaw) and math.isfinite(phys_pitch) and math.isfinite(virt_roll)):
         return None
-    return 0.0, 0.0, yaw, virt_roll, phys_pitch
+    return 0.0, 0.0, yaw, virt_roll, phys_pitch, R_nf
+
+
+def rot_to_quat_wxyz(R: np.ndarray):
+    tr = float(R[0, 0] + R[1, 1] + R[2, 2])
+    if tr > 0.0:
+        s = 2.0 * math.sqrt(tr + 1.0)
+        q = [0.25 * s, (R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s]
+    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
+        s = 2.0 * math.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2])
+        q = [(R[2, 1] - R[1, 2]) / s, 0.25 * s, (R[0, 1] + R[1, 0]) / s, (R[0, 2] + R[2, 0]) / s]
+    elif R[1, 1] > R[2, 2]:
+        s = 2.0 * math.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2])
+        q = [(R[0, 2] - R[2, 0]) / s, (R[0, 1] + R[1, 0]) / s, 0.25 * s, (R[1, 2] + R[2, 1]) / s]
+    else:
+        s = 2.0 * math.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1])
+        q = [(R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s]
+    n = math.sqrt(sum(c * c for c in q))
+    return [float(c / n) for c in q]
 
 class VrpnClient:
     def __init__(self, host: str, port: int, tracker: str):
@@ -221,7 +239,18 @@ def main():
     ap.add_argument("--origin-lon", type=int, default=1214737000)
     ap.add_argument("--origin-alt", type=int, default=0)
     ap.add_argument("--status-file", default="/tmp/m22_vrpn_status.json")
+    ap.add_argument("--frame-mode", choices=["virtual", "body"], default="virtual")
     args = ap.parse_args()
+    cov_pose_body = [0.0] * 21
+    cov_pose_body[0] = cov_pose_body[6] = cov_pose_body[11] = (0.02 * 0.02) / 3.0
+    cov_pose_body[15] = cov_pose_body[18] = cov_pose_body[20] = (0.05 * 0.05) / 3.0
+    cov_vel_body = [0.0] * 21
+    cov_vel_body[0] = cov_vel_body[6] = cov_vel_body[11] = 0.05 * 0.05
+    fcu_frame_mode = None
+    last_frm_warn = 0.0
+    last_tx_usec = 0
+    latest_R_nf = np.eye(3, dtype=np.float64)
+    latest_vel_ned_vec = np.zeros(3, dtype=np.float64)
 
     mav = mavutil.mavlink_connection(args.mav_url, source_system=253, source_component=197)
     # The FCU uses a new UDP source port after every reboot, and udpin sends to every address it has ever seen.
@@ -297,6 +326,10 @@ def main():
                 last_fcu_hb = now
             elif mt == "GPS_GLOBAL_ORIGIN":
                 origin_ack = True
+            elif mt == "NAMED_VALUE_FLOAT" and msg.get_srcComponent() == 1:
+                nm = msg.name.rstrip("\x00") if isinstance(msg.name, str) else msg.name.decode(errors="ignore").rstrip("\x00")
+                if nm == "M22Frm" and math.isfinite(msg.value):
+                    fcu_frame_mode = 1 if msg.value >= 0.5 else 0
             elif mt == "ATTITUDE":
                 if last_boot_ms is not None and msg.time_boot_ms + 5000 < last_boot_ms:
                     origin_ack = False
@@ -366,7 +399,8 @@ def main():
                 else:
                     pose = enu_flu_quat_to_ned_frd_pose(qx, qy, qz, qw)
                     if pose is not None:
-                        roll, pitch, yaw, virt_roll, phys_pitch = pose
+                        roll, pitch, yaw, virt_roll, phys_pitch, R_nf = pose
+                        latest_R_nf = R_nf
                         xn = ey * args.scale
                         yn = ex * args.scale
                         zn = -ez * args.scale
@@ -380,11 +414,31 @@ def main():
                         if stale_dropped:
                             reset_counter = (reset_counter + 1) & 0xFF
                             stale_dropped = False
-                        if fcu_seen and (now - last_pos_send >= send_period):
-                            usec = int(time.monotonic() * 1e6)
-                            mav.mav.vision_position_estimate_send(
-                                usec, xn, yn, zn, roll, pitch, yaw, COV21_NAN, reset_counter
-                            )
+                        want_body = (args.frame_mode == "body")
+                        if fcu_frame_mode is not None and fcu_frame_mode != (1 if want_body else 0):
+                            if now - last_frm_warn >= 2.0:
+                                last_frm_warn = now
+                                print(f"[BRIDGE WARN] Frame mismatch: bridge={args.frame_mode} vs FCU M22Frm={fcu_frame_mode}, TX paused", flush=True)
+                        elif fcu_seen and (now - last_pos_send >= send_period):
+                            usec = max(last_tx_usec + 1, int(time.monotonic() * 1e6))
+                            last_tx_usec = usec
+                            if want_body:
+                                q_wxyz = rot_to_quat_wxyz(R_nf)
+                                v_frd = R_nf.T @ latest_vel_ned_vec
+                                mav.mav.odometry_send(
+                                    usec,
+                                    mavutil.mavlink.MAV_FRAME_LOCAL_FRD,
+                                    mavutil.mavlink.MAV_FRAME_BODY_FRD,
+                                    xn, yn, zn, q_wxyz,
+                                    float(v_frd[0]), float(v_frd[1]), float(v_frd[2]),
+                                    0.0, 0.0, 0.0,
+                                    cov_pose_body, cov_vel_body,
+                                    reset_counter, mavutil.mavlink.MAV_ESTIMATOR_TYPE_MOCAP, 98,
+                                )
+                            else:
+                                mav.mav.vision_position_estimate_send(
+                                    usec, xn, yn, zn, roll, pitch, yaw, COV21_NAN, reset_counter
+                                )
                             last_pos_send = now
                             mav_pos_cnt += 1
 
@@ -395,8 +449,10 @@ def main():
                 vy_n = vx_e * args.scale
                 vz_n = -vz_e * args.scale
                 latest_vel_ned = (round(vx_n, 4), round(vy_n, 4), round(vz_n, 4))
-                if fcu_seen and (now - last_vel_send >= send_period):
-                    usec = int(time.monotonic() * 1e6)
+                latest_vel_ned_vec = np.array([vx_n, vy_n, vz_n], dtype=np.float64)
+                if args.frame_mode != "body" and fcu_seen and (now - last_vel_send >= send_period):
+                    usec = max(last_tx_usec + 1, int(time.monotonic() * 1e6))
+                    last_tx_usec = usec
                     mav.mav.vision_speed_estimate_send(
                         usec, vx_n, vy_n, vz_n, COV9_NAN, reset_counter
                     )

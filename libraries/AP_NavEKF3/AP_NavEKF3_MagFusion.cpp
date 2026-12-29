@@ -341,17 +341,26 @@ void NavEKF3_core::SelectMagFusion()
 
     // Store yaw angle when moving for use as a static reference when not moving
     if (!onGroundNotMoving) {
-        if (fabsF(prevTnb[0][2]) < fabsF(prevTnb[1][2])) {
-            // A 321 rotation order is best conditioned because the X axis is closer to horizontal than the Y axis
-            yawAngDataStatic.order = rotationOrder::TAIT_BRYAN_321;
-            yawAngDataStatic.yawAng = atan2F(prevTnb[0][1], prevTnb[0][0]);
+        if (frontend->get_body_frame_euler312_only()) {
+            if (fabsF(prevTnb[1][2]) <= 0.85f) {
+                yawAngDataStatic.order = rotationOrder::TAIT_BRYAN_312;
+                yawAngDataStatic.yawAng = atan2F(-prevTnb[1][0], prevTnb[1][1]);
+                yawAngDataStatic.yawAngErr = MAX(frontend->_yawNoise, 0.05f);
+                yawAngDataStatic.time_ms = imuDataDelayed.time_ms;
+            }
         } else {
-            // A 312 rotation order is best conditioned because the Y axis is closer to horizontal than the X axis
-            yawAngDataStatic.order = rotationOrder::TAIT_BRYAN_312;
-            yawAngDataStatic.yawAng = atan2F(-prevTnb[1][0], prevTnb[1][1]);
+            if (fabsF(prevTnb[0][2]) < fabsF(prevTnb[1][2])) {
+                // A 321 rotation order is best conditioned because the X axis is closer to horizontal than the Y axis
+                yawAngDataStatic.order = rotationOrder::TAIT_BRYAN_321;
+                yawAngDataStatic.yawAng = atan2F(prevTnb[0][1], prevTnb[0][0]);
+            } else {
+                // A 312 rotation order is best conditioned because the Y axis is closer to horizontal than the X axis
+                yawAngDataStatic.order = rotationOrder::TAIT_BRYAN_312;
+                yawAngDataStatic.yawAng = atan2F(-prevTnb[1][0], prevTnb[1][1]);
+            }
+            yawAngDataStatic.yawAngErr = MAX(frontend->_yawNoise, 0.05f);
+            yawAngDataStatic.time_ms = imuDataDelayed.time_ms;
         }
-        yawAngDataStatic.yawAngErr = MAX(frontend->_yawNoise, 0.05f);
-        yawAngDataStatic.time_ms = imuDataDelayed.time_ms;
     }
 
     // Handle case where we are not using a yaw sensor of any type and attempt to reset the yaw in
@@ -1035,8 +1044,12 @@ bool NavEKF3_core::fuseEulerYaw(yawFusionMethod method)
     case yawFusionMethod::GSF:
     case yawFusionMethod::PREDICTED:
     default:
-        // determined automatically
-        order = (fabsF(prevTnb[0][2]) < fabsF(prevTnb[1][2])) ? rotationOrder::TAIT_BRYAN_321 : rotationOrder::TAIT_BRYAN_312;
+        // determined automatically (or fixed 312 in body-frame tilt mode)
+        if (frontend->get_body_frame_euler312_only()) {
+            order = rotationOrder::TAIT_BRYAN_312;
+        } else {
+            order = (fabsF(prevTnb[0][2]) < fabsF(prevTnb[1][2])) ? rotationOrder::TAIT_BRYAN_321 : rotationOrder::TAIT_BRYAN_312;
+        }
         break;
 
 #if EK3_FEATURE_EXTERNAL_NAV
@@ -1047,6 +1060,13 @@ bool NavEKF3_core::fuseEulerYaw(yawFusionMethod method)
         order = extNav[1].yawAngDataDelayed.order;
         break;
 #endif
+    }
+
+    // M22 Route-2: in body-frame mode reject non-312 and gate delayed wing roll <= 58 deg (|prevTnb[1][2]| <= 0.85)
+    if (frontend->get_body_frame_euler312_only()) {
+        if (order != rotationOrder::TAIT_BRYAN_312 || fabsF(prevTnb[1][2]) > 0.85f) {
+            return false;
+        }
     }
 
     // calculate observation jacobian, predicted yaw and zero yaw body to earth rotation matrix
@@ -1589,6 +1609,11 @@ void NavEKF3_core::resetQuatStateYawOnly(ftype yaw, ftype yawVariance, rotationO
     // check if we should use a 321 or 312 Rotation order and update the quaternion
     // states using the preferred yaw definition
     stateStruct.quat.inverse().rotation_matrix(prevTnb);
+    if (frontend->get_body_frame_euler312_only()) {
+        if (order != rotationOrder::TAIT_BRYAN_312 || fabsF(prevTnb[1][2]) > 0.85f) {
+            return;
+        }
+    }
     Vector3F eulerAngles;
     if (order == rotationOrder::TAIT_BRYAN_321) {
         // rolled more than pitched so use 321 rotation order

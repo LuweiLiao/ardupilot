@@ -1060,6 +1060,9 @@ void NavEKF3_core::writeEulerYawAngle(float yawAngle, float yawAngleErr, uint32_
     gpsYaw.dataNew.yawAng = yawAngle;
     gpsYaw.dataNew.yawAngErr = yawAngleErr;
     if (type == 2) {
+        if (frontend->get_body_frame_euler312_only()) {
+            return;
+        }
         gpsYaw.dataNew.order = rotationOrder::TAIT_BRYAN_321;
     } else if (type == 1) {
         gpsYaw.dataNew.order = rotationOrder::TAIT_BRYAN_312;
@@ -1147,15 +1150,28 @@ void NavEKF3_core::writeExtNavDataInst(uint8_t inst, const Vector3f &pos, const 
 
     // protect against attitude or angle being NaN
     if (!quat.is_nan() && !isnan(angErr)) {
-        // extract yaw from the attitude
-        ftype roll_rad, pitch_rad, yaw_rad;
-        quat.to_euler(roll_rad, pitch_rad, yaw_rad);
         yaw_elements extNavYawAngDataNew;
-        extNavYawAngDataNew.yawAng = yaw_rad;
-        extNavYawAngDataNew.yawAngErr = MAX(angErr, radians(5.0f)); // ensure yaw accuracy is no better than 5 degrees (some callers may send zero)
-        extNavYawAngDataNew.order = rotationOrder::TAIT_BRYAN_321; // Euler rotation order is 321 (ZYX)
-        extNavYawAngDataNew.time_ms = timeStamp_ms;
-        en.storedYawAng.push(extNavYawAngDataNew);
+        bool yaw_valid = true;
+        if (frontend->get_body_frame_euler312_only()) {
+            Matrix3F R_meas;
+            quat.rotation_matrix(R_meas);
+            if (fabsF(R_meas.c.y) < 0.85f) {
+                extNavYawAngDataNew.order = rotationOrder::TAIT_BRYAN_312;
+                extNavYawAngDataNew.yawAng = atan2F(-R_meas.a.y, R_meas.b.y);
+            } else {
+                yaw_valid = false;
+            }
+        } else {
+            ftype roll_rad, pitch_rad, yaw_rad;
+            quat.to_euler(roll_rad, pitch_rad, yaw_rad);
+            extNavYawAngDataNew.yawAng = yaw_rad;
+            extNavYawAngDataNew.order = rotationOrder::TAIT_BRYAN_321;
+        }
+        if (yaw_valid) {
+            extNavYawAngDataNew.yawAngErr = MAX(angErr, radians(5.0f)); // ensure yaw accuracy is no better than 5 degrees (some callers may send zero)
+            extNavYawAngDataNew.time_ms = timeStamp_ms;
+            en.storedYawAng.push(extNavYawAngDataNew);
+        }
     }
 #endif // EK3_FEATURE_EXTERNAL_NAV
 }

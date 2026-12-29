@@ -2208,6 +2208,10 @@ void NavEKF3_core::calcTiltErrorVariance()
 
 void NavEKF3_core::bestRotationOrder(rotationOrder &order)
 {
+    if (frontend->get_body_frame_euler312_only()) {
+        order = rotationOrder::TAIT_BRYAN_312;
+        return;
+    }
     if (fabsF(prevTnb[2][0]) < fabsF(prevTnb[2][1])) {
         // rolled more than pitched so use 321 sequence
         order = rotationOrder::TAIT_BRYAN_321;
