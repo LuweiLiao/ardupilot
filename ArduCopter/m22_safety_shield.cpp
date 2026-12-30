@@ -85,6 +85,12 @@ bool M22SafetyShield::handle_shield_wire(uint8_t sysid, uint8_t compid, const ui
         _rx_drop_count++;
         return false;
     }
+    // Reset sequence/timestamp watermarks after >1000 ms stream silence (already GUARD_LOST)
+    // so restarting m22-obstacle-guard or m22-companion recovers immediately without seq lockout.
+    if (_has_rx && _last_rx_ms != 0U && (now_ms - _last_rx_ms) > 1000U) {
+        _has_seq = false;
+        _has_obs_stamp = false;
+    }
     if (_has_seq) {
         const int16_t dseq = int16_t(u.seq - _last_seq);
         if (dseq <= 0) {
@@ -156,7 +162,8 @@ void M22SafetyShield::update_50hz()
 
     const int8_t whz = constrain_int16(_witness_hz.get(), 0, 50);
     if (whz > 0 && _companion_seen_ms != 0U && (now_ms - _companion_seen_ms) < 10000U) {
-        const uint32_t period_ms = MAX(20U, uint32_t(1000U / uint32_t(whz)));
+        // Use 18 ms gate for 50 Hz task to eliminate 19-21 ms scheduler jitter aliasing (~32 Hz -> ~50 Hz)
+        const uint32_t period_ms = (whz >= 50) ? 18U : MAX(18U, uint32_t(1000U / uint32_t(whz)));
         if (now_ms - _witness_last_ms >= period_ms) {
             GCS_MAVLINK *link = gcs().chan(uint8_t(_companion_chan));
             if (link != nullptr && link->is_active() && HAVE_PAYLOAD_SPACE(_companion_chan, DATA64)) {
@@ -197,12 +204,17 @@ void M22SafetyShield::update_50hz()
         uint32_t mask = 0U;
         if (_enable.get() != 0) mask |= (1U << 0);
         if (_pilot_enable) mask |= (1U << 1);
-        if (_last_tier == FreshTier::FRESH) mask |= (1U << 2);
-        if (_last_tier == FreshTier::EXTRAP) mask |= (1U << 3);
-        if (_last_tier == FreshTier::GUARD_LOST) mask |= (1U << 4);
+        const bool rx_ok_flag = _has_rx && ((_sh.flags & M22ShieldMath::FLAG_GUARD_OK) != 0U);
+        const uint32_t rx_age_ms = (_has_rx && _last_rx_ms != 0U) ? (now_ms - _last_rx_ms) : 99999U;
+        const bool rx_fresh = rx_ok_flag && rx_age_ms <= 250U;
+        const bool rx_extrap = rx_ok_flag && !rx_fresh && rx_age_ms <= 600U;
+        const FreshTier live_tier = rx_fresh ? FreshTier::FRESH : (rx_extrap ? FreshTier::EXTRAP : FreshTier::GUARD_LOST);
+        if (live_tier == FreshTier::FRESH) mask |= (1U << 2);
+        if (live_tier == FreshTier::EXTRAP) mask |= (1U << 3);
+        if (live_tier == FreshTier::GUARD_LOST) mask |= (1U << 4);
         if (_last_clamped) mask |= (1U << 5);
-        if (_has_rx && (_sh.flags & M22ShieldMath::FLAG_PROBE_PLANE_VALID) != 0U) mask |= (1U << 6);
-        if (_has_rx && (_sh.flags & M22ShieldMath::FLAG_PROBE_NON_PLANAR) != 0U) mask |= (1U << 7);
+        if (rx_fresh && (_sh.flags & M22ShieldMath::FLAG_PROBE_PLANE_VALID) != 0U) mask |= (1U << 6);
+        if (rx_fresh && (_sh.flags & M22ShieldMath::FLAG_PROBE_NON_PLANAR) != 0U) mask |= (1U << 7);
         if (estop_or_i4_active(now_ms)) mask |= (1U << 8);
         if (_companion_seen_ms != 0U && (now_ms - _companion_seen_ms) < 10000U) mask |= (1U << 9);
         gcs().send_named_float("ObsGrdSt", float(mask));
