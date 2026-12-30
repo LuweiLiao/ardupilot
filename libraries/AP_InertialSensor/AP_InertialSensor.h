@@ -830,7 +830,7 @@ private:
     uint32_t _startup_ms;
 
 #if AP_INERTIALSENSOR_KILL_IMU_ENABLED
-    uint8_t imu_kill_mask;
+    std::atomic<uint8_t> imu_kill_mask{0};
 #endif
 
 #if HAL_INS_TEMPERATURE_CAL_ENABLE

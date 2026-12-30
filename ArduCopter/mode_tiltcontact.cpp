@@ -559,7 +559,9 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                 gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: negative pitch (< -5 deg) blocked");
             }
         }
-        if (!pos_lost && !negative_pitch_blocked && sensor_ok && f_raw_comp >= f_touch && pitch_fwd >= -0.05f) {
+        if (!pos_lost && !negative_pitch_blocked &&
+            !copter.m22_safety_shield.guard_fault_active(now_ms) &&
+            sensor_ok && f_raw_comp >= f_touch && pitch_fwd >= -0.05f) {
             const uint32_t seq = copter.force_sensor.weight_seq();
             if (_cnt.touch_ms == 0) {
                 _cnt.touch_ms = MAX(now_ms, 1U);
@@ -740,8 +742,12 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.f_des = 0.0f;
         _cnt.f_ff = 0.0f;
         _cnt.v_adm = 0.0f;
-        // Require !pos_lost (covers LIO2 loss & I4 estop) before re-arming APPROACH (W2-D P1-09)
-        if (!pos_lost && pitch_fwd < 0.10f) {
+        // REAUDIT-2 P0-1: Block re-arming APPROACH while pos_lost, negative pitch, shield fault
+        // (guard_lost/hard_intrusion/estop), probe still loaded (prevents overload chatter),
+        // or pilot pitch stick is still commanding forward push (> 0).
+        if (!pos_lost && !negative_pitch_blocked &&
+            !copter.m22_safety_shield.guard_fault_active(now_ms) &&
+            (!sensor_ok || f_raw_comp < f_loss) && pitch_fwd <= 0.0f) {
             if (_cnt.lost_clear_ms == 0) {
                 _cnt.lost_clear_ms = MAX(now_ms, 1U);
             }

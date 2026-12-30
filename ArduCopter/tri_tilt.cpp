@@ -290,7 +290,7 @@ void Copter::tritilt_update()
             _tritilt.state = State::HOLD;
             gcs().send_text(MAV_SEVERITY_NOTICE, "Tilt servo return to zero cancelled");
             _tritilt.warn_center_stick_ms = 0;
-        } else if (pitch_in_mid_dz) {
+        } else if (pitch_in_mid_dz && !contact_exit_protect) {
             _tritilt.state = State::RTZ_ACTIVE;
             gcs().send_text(MAV_SEVERITY_NOTICE, "Tilt servo returning to zero");
             _tritilt.warn_center_stick_ms = 0;

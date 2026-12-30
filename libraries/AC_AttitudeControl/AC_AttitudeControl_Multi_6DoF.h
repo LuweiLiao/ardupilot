@@ -2,6 +2,7 @@
 #if AP_EXTERNAL_BINDING_ENABLED
 
 #include "AC_AttitudeControl_Multi.h"
+#include <atomic>
 #include <AP_Math/m22_route2_math.h>
 
 class AC_AttitudeControl_Multi_6DoF : public AC_AttitudeControl_Multi {
@@ -116,7 +117,7 @@ public:
         _morph_pitch_deg = pitch_deg;
         _morph_pitch_rate_degs = pitch_rate_degs;
     }
-    bool is_body_frame_tilt_active() const override { return _body_frame_active; }
+    bool is_body_frame_tilt_active() const override { return _body_frame_active.load(std::memory_order_acquire); }
     Vector3f get_att_target_euler312_rad() const override;
     float get_target_heading_312_rad() const override;
     bool get_thrust_dir_ned(Vector3f &dir_ned) const override;
@@ -152,7 +153,7 @@ private:
     bool lateral_enable = true;
 
     // Route-2 fixed physical body-frame state
-    bool _body_frame_active = false;
+    std::atomic<bool> _body_frame_active{false};
     float _morph_pitch_deg = 0.0f;
     float _morph_pitch_rate_degs = 0.0f;
     float _bf_roll_target_rad = 0.0f;

@@ -80,7 +80,7 @@ public:
     };
 
     void set_body_frame_active(bool active);
-    bool get_body_frame_active() const { return _body_frame_active; }
+    bool get_body_frame_active() const { return _body_frame_active.load(std::memory_order_acquire); }
     void clear_body_alloc_fault() { _body_alloc_fault_latched = false; }
     bool body_alloc_fault_latched() const { return _body_alloc_fault_latched; }
     bool get_body_diag(BodyDiag &out) const {
@@ -270,7 +270,8 @@ private:
         bool rear_cmd_sat;
     };
 
-    bool _body_frame_active{false};
+    mutable HAL_Semaphore _achieved_sem;
+    std::atomic<bool> _body_frame_active{false};
     bool _body_alloc_fault_latched{false};
     bool _body_alloc_failsafe_cycle{false};
     Vector3f _t2_prev{0.0f, 1.0f, 0.0f};

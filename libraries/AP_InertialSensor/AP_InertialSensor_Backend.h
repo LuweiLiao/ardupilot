@@ -95,7 +95,7 @@ public:
 #endif
 
 #if AP_INERTIALSENSOR_KILL_IMU_ENABLED
-    bool has_been_killed(uint8_t instance) const { return ((1U<<instance) & _imu.imu_kill_mask); }
+    bool has_been_killed(uint8_t instance) const { return (instance < INS_MAX_INSTANCES) && (((1U<<instance) & _imu.imu_kill_mask.load(std::memory_order_acquire)) != 0U); }
 #else
     bool has_been_killed(uint8_t instance) const { return false; }
 #endif

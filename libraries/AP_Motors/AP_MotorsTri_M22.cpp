@@ -371,23 +371,26 @@ void AP_MotorsTri_M22::Log_Write()
 
 void AP_MotorsTri_M22::set_body_frame_active(bool active)
 {
-    if (active != _body_frame_active) {
-        _body_frame_active = active;
+    WITH_SEMAPHORE(_achieved_sem);
+    if (active != _body_frame_active.load(std::memory_order_relaxed)) {
+        _body_frame_active.store(active, std::memory_order_release);
         _body_alloc_fault_latched = false;
         _body_alloc_failsafe_cycle = false;
         _t2_prev_valid = false;
         _arm_pitch_prev_valid = false;
         _body_ctx = {};
         _body_diag = {};
+        _achieved_rpy_valid = false;
     }
 }
 
 bool AP_MotorsTri_M22::get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_mask) const
 {
+    WITH_SEMAPHORE(_achieved_sem);
     if (!_achieved_rpy_valid) {
         return false;
     }
-    if (_body_frame_active && _body_alloc_failsafe_cycle) {
+    if (_body_frame_active.load(std::memory_order_acquire) && _body_alloc_failsafe_cycle) {
         return false;
     }
     // A short encoder dropout is represented by the last clamped physical
@@ -400,7 +403,9 @@ bool AP_MotorsTri_M22::get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_m
 
 Vector3f AP_MotorsTri_M22::get_achieved_rpy_b0_scale() const
 {
-    if (!_body_frame_active || !_body_ctx.valid || !is_positive(_body_ctx.k_x_ref) || !is_positive(_body_ctx.k_z_ref)) {
+    WITH_SEMAPHORE(_achieved_sem);
+    if (!_body_frame_active.load(std::memory_order_acquire) || !_body_ctx.valid ||
+        !is_positive(_body_ctx.k_x_ref) || !is_positive(_body_ctx.k_z_ref)) {
         return Vector3f(1.0f, 1.0f, 1.0f);
     }
     return Vector3f(
@@ -1550,32 +1555,35 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()
     }
     limit = alloc_limit;
 
-    // Cache allocator context for exact post-output_to_motors() torque reconstruction
-    _body_ctx.valid = true;
-    _body_ctx.comp_gain = compensation_gain;
-    _body_ctx.k_x = k_x;
-    _body_ctx.k_y = k_y;
-    _body_ctx.k_z = k_z;
-    _body_ctx.k_x_ref = 2.0f * params.nom_arm_y;
-    _body_ctx.k_z_ref = 2.0f * params.km * yaw_fac;
-    _body_ctx.pitch_jff = pitch_jff;
-    _body_ctx.pitch_vff = pitch_vff;
-    _body_ctx.k_tot = res.tc.k_tot_alloc;
-    _body_ctx.thr_out = _throttle_out;
-    _body_ctx.sigma_min = res.sigma_min;
-    _body_ctx.s_perp = res.s_perp;
-    _body_ctx.s_par = res.s_par;
-    _body_ctx.d_hat_B = res.d_hat_B;
-    _body_ctx.tau_des_B = tau_des_B;
-    _body_ctx.r_right_b = params.r_right_b;
-    _body_ctx.r_left_b = params.r_left_b;
-    _body_ctx.r_rear_b = params.r_rear_b;
-    _body_ctx.rear_tr = params.rear_tr;
-    _body_ctx.km = params.km;
-    _body_ctx.coax_dw = g.coax_dw;
-    _body_ctx.u6_cmd = _thrust[REAR];
-    _body_ctx.front_cmd_sat = res.front_cmd_sat;
-    _body_ctx.rear_cmd_sat = rear_curve_sat;
+    // Cache allocator context atomically for rate-thread LESO snapshot consistency (REAUDIT-1 P1-2)
+    {
+        WITH_SEMAPHORE(_achieved_sem);
+        _body_ctx.valid = true;
+        _body_ctx.comp_gain = compensation_gain;
+        _body_ctx.k_x = k_x;
+        _body_ctx.k_y = k_y;
+        _body_ctx.k_z = k_z;
+        _body_ctx.k_x_ref = 2.0f * params.nom_arm_y;
+        _body_ctx.k_z_ref = 2.0f * params.km * yaw_fac;
+        _body_ctx.pitch_jff = pitch_jff;
+        _body_ctx.pitch_vff = pitch_vff;
+        _body_ctx.k_tot = res.tc.k_tot_alloc;
+        _body_ctx.thr_out = _throttle_out;
+        _body_ctx.sigma_min = res.sigma_min;
+        _body_ctx.s_perp = res.s_perp;
+        _body_ctx.s_par = res.s_par;
+        _body_ctx.d_hat_B = res.d_hat_B;
+        _body_ctx.tau_des_B = tau_des_B;
+        _body_ctx.r_right_b = params.r_right_b;
+        _body_ctx.r_left_b = params.r_left_b;
+        _body_ctx.r_rear_b = params.r_rear_b;
+        _body_ctx.rear_tr = params.rear_tr;
+        _body_ctx.km = params.km;
+        _body_ctx.coax_dw = g.coax_dw;
+        _body_ctx.u6_cmd = _thrust[REAR];
+        _body_ctx.front_cmd_sat = res.front_cmd_sat;
+        _body_ctx.rear_cmd_sat = rear_curve_sat;
+    }
 
     // Populate M22A AllocDiag snapshot
     const bool thr_lim = alloc_limit.throttle_lower || alloc_limit.throttle_upper;
@@ -1671,7 +1679,8 @@ void AP_MotorsTri_M22::output_body_frame_alloc_failsafe()
     _rear_thrust_lpf.reset(0.0f);
     _rear_filt_last = 0.0f;
 
-    _throttle_out = t_front;
+    // Keep _throttle_out in pre-voltage-compensation semantic matching normal path (REAUDIT-1 P2-2)
+    _throttle_out = constrain_float(t_front / comp_gain, 0.0f, 0.95f);
     _est_body_x_thrust_ratio = 0.0f;
 
     _alloc_diag = {};
@@ -1773,9 +1782,10 @@ void AP_MotorsTri_M22::update_body_achieved_torque(bool rear_rev)
         _body_ctx.coax_dw);
 
     const float cg = _body_ctx.comp_gain;
-    _achieved_rpy.x = tau_ach_B.x / (_body_ctx.k_x * cg);
-    _achieved_rpy.y = tau_ach_B.y / (_body_ctx.k_y * cg) - (_body_ctx.pitch_jff + _body_ctx.pitch_vff);
-    _achieved_rpy.z = tau_ach_B.z / (_body_ctx.k_z * cg);
+    const Vector3f ach_new(
+        tau_ach_B.x / (_body_ctx.k_x * cg),
+        tau_ach_B.y / (_body_ctx.k_y * cg) - (_body_ctx.pitch_jff + _body_ctx.pitch_vff),
+        tau_ach_B.z / (_body_ctx.k_z * cg));
 
     const float k_arr[3] = { _body_ctx.k_x, _body_ctx.k_y, _body_ctx.k_z };
     // Normal rear LPF and motor slew lag are expected dynamics, not saturation.
@@ -1813,8 +1823,12 @@ void AP_MotorsTri_M22::update_body_achieved_torque(bool rear_rev)
         sat_mask |= 0x07;
     }
 
-    _achieved_rpy_sat_mask = sat_mask;
-    _achieved_rpy_valid = !_achieved_rpy.is_nan() && !_achieved_rpy.is_inf();
+    {
+        WITH_SEMAPHORE(_achieved_sem);
+        _achieved_rpy = ach_new;
+        _achieved_rpy_sat_mask = sat_mask;
+        _achieved_rpy_valid = !ach_new.is_nan() && !ach_new.is_inf();
+    }
 
     _body_diag.k_tot = _body_ctx.k_tot;
     _body_diag.thr_out = _body_ctx.thr_out;

@@ -2741,8 +2741,12 @@ AP_InertialSensor::Gyro_Calibration_Timing AP_InertialSensor::gyro_calibration_t
  */
 void AP_InertialSensor::kill_imu(uint8_t imu_idx, bool kill_it)
 {
+    if (imu_idx >= INS_MAX_INSTANCES) {
+        return;
+    }
+    const uint8_t bit = uint8_t(1U << imu_idx);
     if (kill_it) {
-        uint8_t new_kill_mask = imu_kill_mask | (1U<<imu_idx);
+        const uint8_t new_kill_mask = uint8_t(imu_kill_mask.load(std::memory_order_acquire) | bit);
         // don't allow the last IMU to be killed
         bool all_dead = true;
         for (uint8_t i=0; i<MIN(_gyro_count, _accel_count); i++) {
@@ -2752,10 +2756,10 @@ void AP_InertialSensor::kill_imu(uint8_t imu_idx, bool kill_it)
             }
         }
         if (!all_dead) {
-            imu_kill_mask = new_kill_mask;
+            imu_kill_mask.store(new_kill_mask, std::memory_order_release);
         }
     } else {
-        imu_kill_mask &= ~(1U<<imu_idx);
+        imu_kill_mask.fetch_and(uint8_t(~bit), std::memory_order_acq_rel);
     }
 }
 #endif // AP_INERTIALSENSOR_KILL_IMU_ENABLED
@@ -2894,7 +2898,7 @@ bool AP_InertialSensor::get_physical_imu_witness(Vector3f &gyro_frd, Vector3f &a
         if (idx >= INS_MAX_INSTANCES) {
             return false;
         }
-        if ((imu_kill_mask & (1U << idx)) != 0U) {
+        if ((imu_kill_mask.load(std::memory_order_acquire) & (1U << idx)) != 0U) {
             return false;
         }
         return get_gyro_health(idx) && get_accel_health(idx);

@@ -764,6 +764,28 @@ TEST(M22Route2, T25_UpsetPost200msContinuityAnd312Heading)
         has_prev = true;
     }
     EXPECT_LT(max_step, 0.25f);
+    // REAUDIT-1 P1-3: Extreme initial residual (200 rad/s) crossing upset exit over 800 ms
+    // MUST NOT experience a hard cutoff jump around 552 ms!
+    OuterLoopState st2{};
+    st2.reset(0.0, false);
+    st2.omega_init = true;
+    st2.in_upset = true;
+    st2.prev_omega_cmd = Vector3f(200.0f, -200.0f, 150.0f);
+    Matrix3f R_ok;
+    R_ok.from_euler312(radians(20.0f), radians(90.0f), 0.0f);
+    Quaternion q_ok;
+    q_ok.from_rotation_matrix(R_ok);
+    Vector3f prev2 = st2.prev_omega_cmd;
+    for (int i = 0; i < 400; i++) { // 1000 ms (well past old 552 ms cutoff!)
+        const OuterLoopOutput out2 = body_outer_step(
+            q_ok, 0.0f, radians(90.0f), 0.0f, 0.0f, 0.0f, dt, false, 0.0, false, cfg, st2);
+        const float step2 = (out2.omega_cmd_body_rads - prev2).length();
+        if (i > 200) { // after 500 ms, residual is small -> step must remain strictly tiny!
+            EXPECT_LT(step2, 0.10f);
+        }
+        prev2 = out2.omega_cmd_body_rads;
+    }
+    EXPECT_FLOAT_EQ(st2.mode_trans_s, 0.0f);
 }
 
 TEST(M22Route2, T26_SafetyShieldForwardOnlyContactAndMultiPlanePullback)

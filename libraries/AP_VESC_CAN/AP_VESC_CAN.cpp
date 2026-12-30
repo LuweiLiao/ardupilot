@@ -308,7 +308,7 @@ void AP_VESC_CAN::update()
     for (uint8_t i = 0; i < d1_n; i++) {
         const Diag1Sample &s = d1_local[i];
 #if HAL_LOGGING_ENABLED
-        // @LoggerMessage: M22D
+        // @LoggerMessage: M22W
         // @Description: M22 VESC real-time fault, DRV8301, and 20kHz min input voltage diagnostics
         // @Field: TimeUS: Arrival timestamp on flight controller
         // @Field: Flt: Active VESC mc_fault_code
@@ -317,7 +317,7 @@ void AP_VESC_CAN::update()
         // @Field: VMin: Window minimum raw ADC input voltage (V)
         // @Field: FCnt: Wrapping fault event count since VESC boot
         // @Field: Flg: Bits 0..3 seq, b4 BOR3, b5 emergency, b6 prevCrash, b7 IWDGboot
-        AP::logger().WriteStreaming("M22D", "TimeUS,Flt,LFlt,Drv,VMin,FCnt,Flg", "QBBHfBB",
+        AP::logger().WriteStreaming("M22W", "TimeUS,Flt,LFlt,Drv,VMin,FCnt,Flg", "QBBHfBB",
                                     s.time_us,
                                     s.fault_now,
                                     s.fault_latched,

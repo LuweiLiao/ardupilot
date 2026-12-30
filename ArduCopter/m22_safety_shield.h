@@ -55,6 +55,7 @@ public:
     bool is_param_enabled() const { return _enable.get() != 0; }
     bool is_clamping() const { return _last_clamped; }
     bool estop_or_i4_active(uint32_t now_ms) const;
+    bool guard_fault_active(uint32_t now_ms) const;
 
     // Mode 30 <-> TriTilt/mode.cpp exit-unload safety handoff tracking
     void note_contact_live_state(bool tilt_locked, bool is_unloading, bool in_fault_hold, float f_des, float lead_m);
@@ -134,6 +135,8 @@ private:
 
     bool _pilot_enable{true};
     bool _last_clamped{false};
+    bool _last_hard_intrusion{false};
+    uint32_t _last_hard_intrusion_ms{0};
     float _last_min_clear_m{30.0f};
     FreshTier _last_tier{FreshTier::OFF};
     uint32_t _sticks_centered_since_ms{0};

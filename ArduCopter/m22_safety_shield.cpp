@@ -218,11 +218,30 @@ bool M22SafetyShield::handle_shield_wire(uint8_t sysid, uint8_t compid, const ui
                              (obs_skew_ms >= -50) &&
                              (obs_skew_ms <= 250) &&
                              (u.age_ms <= 250U);
+    const bool live_fail_closed =
+        ((u.flags & M22ShieldMath::FLAG_GUARD_OK) == 0U) ||
+        ((u.flags & M22ShieldMath::FLAG_ESTOP) != 0U) ||
+        ((u.flags & M22ShieldMath::FLAG_IMU_2OO3_OK) == 0U);
+
     if (!valid_fresh) {
         if (!_has_rx && !sync_ok && u.obs_stamp_ms == 0U) {
             _sh = u;
             _sh.flags = uint16_t((u.flags & ~M22ShieldMath::FLAG_GUARD_OK & ~M22ShieldMath::FLAG_ESTOP) |
                                  M22ShieldMath::FLAG_IMU_2OO3_OK);
+            return true;
+        }
+        // REAUDIT-4 P1-4: For an authenticated live stream (<=1000 ms since last fresh packet)
+        // with strictly advancing 16-bit seq, immediately honor fail-closed / ESTOP / !I4 flags
+        // even when cloud age > 250 ms or PHC sync just dropped — WITHOUT refreshing _last_rx_ms
+        // and WITHOUT ever allowing >1000 ms stale replay to resurrect a fake ESTOP.
+        if (_has_rx && _last_rx_ms != 0U && (now_ms - _last_rx_ms) <= 1000U &&
+            _has_seq && int16_t(u.seq - _last_seq) > 0 && live_fail_closed) {
+            _last_seq = u.seq;
+            _sh.flags = uint16_t((_sh.flags & ~M22ShieldMath::FLAG_GUARD_OK & ~M22ShieldMath::FLAG_ESTOP) |
+                                 (u.flags & M22ShieldMath::FLAG_ESTOP));
+            if ((u.flags & M22ShieldMath::FLAG_IMU_2OO3_OK) == 0U) {
+                _sh.flags = uint16_t(_sh.flags & ~M22ShieldMath::FLAG_IMU_2OO3_OK);
+            }
             return true;
         }
         _rx_drop_count++;
@@ -242,13 +261,17 @@ bool M22SafetyShield::handle_shield_wire(uint8_t sysid, uint8_t compid, const ui
             return false;
         }
     }
-    if (_has_obs_stamp && int32_t(u.obs_stamp_ms - _last_obs_stamp_ms) < 0) {
+    // REAUDIT-4 P1-4: Match RK bridge -5 ms T1 refit backward jitter tolerance (without moving watermark backward)
+    const int32_t dt_obs_ms = _has_obs_stamp ? int32_t(u.obs_stamp_ms - _last_obs_stamp_ms) : 0;
+    if (_has_obs_stamp && dt_obs_ms < -5) {
         _rx_drop_count++;
         return false;
     }
 
-    _has_obs_stamp = true;
-    _last_obs_stamp_ms = u.obs_stamp_ms;
+    if (!_has_obs_stamp || dt_obs_ms > 0) {
+        _has_obs_stamp = true;
+        _last_obs_stamp_ms = u.obs_stamp_ms;
+    }
     _has_seq = true;
     _last_seq = u.seq;
     _sh = u;
@@ -294,6 +317,23 @@ bool M22SafetyShield::estop_or_i4_active(uint32_t now_ms) const
     }
     return ((_sh.flags & M22ShieldMath::FLAG_ESTOP) != 0U) ||
            ((_sh.flags & M22ShieldMath::FLAG_IMU_2OO3_OK) == 0U);
+}
+
+bool M22SafetyShield::guard_fault_active(uint32_t now_ms) const
+{
+    if (!is_enabled()) {
+        return false;
+    }
+    FreshTier live_tier = FreshTier::GUARD_LOST;
+    bool rx_fresh = false;
+    compute_live_freshness(now_ms, live_tier, rx_fresh);
+    if (live_tier == FreshTier::GUARD_LOST || estop_or_i4_active(now_ms)) {
+        return true;
+    }
+    if (_last_hard_intrusion && _last_hard_intrusion_ms != 0U && (now_ms - _last_hard_intrusion_ms) < 500U) {
+        return true;
+    }
+    return false;
 }
 
 void M22SafetyShield::note_contact_live_state(bool tilt_locked, bool is_unloading, bool in_fault_hold, float f_des, float lead_m)
@@ -428,6 +468,47 @@ void M22SafetyShield::update_50hz()
         if (_companion_seen_ms != 0U && (now_ms - _companion_seen_ms) < 10000U) mask |= (1U << 9);
         gcs().send_named_float("ObsGrdSt", float(mask));
     }
+
+#if HAL_LOGGING_ENABLED
+    // REAUDIT-4 P1-2: Log M22O at 25 Hz directly from update_50hz() so shadow mode (M22O_ENABLE=0)
+    // and disarmed bench tests (with LOG_DISARMED=1) always capture live shield telemetry with 0 control effect.
+    if ((_has_rx || is_enabled()) && (now_ms - _last_log_ms >= 40U)) {
+        _last_log_ms = now_ms;
+        FreshTier log_tier = FreshTier::OFF;
+        bool log_rx_fresh = false;
+        compute_live_freshness(now_ms, log_tier, log_rx_fresh);
+        const bool log_guard_lost = (log_tier == FreshTier::GUARD_LOST);
+        const bool log_estop = estop_or_i4_active(now_ms);
+        const bool log_hard = is_enabled() && _last_hard_intrusion &&
+                              _last_hard_intrusion_ms != 0U && (now_ms - _last_hard_intrusion_ms) < 250U;
+        const uint8_t st_val = is_enabled() ? uint8_t(log_tier) : uint8_t(FreshTier::OFF);
+        const float d0 = (_has_rx && _sh.num_planes > 0) ? _sh.planes[0].d_margin_m : 30.0f;
+        const float dprb = _has_rx ? _sh.d_probe_safe_m : 30.0f;
+        const float phi = _has_rx ? _sh.probe_phi_deg : 90.0f;
+        const float ycw = _has_rx ? degrees(_sh.yaw_cw_lim_rads) : 45.0f;
+        const float yccw = _has_rx ? degrees(_sh.yaw_ccw_lim_rads) : -45.0f;
+        const uint8_t clmp_bits = ((is_enabled() && _last_clamped) ? 1U : 0U) |
+                                  (log_hard ? 2U : 0U) |
+                                  (log_guard_lost ? 4U : 0U) |
+                                  (log_estop ? 8U : 0U);
+        // @LoggerMessage: M22O
+        // @Description: M22 3D obstacle safety shield status and limits (logs in shadow & active modes)
+        // @Field: TimeUS: Time since system startup
+        // @Field: St: Shield freshness tier (0=Off/Shadow,1=Fresh,2=Extrap,3=GuardLost)
+        // @Field: Flg: Shield wire flags bitmask
+        // @Field: NPl: Number of active half-space obstacle planes
+        // @Field: D0: Closest half-space margin from airframe envelope (m)
+        // @Field: DPrb: Safe probe tip distance (m)
+        // @Field: Phi: Probe target incidence angle (deg)
+        // @Field: YCw: Clockwise yaw rate limit (deg/s)
+        // @Field: YCcw: Counter-clockwise yaw rate limit (deg/s)
+        // @Field: Clmp: bit0=clamped, bit1=hard_intrusion, bit2=guard_lost, bit3=estop_or_i4
+        AP::logger().WriteStreaming("M22O", "TimeUS,St,Flg,NPl,D0,DPrb,Phi,YCw,YCcw,Clmp", "QBHBfffffB",
+                                    AP_HAL::micros64(), st_val, _has_rx ? _sh.flags : uint16_t(0),
+                                    _has_rx ? _sh.num_planes : uint8_t(0),
+                                    d0, dprb, phi, ycw, yccw, clmp_bits);
+    }
+#endif
 }
 
 M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ned_from_tfru,
@@ -458,6 +539,8 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
     if (!act.enabled) {
         _last_tier = FreshTier::OFF;
         _last_clamped = false;
+        _last_hard_intrusion = false;
+        _last_hard_intrusion_ms = 0U;
         _last_min_clear_m = 30.0f;
         return act;
     }
@@ -582,37 +665,10 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
         accel_t_mss = Rt * a_ned;
     }
 
-#if HAL_LOGGING_ENABLED
-    if (now_ms - _last_log_ms >= 40U) {
-        _last_log_ms = now_ms;
-        const float d0 = (_has_rx && _sh.num_planes > 0) ? _sh.planes[0].d_margin_m : 30.0f;
-        const float dprb = _has_rx ? _sh.d_probe_safe_m : 30.0f;
-        const float phi = _has_rx ? _sh.probe_phi_deg : 90.0f;
-        const float ycw = _has_rx ? degrees(_sh.yaw_cw_lim_rads) : 45.0f;
-        const float yccw = _has_rx ? degrees(_sh.yaw_ccw_lim_rads) : -45.0f;
-        const uint8_t clmp_bits = (act.clamped ? 1U : 0U) |
-                                  (act.hard_intrusion ? 2U : 0U) |
-                                  (act.guard_lost ? 4U : 0U) |
-                                  (act.estop_or_i4 ? 8U : 0U);
-        // @LoggerMessage: M22O
-        // @Description: M22 3D obstacle safety shield status and limits
-        // @Field: TimeUS: Time since system startup
-        // @Field: St: Shield freshness tier (0=Off,1=Fresh,2=Extrap,3=GuardLost)
-        // @Field: Flg: Shield wire flags bitmask
-        // @Field: NPl: Number of active half-space obstacle planes
-        // @Field: D0: Closest half-space margin from airframe envelope (m)
-        // @Field: DPrb: Safe probe tip distance (m)
-        // @Field: Phi: Probe target incidence angle (deg)
-        // @Field: YCw: Clockwise yaw rate limit (deg/s)
-        // @Field: YCcw: Counter-clockwise yaw rate limit (deg/s)
-        // @Field: Clmp: bit0=clamped, bit1=hard_intrusion, bit2=guard_lost, bit3=estop_or_i4
-        AP::logger().WriteStreaming("M22O", "TimeUS,St,Flg,NPl,D0,DPrb,Phi,YCw,YCcw,Clmp", "QBHBfffffB",
-                                    AP_HAL::micros64(), uint8_t(act.tier), _has_rx ? _sh.flags : uint16_t(0),
-                                    _has_rx ? _sh.num_planes : uint8_t(0),
-                                    d0, dprb, phi, ycw, yccw, clmp_bits);
+    _last_hard_intrusion = act.hard_intrusion;
+    if (act.hard_intrusion) {
+        _last_hard_intrusion_ms = MAX(now_ms, 1U);
     }
-#endif
-
     return act;
 }
 

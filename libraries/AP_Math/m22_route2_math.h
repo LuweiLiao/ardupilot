@@ -228,14 +228,11 @@ inline OuterLoopOutput body_outer_step(
             if (residual.length() < 0.02f) {
                 st.mode_trans_s = 0.0f;
             } else {
-                // 80 ms time constant keeps the command continuous even if the
-                // threshold is crossed exactly on a scheduler tick.
+                // 80 ms time constant terminates strictly on residual < 0.02 rad/s
+                // with no fixed time cutoff, guaranteeing continuous exit even for
+                // extreme initial rate residuals (REAUDIT-1 P1-3).
                 const float alpha = expf(-dt_eff / 0.08f);
-                st.mode_trans_s *= alpha;
                 w = st.prev_omega_cmd * alpha + w_cmd * (1.0f - alpha);
-                if (st.mode_trans_s < 1.0e-3f) {
-                    st.mode_trans_s = 0.0f;
-                }
             }
         }
         st.prev_omega_cmd = w;
