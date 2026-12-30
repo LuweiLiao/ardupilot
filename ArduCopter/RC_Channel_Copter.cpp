@@ -754,6 +754,11 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
 
 #if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
     case AUX_FUNC::AVOID_PROXIMITY: {
+        // Enforce 3-lock guard including unload_ramping / FAULT_HOLD / loaded contact before allowing LOW disable
+        if (ch_flag == AuxSwitchPos::LOW && copter.motors->armed() && copter.m22_safety_shield.is_enabled() &&
+            copter.m22_safety_shield.contact_live_loaded()) {
+            return copter.m22_safety_shield.handle_aux_avoid_switch(ch_flag, trigger.source);
+        }
         if (!copter.m22_safety_shield.handle_aux_avoid_switch(ch_flag, trigger.source)) {
             return false;
         }

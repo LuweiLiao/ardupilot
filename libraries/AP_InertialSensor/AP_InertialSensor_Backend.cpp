@@ -147,7 +147,10 @@ void AP_InertialSensor_Backend::_rotate_and_correct_accel(uint8_t instance, Vect
 
     // rotate to body frame
     accel.rotate(_imu._board_orientation);
-    _imu._record_physical_accel(instance, accel);
+    // Capture the backend completion time before the optional virtual-frame
+    // rotation.  The witness timestamp therefore describes the physical sample
+    // pair, rather than the later 50 Hz reader time.
+    _imu._record_physical_accel(instance, accel, AP_HAL::micros64());
 
     // optional additional rotation around Y axis (degrees), M22 virtual frame
     const float pitch_rot_deg = _imu.get_imu_pitch_rot_deg();
@@ -184,7 +187,9 @@ void AP_InertialSensor_Backend::_rotate_and_correct_gyro(uint8_t instance, Vecto
         // the duration instead would also strip it from the accel, which DCM
         // reads for its startup alignment.
         gyro.rotate(_imu._board_orientation);
-        _imu._record_physical_gyro(instance, gyro);
+        // Record the physical FRD value and its backend completion timestamp
+        // before applying the M22 virtual-frame rotation.
+        _imu._record_physical_gyro(instance, gyro, AP_HAL::micros64());
 
         // M22 virtual frame: remove the commanded rotation rate, then rotate about Y
         const float pitch_rot_rate_deg_per_sec = _imu.get_imu_pitch_rot_rate_deg_per_sec();

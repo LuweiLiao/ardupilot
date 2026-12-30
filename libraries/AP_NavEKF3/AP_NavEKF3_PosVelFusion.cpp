@@ -1425,8 +1425,17 @@ void NavEKF3_core::selectHeightForFusion()
         if (sensor != nullptr) {
             Vector3F posOffsetBody = sensor->get_pos_offset().toftype() - accelPosOffset;
             if (!posOffsetBody.is_zero()) {
-                Vector3F posOffsetEarth = prevTnb.mul_transpose(posOffsetBody);
-                rangeDataDelayed.rng += posOffsetEarth.z / prevTnb.c.z;
+                if (prevTnb.c.z > frontend->DCM33FlowMin) {
+                    Vector3F posOffsetEarth = prevTnb.mul_transpose(posOffsetBody);
+                    const ftype offset = posOffsetEarth.z / prevTnb.c.z;
+                    if (isfinite(offset)) {
+                        rangeDataDelayed.rng += offset;
+                    } else {
+                        rangeDataToFuse = false;
+                    }
+                } else {
+                    rangeDataToFuse = false;
+                }
             }
         }
     }

@@ -315,11 +315,15 @@ void AC_AttitudeControl_Multi_6DoF::input_rate_step_bf_roll_pitch_yaw_rads(float
 void AC_AttitudeControl_Multi_6DoF::set_body_frame_active(bool enable)
 {
     if (enable != _body_frame_active) {
+        // Explicitly reset both mode flags on every transition.  This avoids
+        // carrying a stale thrust-vector or upset state into the new frame.
+        thrust_dir_active = false;
+        _bf_state.reset(0.0, false);
         _body_frame_active = enable;
-    if (enable) {
-        forward_enable = true;
-        lateral_enable = true;
-    }
+        if (enable) {
+            forward_enable = true;
+            lateral_enable = true;
+        }
         reset_target_and_rate(true);
     }
 }

@@ -148,8 +148,10 @@ float AC_RateLESO::update(float gyro_rads, float u_eff_prev, float dt, bool acti
     _z1 = z1_pred + l1 * innov;
     const float f_limit = MAX_STATE_RATIO * MAX(b0, b0_eff);
     if (saturated) {
-        // Freeze disturbance state growth during actuator/allocator saturation to prevent windup.
-        _z2 = constrain_float(z2_pred, -f_limit, f_limit);
+        // Freeze growth during saturation but bleed the stored disturbance
+        // estimate gently.  Keeping a stale opposite-sign z2 locked forever
+        // causes a step when the actuator leaves saturation.
+        _z2 = constrain_float(0.995f * z2_pred, -f_limit, f_limit);
     } else {
         _z2 = constrain_float(z2_pred + l2 * innov, -f_limit, f_limit);
     }

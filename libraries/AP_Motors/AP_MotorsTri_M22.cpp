@@ -387,9 +387,12 @@ bool AP_MotorsTri_M22::get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_m
     if (!_achieved_rpy_valid) {
         return false;
     }
-    if (_body_frame_active && (_body_alloc_failsafe_cycle || _body_diag.meas_ang_ok == 0)) {
+    if (_body_frame_active && _body_alloc_failsafe_cycle) {
         return false;
     }
+    // A short encoder dropout is represented by the last clamped physical
+    // angle and a saturated mask.  Keep the achieved snapshot available so
+    // LESO can damp its disturbance state instead of hard-resetting in one tick.
     rpy_out = _achieved_rpy;
     sat_mask = _achieved_rpy_sat_mask;
     return true;
@@ -1643,12 +1646,26 @@ void AP_MotorsTri_M22::output_body_frame_alloc_failsafe()
     _tilt_angle_rad[L_PITCH] = a_safe;
     _tilt_angle_rad[L_ROLL]  = b_safe;
 
-    const float t_front = constrain_float(get_throttle(), 0.0f, 0.85f);
+    // Keep the basic voltage compensation in the degraded path.  The four
+    // front motors remain balanced, and the rear prop keeps the static pitch
+    // trim caused by the front/rear lever arms instead of being hard-zeroed.
+    const float comp_gain = constrain_float(thr_lin.get_compensation_gain(), 1.0f, 1.50f);
+    const float t_front = constrain_float(get_throttle() * comp_gain, 0.0f, 0.95f);
     _thrust[R_UP]   = t_front;
     _thrust[R_DOWN] = t_front;
     _thrust[L_UP]   = t_front;
     _thrust[L_DOWN] = t_front;
-    _thrust[REAR]   = 0.0f;
+    const WrenchAllocParams fail_params = wrench_alloc_params();
+    float rear_trim = 0.0f;
+    if (fail_params.valid() && isfinite(fail_params.r_rear_b.x) &&
+        fabsf(fail_params.r_rear_b.x) > 0.1f && isfinite(fail_params.rear_tr) &&
+        fail_params.rear_tr > 0.1f) {
+        const float tau_front_y = 2.0f * t_front *
+            (fail_params.r_right_b.x + fail_params.r_left_b.x);
+        rear_trim = constrain_float(-tau_front_y /
+            (fail_params.r_rear_b.x * fail_params.rear_tr), -0.5f, 0.5f);
+    }
+    _thrust[REAR] = rear_trim;
 
     // P1-V3-5: reset rear LPF immediately; output_to_motors() also bypasses LPF & slew
     _rear_thrust_lpf.reset(0.0f);
@@ -1660,7 +1677,7 @@ void AP_MotorsTri_M22::output_body_frame_alloc_failsafe()
     _alloc_diag = {};
     _alloc_diag.tho_req = get_throttle();
     _alloc_diag.tho_alloc = _throttle_out;
-    _alloc_diag.comp_gain = 1.0f;
+    _alloc_diag.comp_gain = comp_gain;
     _alloc_diag.wrench_active = false;
     _alloc_diag.any_limited = true;
     _alloc_diag.lim_mask = 0x7E;
@@ -1761,16 +1778,17 @@ void AP_MotorsTri_M22::update_body_achieved_torque(bool rear_rev)
     _achieved_rpy.z = tau_ach_B.z / (_body_ctx.k_z * cg);
 
     const float k_arr[3] = { _body_ctx.k_x, _body_ctx.k_y, _body_ctx.k_z };
-    const bool rear_lag_or_sat = _body_ctx.rear_cmd_sat || (fabsf(u6_act - _body_ctx.u6_cmd) > 0.02f);
-    const bool front_lag_or_sat = _body_ctx.front_cmd_sat ||
-        (fabsf(T_ru - _thrust[R_UP]) > 0.02f) || (fabsf(T_rd - _thrust[R_DOWN]) > 0.02f) ||
-        (fabsf(T_lu - _thrust[L_UP]) > 0.02f) || (fabsf(T_ld - _thrust[L_DOWN]) > 0.02f);
+    // Normal rear LPF and motor slew lag are expected dynamics, not saturation.
+    // Only allocator/curve saturation freezes the corresponding LESO axis.
+    const bool rear_lag_or_sat = _body_ctx.rear_cmd_sat;
+    const bool front_lag_or_sat = _body_ctx.front_cmd_sat;
 
     uint8_t sat_mask = 0;
     for (uint8_t ax = 0; ax < 3; ax++) {
         const float d_ax = _body_ctx.d_hat_B[ax];
         const float perp_mag = safe_sqrt(MAX(0.0f, 1.0f - d_ax * d_ax));
-        bool ax_sat = (fabsf(_body_ctx.tau_des_B[ax] - tau_ach_B[ax]) > 0.005f * k_arr[ax] * cg) ||
+        bool ax_sat = (fabsf(_body_ctx.tau_des_B[ax] - tau_ach_B[ax]) >
+                       MAX(0.02f * k_arr[ax] * cg, 0.005f)) ||
                       (_body_ctx.s_perp < 0.9999f && perp_mag > 0.15f) ||
                       (_body_ctx.s_par  < 0.9999f && fabsf(d_ax) > 0.15f);
         if (ax == 1 && rear_lag_or_sat) {
@@ -1787,6 +1805,12 @@ void AP_MotorsTri_M22::update_body_achieved_torque(bool rear_rev)
         sat_mask |= 0x07;
         _alloc_diag.lim_mask |= (1U << 6) | (1U << 1);
         _alloc_diag.any_limited = true;
+    }
+    if (!meas_ok) {
+        // Use the last clamped angle snapshot and let LESO apply its gentle
+        // saturated-state decay.  Do not make a one-cycle encoder dropout look
+        // like a hard observer reset.
+        sat_mask |= 0x07;
     }
 
     _achieved_rpy_sat_mask = sat_mask;

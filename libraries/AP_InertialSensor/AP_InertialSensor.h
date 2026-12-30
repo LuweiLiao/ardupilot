@@ -799,19 +799,27 @@ private:
     float _imu_pitch_rot_deg = 0.0f;
     float _imu_pitch_rot_rate_deg_per_sec = 0.0f;
 
-    // M22 Track-2 I4 lock-free seqlock witness table (written in backend thread before virtual rotation, read in 50 Hz scheduler)
+    // M22 Track-2 I4 thread-safe witness table (written in backend thread before virtual rotation, read in 50 Hz scheduler)
     struct PhysWitnessSlot {
-        std::atomic<uint32_t> seq{0};
-        Vector3f gyro_frd;
-        Vector3f accel_frd;
-        uint64_t gyro_us;
-        uint64_t accel_us;
-        bool gyro_valid;
-        bool accel_valid;
+        // Leaf mutex guarantees C++11 race-free snapshots and prevents 64-bit
+        // timestamp tearing on 32-bit STM32H7 targets.
+        mutable HAL_Semaphore sem;
+        Vector3f gyro_frd{};
+        Vector3f accel_frd{};
+        Vector3f gyro_lpf{};
+        Vector3f accel_lpf{};
+        uint64_t gyro_us{0};
+        uint64_t accel_us{0};
+        uint64_t gyro_filter_us{0};
+        uint64_t accel_filter_us{0};
+        bool gyro_valid{false};
+        bool accel_valid{false};
+        bool gyro_filter_valid{false};
+        bool accel_filter_valid{false};
     };
     PhysWitnessSlot _phys_witness[INS_MAX_INSTANCES];
-    void _record_physical_accel(uint8_t instance, const Vector3f &accel_frd);
-    void _record_physical_gyro(uint8_t instance, const Vector3f &gyro_frd);
+    void _record_physical_accel(uint8_t instance, const Vector3f &accel_frd, uint64_t sample_us);
+    void _record_physical_gyro(uint8_t instance, const Vector3f &gyro_frd, uint64_t sample_us);
 
     bool _accel_cal_requires_reboot;
 

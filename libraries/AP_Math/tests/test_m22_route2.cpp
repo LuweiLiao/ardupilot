@@ -673,4 +673,205 @@ TEST(M22Route2, T23_FinalAccelHalfSpaceClamp)
     EXPECT_FLOAT_EQ(a_free.x, 3.0f);
 }
 
+TEST(M22Route2, T24_RealBatterySaturationNoFreeFallAnd90DegEnvelope)
+{
+    BodyAllocGeom g{};
+    g.r_right_b = Vector3f(0.054f - 0.031f,  0.360f - 0.003f, 0.0f);
+    g.r_left_b  = Vector3f(0.054f - 0.031f, -0.360f - 0.003f, 0.0f);
+    g.r_rear_b  = Vector3f(-0.536f - 0.031f, 0.0f - 0.003f,   0.0f);
+    g.nom_arm_y = 0.360f; g.nom_rear_x = -0.536f;
+    g.km = 0.035f; g.rear_tr = 0.454f; g.tangential_weight = 16.0f;
+    g.coax_dw = 0.26f; g.roll_joint_max_deg = 12.0f; g.pitch_joint_max_deg = 150.0f;
+
+    // 1. Real aircraft high-voltage hover (0.67, comp_gain=1.0) passes 90-deg body-X spin + body-Z diff-lift check;
+    //    sagged low-voltage (comp_gain=1.42) is rejected.
+    float sig = 0.0f;
+    EXPECT_TRUE(body_envelope_check(g, &sig, 0.67f, 1.0f));
+    EXPECT_GT(sig, 0.05f);
+    EXPECT_FALSE(body_envelope_check(g, nullptr, 0.67f, 1.42f));
+
+    // 2. Sweep huge pitch/roll/yaw disturbances at 22.6V/21.0V/20.0V: zero free-fall throttle cliff,
+    //    and perpendicular saturation at hover MUST flag lim_roll/lim_pitch (NOT lim_yaw alone!).
+    const float gains[3] = { 1.0f, 1.15f, 1.42f };
+    for (float cg : gains) {
+        Vector3f t2p(0.0f, 1.0f, 0.0f); bool t2v = false;
+        float ap[2]{ 0.0f, 0.0f }; bool av = false;
+        const BodyAllocResult r0 = solve_body_wrench(
+            g, Vector3f(0.0f, 0.0f, -1.0f), 0.67f, cg, 1.0f, 0.85f,
+            Vector3f(0.0f, 0.0f, 0.0f), 0.1f, t2p, t2v, ap, av);
+        ASSERT_TRUE(r0.ok);
+        float prev_k = r0.tc.k_tot_alloc;
+        for (int s = 1; s <= 40; s++) {
+            const float ty = 0.08f * float(s);
+            const BodyAllocResult r = solve_body_wrench(
+                g, Vector3f(0.0f, 0.0f, -1.0f), 0.67f, cg, 1.0f, 0.85f,
+                Vector3f(0.0f, ty, 0.0f), 0.1f, t2p, t2v, ap, av);
+            ASSERT_TRUE(r.ok);
+            EXPECT_NEAR(r.tc.k_tot_alloc, prev_k, 1.0e-3f);
+            prev_k = r.tc.k_tot_alloc;
+            for (uint8_t m = 0; m < 4; m++) {
+                EXPECT_GE(r.thrust[m], -1.0e-4f);
+                EXPECT_LE(r.thrust[m], 1.0001f);
+            }
+            EXPECT_LE(fabsf(r.thrust[4]), 1.0001f);
+            if (s == 40) {
+                EXPECT_TRUE(r.lim_pitch);
+            }
+        }
+    }
+
+    // 3. Arm pitch crossing +/-150 deg clamps at nearest stop instead of wrapping 300 deg!
+    Vector3f t2p(0.0f, 1.0f, 0.0f); bool t2v = false;
+    float ap[2]{ radians(148.0f), radians(148.0f) }; bool av = true;
+    const Vector3f d_past_150(-sinf(radians(156.0f)), 0.0f, -cosf(radians(156.0f)));
+    const BodyAllocResult r_clamp = solve_body_wrench(
+        g, d_past_150, 0.55f, 1.0f, 1.0f, 0.80f,
+        Vector3f(0.0f, 0.0f, 0.0f), 0.1f, t2p, t2v, ap, av);
+    ASSERT_TRUE(r_clamp.ok);
+    EXPECT_NEAR(degrees(r_clamp.tilt_rad[0]), 150.0f, 1.0f);
+    EXPECT_NEAR(degrees(r_clamp.tilt_rad[2]), 150.0f, 1.0f);
+}
+
+TEST(M22Route2, T25_UpsetPost200msContinuityAnd312Heading)
+{
+    OuterLoopConfig cfg{};
+    OuterLoopState st{};
+    st.reset(0.0, false);
+    // Stay in upset (>65 deg roll) for 400 ms (> old 200 ms timer), then cross below 55 deg roll
+    // and verify smooth exponential transition with no single-tick jump!
+    Vector3f prev_w{};
+    bool has_prev = false;
+    float max_step = 0.0f;
+    const float dt = 0.0025f;
+    for (int i = 0; i < 400; i++) {
+        const float rol_deg = (i < 160) ? 72.0f : 50.0f;
+        Matrix3f R;
+        R.from_euler312(radians(rol_deg), radians(90.0f), radians(20.0f));
+        Quaternion q;
+        q.from_rotation_matrix(R);
+        const OuterLoopOutput out = body_outer_step(
+            q, 0.0f, radians(90.0f), 0.0f, 0.0f, 0.0f, dt,
+            false, 0.0, false, cfg, st);
+        EXPECT_FALSE(out.omega_cmd_body_rads.is_nan());
+        EXPECT_FALSE(out.omega_cmd_body_rads.is_inf());
+        if (has_prev && i >= 160) {
+            const float step = (out.omega_cmd_body_rads - prev_w).length();
+            if (step > max_step) {
+                max_step = step;
+            }
+        }
+        prev_w = out.omega_cmd_body_rads;
+        has_prev = true;
+    }
+    EXPECT_LT(max_step, 0.25f);
+}
+
+TEST(M22Route2, T26_SafetyShieldForwardOnlyContactAndMultiPlanePullback)
+{
+    using namespace M22ShieldMath;
+    const PlaneLimitCfg cfg{ 0.35f, 0.25f, 1.50f, 25.0f, 0.22f, 2.0f };
+    const Vector3f xT_up(0.0f, 0.0f, -1.0f); // +90 deg nose-up
+
+    // 1. Forward-only CONTACT exemption: rear wall (-xT) and 65-deg side beam MUST NOT be exempted!
+    ShieldWire w{};
+    w.seq = 12;
+    w.flags = FLAG_GUARD_OK | FLAG_LIO_OK | FLAG_CLOUD_L_OK | FLAG_CLOUD_R_OK | FLAG_PROBE_PLANE_VALID | FLAG_IMU_2OO3_OK;
+    w.num_planes = 3;
+    w.d_probe_core_cm = 12;
+    w.d_probe_plane_cm = 12;
+    w.probe_phi_cdeg = 200;
+    // Plane 0: forward ceiling (+xT) -> exempted in APPROACH when d >= d_probe + 0.25
+    w.planes[0].nx_q14 = 0; w.planes[0].ny_q14 = 0; w.planes[0].nz_q14 = -16384; w.planes[0].d_margin_cm = 42;
+    // Plane 1: rear wall (-xT) -> MUST remain non-exempt!
+    w.planes[1].nx_q14 = 0; w.planes[1].ny_q14 = 0; w.planes[1].nz_q14 =  16384; w.planes[1].d_margin_cm = 42;
+    // Plane 2: 65-deg side beam (n*xT = cos(65)=0.4226 > 0.35 old bug, < cos(25)=0.9063) -> MUST remain non-exempt!
+    w.planes[2].nx_q14 = int16_t(lroundf(sinf(radians(65.0f)) * 16384.0f));
+    w.planes[2].ny_q14 = 0;
+    w.planes[2].nz_q14 = int16_t(lroundf(-cosf(radians(65.0f)) * 16384.0f));
+    w.planes[2].d_margin_cm = 42;
+    uint8_t raw[64];
+    memcpy(raw, &w, 64);
+    UnpackedShield u{};
+    ASSERT_TRUE(unpack_shield_wire(raw, u));
+    const auto ev_app = evaluate_plane_limits(u, xT_up, Vector3f(), true /*approach*/, false /*contact*/, false /*unloading*/, cfg);
+    EXPECT_TRUE(ev_app.exempt[0]);
+    EXPECT_FALSE(ev_app.exempt[1]);
+    EXPECT_FALSE(ev_app.exempt[2]);
+    // In CONTACT at d=0.24m (between d_min_ceil=0.22 and hard_stop=0.25): forward ceiling safe, rear & 65-deg trigger hard_intrusion!
+    ShieldWire wc = w;
+    wc.num_planes = 1; wc.planes[0].d_margin_cm = 24;
+    memcpy(raw, &wc, 64); ASSERT_TRUE(unpack_shield_wire(raw, u));
+    EXPECT_FALSE(evaluate_plane_limits(u, xT_up, Vector3f(), false, true, false, cfg).hard_intrusion);
+    wc.planes[0] = w.planes[1]; wc.planes[0].d_margin_cm = 24;
+    memcpy(raw, &wc, 64); ASSERT_TRUE(unpack_shield_wire(raw, u));
+    EXPECT_TRUE(evaluate_plane_limits(u, xT_up, Vector3f(), false, true, false, cfg).hard_intrusion);
+    wc.planes[0] = w.planes[2]; wc.planes[0].d_margin_cm = 24;
+    memcpy(raw, &wc, 64); ASSERT_TRUE(unpack_shield_wire(raw, u));
+    EXPECT_TRUE(evaluate_plane_limits(u, xT_up, Vector3f(), false, true, false, cfg).hard_intrusion);
+
+    // 2. NON_PLANAR side beam in APPROACH with d_probe_safe_m=0.12 <= 0.15 MUST NOT be bypassed!
+    ShieldWire w_side{};
+    w_side.seq = 13;
+    w_side.flags = FLAG_GUARD_OK | FLAG_LIO_OK | FLAG_CLOUD_L_OK | FLAG_CLOUD_R_OK | FLAG_PROBE_NON_PLANAR | FLAG_IMU_2OO3_OK;
+    w_side.num_planes = 1;
+    w_side.d_probe_core_cm = 12;
+    w_side.d_probe_plane_cm = 12;
+    w_side.planes[0].nx_q14 = 0; w_side.planes[0].ny_q14 = 0; w_side.planes[0].nz_q14 = -16384; w_side.planes[0].d_margin_cm = 23;
+    memcpy(raw, &w_side, 64);
+    ASSERT_TRUE(unpack_shield_wire(raw, u));
+    const auto ev_side = evaluate_plane_limits(u, xT_up, Vector3f(), true /*approach*/, false, false, cfg);
+    EXPECT_FALSE(ev_side.exempt[0]);
+    EXPECT_LE(ev_side.v_max[0], 0.0f);
+
+    // 3. Multi-plane pullback: 4 near-parallel planes MUST NOT overshoot 2x-4x!
+    ShieldPlane par[4]{};
+    const float angs[4] = { 0.0f, 4.0f, -4.0f, 8.0f };
+    float d_allow[4]{};
+    bool act[4]{ true, true, true, true };
+    for (int i = 0; i < 4; i++) {
+        par[i] = { Vector3f(cosf(radians(angs[i])), sinf(radians(angs[i])), 0.0f), 0.30f, 1, 0.0f, true };
+        d_allow[i] = 0.025f;
+    }
+    Vector3f pos_err(0.50f, 0.0f, 0.0f);
+    EXPECT_TRUE(project_pos_err_dykstra(pos_err, par, 4, act, d_allow));
+    EXPECT_NEAR(pos_err.x, 0.025f, 0.01f);
+
+    // 4. Opposing sharp-wedge accel Dykstra bounded (no explosive negative kick)
+    ShieldPlane opp[2]{};
+    opp[0] = { Vector3f( 1.0f, 0.0f, 0.0f), 0.30f, 1, 0.0f, true };
+    opp[1] = { Vector3f(-1.0f, 0.0f, 0.0f), 0.30f, 1, 0.0f, true };
+    bool opp_act[2]{ true, true };
+    float opp_alim[2]{ -2.0f, -2.0f };
+    Vector3f a_opp(0.5f, 0.2f, 0.0f);
+    project_accel_only_dykstra(a_opp, opp, 2, opp_act, opp_alim);
+    EXPECT_LE(a_opp.length(), 3.01f);
+}
+
+TEST(M22Route2, T27_ProportionalFallbackPreservesClippedSPerp)
+{
+    BodyAllocGeom g{};
+    g.r_right_b = Vector3f(0.023f,  0.357f, 0.0f);
+    g.r_left_b  = Vector3f(0.023f, -0.357f, 0.0f);
+    g.r_rear_b  = Vector3f(-0.567f, -0.003f, 0.0f);
+    g.nom_arm_y = 0.360f; g.nom_rear_x = -0.536f;
+    g.km = 0.035f; g.rear_tr = 0.454f; g.tangential_weight = 16.0f;
+    g.coax_dw = 0.26f; g.roll_joint_max_deg = 12.0f; g.pitch_joint_max_deg = 150.0f;
+
+    Vector3f t2p(0.0f, 1.0f, 0.0f); bool t2v = false;
+    float ap[2]{ 0.0f, 0.0f }; bool av = false;
+    const BodyAllocResult r = solve_body_wrench(
+        g, Vector3f(0.15f, 0.18f, -0.972f), 0.67f, 1.15f, 1.0f, 0.85f,
+        Vector3f(0.9f, 1.8f, 0.35f), 0.10f, t2p, t2v, ap, av);
+    ASSERT_TRUE(r.ok);
+    EXPECT_GE(r.s_perp, 0.0f);
+    EXPECT_LE(r.s_perp, 1.0f);
+    EXPECT_GE(r.s_par, 0.0f);
+    EXPECT_LE(r.s_par, 1.0f);
+    for (uint8_t m = 0; m < 4; m++) {
+        EXPECT_GE(r.thrust[m], -1.0e-4f);
+        EXPECT_LE(r.thrust[m], 1.0001f);
+    }
+    EXPECT_LE(fabsf(r.thrust[4]), 1.0001f);
+}
+
 AP_GTEST_MAIN()

@@ -14,6 +14,10 @@ bool AP_Arming_Copter::pre_arm_checks(bool display_failure)
     return passed;
 }
 
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+static bool s_in_m22_run_pre_arm = false;
+#endif
+
 // perform pre-arm checks
 //  return true if the checks pass successfully
 bool AP_Arming_Copter::run_pre_arm_checks(bool display_failure)
@@ -97,6 +101,20 @@ bool AP_Arming_Copter::run_pre_arm_checks(bool display_failure)
         if (vesc == nullptr) {
             check_failed(display_failure, "M22 body-frame: VESC_CAN not registered");
             passed = false;
+        } else {
+            float vesc_rpm = 0.0f, vesc_cmd = 0.0f, vesc_meas = 0.0f;
+            bool vesc_healthy = false;
+            char vesc_fail[100] {};
+            if (!vesc->get_rear_telem(vesc_rpm, vesc_cmd, vesc_meas, vesc_healthy)) {
+                check_failed(display_failure, "M22 body-frame: VESC_CAN not registered");
+                passed = false;
+            } else if (!vesc->pre_arm_check(vesc_fail, sizeof(vesc_fail))) {
+                check_failed(display_failure, "%s", vesc_fail);
+                passed = false;
+            } else if (!vesc_healthy) {
+                check_failed(display_failure, "M22 body-frame: VESC_CAN unhealthy");
+                passed = false;
+            }
         }
 #endif
         if (vesc != nullptr && vesc->is_reversed()) {
@@ -152,7 +170,14 @@ bool AP_Arming_Copter::run_pre_arm_checks(bool display_failure)
 
     // if pre arm checks are disabled run only the mandatory checks
     if (should_skip_all_checks()) {
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+        s_in_m22_run_pre_arm = true;
+        const bool m_ok = mandatory_checks(display_failure);
+        s_in_m22_run_pre_arm = false;
+        return m_ok;
+#else
         return mandatory_checks(display_failure);
+#endif
     }
 
     // bitwise & ensures all checks are run
@@ -739,8 +764,23 @@ bool AP_Arming_Copter::arm_checks(AP_Arming::Method method)
 // mandatory checks that will be run if ARMING_SKIPCHK skips all or arming forced
 bool AP_Arming_Copter::mandatory_checks(bool display_failure)
 {
+    bool result = true;
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    copter.tritilt_update_frame_latch();
+    if (!s_in_m22_run_pre_arm && (copter.tritilt_body_frame_active() || copter.tritilt_lidar_cal_locked())) {
+        // Ensure M22 body-frame interlocks & 21-pt envelope check remain non-bypassable even via mandatory_checks()
+        if (!run_pre_arm_checks(display_failure)) {
+            result = false;
+        }
+        if (should_skip_all_checks()) {
+            return result;
+        }
+    }
+#endif
     // call mandatory position checks and update notify status because regular position checks will not run
-    bool result = mandatory_position_checks(display_failure);
+    if (!mandatory_position_checks(display_failure)) {
+        result = false;
+    }
     AP_Notify::flags.pre_arm_gps_check = result;
 
     // call mandatory alt check
@@ -772,6 +812,19 @@ bool AP_Arming_Copter::arm(const AP_Arming::Method method, const bool do_arming_
         in_arm_motors = false;
         return true;
     }
+
+#if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    copter.tritilt_update_frame_latch();
+    if (!do_arming_checks && (copter.tritilt_body_frame_active() || copter.tritilt_lidar_cal_locked())) {
+        // Unconditionally block MAVLink force-arm (2989/21196) bypass under TTLT_FRAME=1 or active LiDAR cal
+        check_failed(true, copter.tritilt_lidar_cal_locked()
+                               ? "LiDAR calibration active (force-arm blocked)"
+                               : "M22 body-frame: force-arm disabled");
+        AP_Notify::events.arming_failed = true;
+        in_arm_motors = false;
+        return false;
+    }
+#endif
 
     if (!AP_Arming::arm(method, do_arming_checks)) {
         AP_Notify::events.arming_failed = true;

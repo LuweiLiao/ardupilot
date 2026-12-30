@@ -4,6 +4,10 @@
 #include <AP_Math/AP_Math.h>
 #include <AC_PID/AC_PID.h>
 #include <AP_Scheduler/AP_Scheduler.h>
+#include <AP_Motors/AP_Motors_config.h>
+#if AP_MOTORS_TRI_M22_ENABLED
+#include <AP_Motors/AP_MotorsTri_M22.h>
+#endif
 
 // table of user settable parameters
 const AP_Param::GroupInfo AC_AttitudeControl_Multi::var_info[] = {
@@ -491,7 +495,12 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
     Vector3f u_eff_prev;
     uint8_t sat_mask = 0;
     const bool has_achieved = _motors.get_achieved_rpy_output(u_eff_prev, sat_mask);
-    const bool leso_active = !reset_req && !grounded && has_achieved && _motors.armed() &&
+    bool body_frame_active = false;
+#if AP_MOTORS_TRI_M22_ENABLED
+    const AP_MotorsTri_M22 *m22 = AP_MotorsTri_M22::get_singleton();
+    body_frame_active = (m22 != nullptr) && m22->get_body_frame_active();
+#endif
+    const bool leso_active = !reset_req && !grounded && has_achieved && body_frame_active && _motors.armed() &&
                              (_motors.get_spool_state() == AP_Motors::SpoolState::THROTTLE_UNLIMITED);
 
     const Vector3f b0_sc = _motors.get_achieved_rpy_b0_scale();
@@ -518,6 +527,12 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
     // - Preserve EXACT physical integral torque (0.05..20.0 ratio range covers full 10.29x single-step 0<->90 jump!)
     //   and freeze _prev_b0_sc when !has_achieved so allocator failsafe never corrupts the reference scale (Final-A #1/P1-N1).
     Vector3f i_scale = _rate_modifiers.i_scale;
+    // AC_PID clamps its stored integrator before the caller's 1/b0 scaling.
+    // Scale the runtime-only _imax_scale without mutating the _kimax AP_Float
+    // parameter so physical torque IMAX stays invariant and live QGC param edits
+    // take effect immediately.
+    get_rate_roll_pid().set_imax_scale(is_positive(b0_sc.x) ? (1.0f / b0_sc.x) : 1.0f);
+    get_rate_yaw_pid().set_imax_scale(is_positive(b0_sc.z) ? (1.0f / b0_sc.z) : 1.0f);
     float inv_x = 1.0f;
     float inv_z = 1.0f;
     if (!_motors.armed() || reset_req) {

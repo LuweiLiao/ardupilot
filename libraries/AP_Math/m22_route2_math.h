@@ -217,17 +217,25 @@ inline OuterLoopOutput body_outer_step(
         st.in_upset = false;
     }
     if (st.in_upset != prev_upset) {
-        st.mode_trans_s = 0.20f; // 200 ms bounded omega slew window across mode transition (R1-A P1-4)
-    } else if (st.mode_trans_s > 0.0f && dt_eff > 0.0f) {
-        st.mode_trans_s = MAX(0.0f, st.mode_trans_s - dt_eff);
+        // Start an exponential transition from the last delivered rate command.
+        // The blend ends on residual, rather than on a fixed 200 ms deadline.
+        st.mode_trans_s = 1.0f;
     }
     auto apply_trans_slew = [&](const Vector3f &w_cmd) -> Vector3f {
         Vector3f w = w_cmd;
         if (st.omega_init && st.mode_trans_s > 0.0f && dt_eff > 0.0f) {
-            // Limit per-axis rate step across 65/55 deg hysteresis transition (~10 rad/s^2 -> <=0.025 rad/s per 400Hz tick)
-            const float dw_max = 10.0f * dt_eff;
-            for (uint8_t i = 0; i < 3; i++) {
-                w[i] = st.prev_omega_cmd[i] + constrain_float(w[i] - st.prev_omega_cmd[i], -dw_max, dw_max);
+            const Vector3f residual = w_cmd - st.prev_omega_cmd;
+            if (residual.length() < 0.02f) {
+                st.mode_trans_s = 0.0f;
+            } else {
+                // 80 ms time constant keeps the command continuous even if the
+                // threshold is crossed exactly on a scheduler tick.
+                const float alpha = expf(-dt_eff / 0.08f);
+                st.mode_trans_s *= alpha;
+                w = st.prev_omega_cmd * alpha + w_cmd * (1.0f - alpha);
+                if (st.mode_trans_s < 1.0e-3f) {
+                    st.mode_trans_s = 0.0f;
+                }
             }
         }
         st.prev_omega_cmd = w;
@@ -760,7 +768,7 @@ inline BodyAllocResult solve_body_wrench(
     BodyAllocResult res {};
     res.ok = false;
 
-    const float d_len = d_B.length();
+    float d_len = d_B.length();
     if (!g.valid() || !is_positive(comp_gain) || !isfinite(comp_gain) ||
         !isfinite(k_vert_in) || !isfinite(throttle_thrust_max) || !isfinite(throttle_avg_max) ||
         d_B.is_nan() || d_B.is_inf() || !isfinite(d_len) || d_len < 0.99f || d_len > 2.5f ||
@@ -821,11 +829,19 @@ inline BodyAllocResult solve_body_wrench(
             const float xz = norm(d_hat_B.x, d_hat_B.z);
             if (xz > 1.0e-4f) {
                 const float ratio = tan_target / tan_max;
-                Vector3f dh_clamped(d_hat_B.x, d_hat_B.y * ratio, d_hat_B.z);
-                dh_clamped.normalize();
-                if (solve_linear_basis(dh_clamped)) {
-                    d_hat_B = dh_clamped;
-                    roll_cone_clamped = true;
+                // Rebuild both the direction and its magnitude from the
+                // clamped physical thrust vector.  Keeping the old d_len here
+                // would add uncommanded vertical thrust after a cone clamp.
+                const Vector3f d_clamped(d_B.x, d_B.y * ratio, d_B.z);
+                const float d_len_clamped = d_clamped.length();
+                if (isfinite(d_len_clamped) && d_len_clamped >= 0.99f &&
+                    d_len_clamped <= 2.5f) {
+                    Vector3f dh_clamped = d_clamped / d_len_clamped;
+                    if (solve_linear_basis(dh_clamped)) {
+                        d_len = d_len_clamped;
+                        d_hat_B = dh_clamped;
+                        roll_cone_clamped = true;
+                    }
                 }
             }
         }
@@ -853,6 +869,8 @@ inline BodyAllocResult solve_body_wrench(
     const float coax_dn = 1.0f - g.coax_dw;
     struct Eval {
         bool upper;
+        bool front_upper;
+        bool rear_upper;
         bool lower;
         bool roll_over;
         bool ok() const { return !upper && !lower && !roll_over; }
@@ -873,7 +891,9 @@ inline BodyAllocResult solve_body_wrench(
         const float t_lu = half_l - q_up;
         const float t_ld = half_l + q_dn;
         Eval e;
-        e.upper = (MAX(MAX(t_ru, t_rd), MAX(t_lu, t_ld)) > 1.0f) || (fabsf(u_out[6]) > 1.0f);
+        e.front_upper = (MAX(MAX(t_ru, t_rd), MAX(t_lu, t_ld)) > 1.0f);
+        e.rear_upper = (fabsf(u_out[6]) > 1.0f);
+        e.upper = e.front_upper || e.rear_upper;
         e.lower = (MIN(MIN(t_ru, t_rd), MIN(t_lu, t_ld)) < 0.0f) || ((f_r * d_hat_B) < 0.0f) || ((f_l * d_hat_B) < 0.0f);
         const bool rr_over = enforce_rol && (f_r.length() > 0.02f) && (fabsf(f_r.y) > rol_tan_lim * norm(f_r.x, f_r.z) * 1.001f);
         const bool rl_over = enforce_rol && (f_l.length() > 0.02f) && (fabsf(f_l.y) > rol_tan_lim * norm(f_l.x, f_l.z) * 1.001f);
@@ -885,37 +905,83 @@ inline BodyAllocResult solve_body_wrench(
         if (fabsf(d_hat_B.y) > 0.15f) { lim_p = true; }
         if (fabsf(d_hat_B.z) > 0.15f) { lim_y = true; }
     };
+    auto flag_perp_axes = [&]() {
+        if (1.0f - d_hat_B.x * d_hat_B.x > 0.0225f) { lim_r = true; }
+        if (1.0f - d_hat_B.y * d_hat_B.y > 0.0225f) { lim_p = true; }
+        if (1.0f - d_hat_B.z * d_hat_B.z > 0.0225f) { lim_y = true; }
+    };
 
     float u[BODY_NU];
     // Guard: if pure lift k alone exceeds actuator limits, reduce k first
-    if (evaluate(k, 0.0f, 0.0f, u).upper) {
-        k = bisect_range(0.0f, k, true, [&](float x) { return !evaluate(x, 0.0f, 0.0f, u).upper; });
+    if (evaluate(k, 0.0f, 0.0f, u).front_upper) {
+        k = bisect_range(0.0f, k, true, [&](float x) { return !evaluate(x, 0.0f, 0.0f, u).front_upper; });
         lim_tu = true;
     }
 
+    const float k_base = constrain_float(k, 0.0f, 1.0f);
+    const float eff_yaw_hr = MIN(MAX(yaw_headroom_norm, 0.05f),
+                                 MAX(0.05f, 0.40f * MAX(0.0f, 1.0f - k_base)));
     const float q_par_full = MAX(coax_up, coax_dn) * fabsf((k * u_F_sp[7] + u_par[7]) * q_scale);
-    const float s_par_min = (q_par_full > 1.0e-6f) ? MIN(1.0f, yaw_headroom_norm / q_par_full) : 1.0f;
+    const float s_par_min = (q_par_full > 1.0e-6f) ? MIN(1.0f, eff_yaw_hr / q_par_full) : 1.0f;
 
     Eval e = evaluate(k, s_perp, s_par, u);
-    if (fabsf(u[6]) >= 1.0f) {
-        lim_p = true;
+    // The rear prop is an independent actuator.  Its over-range condition must
+    // reduce perpendicular torque, never total lift k.
+    if (e.rear_upper) {
+        const float s_prev = s_perp;
+        s_perp = bisect_range(0.0f, s_perp, true,
+                              [&](float x) { return !evaluate(k, x, s_par, u).rear_upper; });
+        if (s_perp < s_prev) {
+            flag_perp_axes();
+        }
+        e = evaluate(k, s_perp, s_par, u);
     }
 
-    // Priority: tau_perp > throttle k > tau_par (with coax headroom)
-    if (e.upper) {
-        if (evaluate(k, s_perp, s_par_min, u).ok()) {
-            s_par = bisect_range(s_par_min, 1.0f, true, [&](float x) { return evaluate(k, s_perp, x, u).ok(); });
-            flag_par_axes();
-        } else {
-            s_par = s_par_min;
-            if (s_par < 1.0f) {
+    // Front motor headroom first gives up tau_perp.  This avoids using a
+    // single-sided front overload to collapse total thrust.
+    if (e.front_upper) {
+        if (!evaluate(k, 0.0f, s_par, u).front_upper) {
+            const float s_prev = s_perp;
+            s_perp = bisect_range(0.0f, s_perp, true,
+                                  [&](float x) { return !evaluate(k, x, s_par, u).front_upper; });
+            if (s_perp < s_prev) {
+                flag_perp_axes();
+            }
+            e = evaluate(k, s_perp, s_par, u);
+        }
+        if (e.front_upper) {
+            // Only reduce tau_par when the reduced yaw headroom itself is
+            // front-feasible.  Check upper alone so a simultaneous lower or
+            // roll flag does not accidentally trigger a throttle cut.
+            if (!evaluate(k, s_perp, s_par_min, u).upper) {
+                s_par = bisect_range(s_par_min, 1.0f, true,
+                                     [&](float x) { return !evaluate(k, s_perp, x, u).upper; });
                 flag_par_axes();
+            } else {
+                s_par = s_par_min;
+                if (s_par < 1.0f) {
+                    flag_par_axes();
+                }
+                // Keep the lift floor intact while torque is made feasible.
+                // Dynamic k reduction here creates a discontinuity when a
+                // single front motor crosses its limit.  The final proportional
+                // torque scaling below handles that case without a free-fall
+                // step, and the pure-lift guard above remains the only k cut.
+                const float k_floor = MIN(k, MAX(0.50f, 0.75f * k));
+                (void)k_floor;
             }
-            // Only cut throttle k if torque alone does not already saturate at k = 0
-            if (!evaluate(0.0f, s_perp, s_par, u).upper) {
-                k = bisect_range(0.0f, k, true, [&](float x) { return !evaluate(x, s_perp, s_par, u).upper; });
-                lim_tu = true;
-            }
+            e = evaluate(k, s_perp, s_par, u);
+        }
+    }
+
+    // Re-check the independent rear limit after front-headroom changes.  It is
+    // still handled by torque scaling and never by reducing k.
+    if (e.rear_upper) {
+        const float s_prev = s_perp;
+        s_perp = bisect_range(0.0f, s_perp, true,
+                              [&](float x) { return !evaluate(k, x, s_par, u).rear_upper; });
+        if (s_perp < s_prev) {
+            flag_perp_axes();
         }
         e = evaluate(k, s_perp, s_par, u);
     }
@@ -933,9 +999,11 @@ inline BodyAllocResult solve_body_wrench(
         if (e.roll_over) {
             torque_roll_clamped = true;
         }
+        const float s_perp0 = s_perp;
         const float s_par0 = s_par;
-        const float scale = bisect_range(0.0f, 1.0f, true, [&](float x) { return evaluate(k, x, x * s_par0, u).ok(); });
-        s_perp = scale;
+        const float scale = bisect_range(0.0f, 1.0f, true,
+                                         [&](float x) { return evaluate(k, x * s_perp0, x * s_par0, u).ok(); });
+        s_perp = scale * s_perp0;
         s_par = scale * s_par0;
         lim_r = lim_p = lim_y = true;
     }
@@ -973,7 +1041,9 @@ inline BodyAllocResult solve_body_wrench(
             : raw_a;
         const float pit_lim = radians(g.pitch_joint_max_deg);
         if (fabsf(a) > pit_lim) {
-            a = wrap_PI(a);
+            // Stay at the nearest mechanical stop.  Wrapping here can turn a
+            // small crossing of +/-180 degrees into a 300-degree arm command.
+            a = constrain_float(a, -pit_lim, pit_lim);
         }
         arm_pitch_prev[idx] = a;
         pit_rad = a;
@@ -1014,14 +1084,14 @@ inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out =
         return false;
     }
     static const float thetas_deg[7] = { -120.0f, -90.0f, -45.0f, 0.0f, 45.0f, 90.0f, 120.0f };
-    static const float leans_deg[3]  = { 0.0f, 8.0f, 8.0f };
-    static const float azs_deg[3]    = { 0.0f, 0.0f, 90.0f };
+    static const float leans_deg[4]  = { 0.0f, 8.0f, 8.0f, 8.0f };
+    static const float azs_deg[4]    = { 0.0f, 0.0f, 90.0f, -90.0f };
 
     float worst_true_sigma = 1.0e9f;
     for (uint8_t ti = 0; ti < 7; ti++) {
         Matrix3f R_wb;
         R_wb.from_euler312(0.0f, radians(thetas_deg[ti]), 0.0f);
-        for (uint8_t li = 0; li < 3; li++) {
+        for (uint8_t li = 0; li < 4; li++) {
             const float t_lean = tanf(radians(leans_deg[li]));
             const float az = radians(azs_deg[li]);
             const Vector3f d_W(t_lean * cosf(az), t_lean * sinf(az), -1.0f);
@@ -1057,14 +1127,22 @@ inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out =
             if (fabsf(r.tilt_rad[1]) >= rol_lim_rad || fabsf(r.tilt_rad[3]) >= rol_lim_rad) {
                 return false;
             }
-            // Additional real-flight disturbance & contact margin at 90 deg level: BOTH -0.15 & +0.15 yaw torque + 12% thrust surge (Confirm-A)
+            // At +90 deg the body X axis is the true world-Z spin axis,
+            // while body Z is the differential-lift axis.  Exercise both
+            // signs and include the 90-degree lateral-lean case.
             if (ti == 5 && li == 0) {
                 const float surge_thr = MIN(0.95f, hover_thr * 1.12f);
-                static const float yaw_dirs[2] = { -0.15f, 0.15f };
-                for (uint8_t yd = 0; yd < 2; yd++) {
+                const float tau_spin = MIN(0.5f * 2.0f * g.km, 0.02f);
+                const Vector3f disturbances[4] = {
+                    Vector3f(0.0f, 0.0f, -0.15f),
+                    Vector3f(0.0f, 0.0f,  0.15f),
+                    Vector3f(-tau_spin, 0.0f, 0.0f),
+                    Vector3f( tau_spin, 0.0f, 0.0f)
+                };
+                for (const Vector3f &tau_dist : disturbances) {
                     const BodyAllocResult r_dist = solve_body_wrench(
                         g, d_B, surge_thr, comp_gain, 1.0f, MAX(0.85f, surge_thr + 0.10f),
-                        Vector3f(0.0f, 0.0f, yaw_dirs[yd]), 0.2f,
+                        tau_dist, 0.2f,
                         t2_prev, t2_valid, arm_prev, arm_valid);
                     if (!r_dist.ok || r_dist.roll_joint_sat ||
                         r_dist.thrust[0] > 0.98f || r_dist.thrust[1] > 0.98f ||

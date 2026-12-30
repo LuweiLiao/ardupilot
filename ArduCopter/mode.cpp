@@ -552,6 +552,32 @@ void Copter::exit_mode(Mode *&old_flightmode,
     // cancel any takeoffs in progress
     old_flightmode->takeoff_stop();
 
+#if MODE_TILTCONTACT_ENABLED && AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
+    if (old_flightmode == &mode_tiltcontact && new_flightmode != &mode_tiltcontact) {
+        bool was_loaded = mode_tiltcontact.tilt_locked() || m22_safety_shield.contact_live_loaded();
+#if AP_M22_FORCE_SENSOR_ENABLED
+        if (force_sensor.healthy() && force_sensor.get_force_n() >= 0.5f) {
+            was_loaded = true;
+        }
+#endif
+        if (was_loaded && motors->armed() && !ap.land_complete) {
+            m22_safety_shield.note_contact_exit_loaded(AP_HAL::millis());
+        }
+        if (pos_control->D_is_active()) {
+            pos_control->handle_ekf_resets();
+            const Vector3p pos_act_m = pos_control->get_pos_estimate_NED_m();
+            Vector3p pos_ned_m = pos_control->get_pos_desired_NED_m();
+            Vector3f vel_ned = pos_control->get_vel_desired_NED_ms();
+            Vector3f accel_ned = pos_control->get_accel_target_NED_mss();
+            pos_ned_m.z = pos_act_m.z;
+            vel_ned.z = 0.0f;
+            accel_ned.z = 0.0f;
+            pos_control->set_pos_vel_accel_NED_m(pos_ned_m, vel_ned, accel_ned);
+            pos_control->set_planned_accel_ff_D_mss(0.0f);
+        }
+    }
+#endif
+
     // perform cleanup required for each flight mode
     old_flightmode->exit();
 

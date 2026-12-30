@@ -196,6 +196,9 @@ const char *ModeTiltContact::unavailable_reason() const
     if (!copter.force_sensor.healthy() || !copter.force_sensor.weight_fresh(250U)) {
         return "M22: TiltContact needs online force sensor";
     }
+    if (copter._tritilt.pitch_off_deg < -5.0f) {
+        return "M22: TiltContact forbids negative pitch (< -5 deg)";
+    }
     return nullptr;
 }
 
@@ -216,10 +219,10 @@ bool ModeTiltContact::tilt_locked() const
     // and during FAULT_HOLD when sensor dropped while loaded (R1-D P1-3).
     const float f_loss_min = constrain_float(_f_loss.get(), 0.0f, 2.0f);
     if (_cnt.state == ContactState::DETACH || _cnt.state == ContactState::LOST_HOLD) {
-        return copter.force_sensor.healthy() && copter.force_sensor.get_force_n() >= f_loss_min;
+        return _cnt.unload_ramping || (copter.force_sensor.healthy() && copter.force_sensor.get_force_n() >= f_loss_min);
     }
     if (_cnt.state == ContactState::FAULT_HOLD) {
-        return _cnt.engage_ms != 0;
+        return _cnt.unload_ramping || (_cnt.engage_ms != 0);
     }
     return false;
 }
@@ -241,6 +244,13 @@ void ModeTiltContact::reset_contact_state()
     _cnt.sensor_ok_ms = 0;
     _cnt.overload = false;
     _cnt.lead_clamped = false;
+    _cnt.unload_ramping = false;
+    _cnt.unload_retract_allow = false;
+    _cnt.unload_to_lost_hold = false;
+    _cnt.unload_start_f = 0.0f;
+    _cnt.unload_start_lead = 0.0f;
+    _cnt.unload_retract_origin_ned.zero();
+    _cnt.unload_retract_start_ms = 0;
     _cnt.filt_init = false;
     _cnt.f_filt = 0.0f;
     _cnt.warn_overload_ms = 0;
@@ -259,6 +269,8 @@ bool ModeTiltContact::init(bool ignore_checks)
 
     _plan.active = false;
     reset_contact_state();
+    copter.m22_safety_shield.clear_contact_live_state();
+    copter.m22_safety_shield.clear_contact_exit_protect();
     const float f0 = copter.force_sensor.get_force_n();
     if (isfinite(f0)) {
         _cnt.f_filt = f0;
@@ -278,6 +290,7 @@ bool ModeTiltContact::init(bool ignore_checks)
 
 void ModeTiltContact::exit()
 {
+    copter.m22_safety_shield.clear_contact_live_state();
     stop_plan();
     reset_contact_state();
 }
@@ -342,8 +355,8 @@ void ModeTiltContact::run()
 
     case AltHoldModeState::Flying:
         update_contact(target_climb_rate_ms);
-        if (_cnt.state == ContactState::CONTACT || _cnt.unload_ramping) {
-            // Limit yaw rate while pressing or unloading a surface so the 0.68 m boom is not pried sideways.
+        if (tilt_locked() || _cnt.unload_ramping) {
+            // Limit yaw rate while pressing, unloading, or still bearing probe load so the 0.68 m boom is not pried sideways.
             const float yaw_lim = radians(20.0f);
             target_yaw_rate_rads = constrain_float(target_yaw_rate_rads, -yaw_lim, yaw_lim);
         }
@@ -379,6 +392,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     const Vector3f right = R_ned_from_tfru.coly();
     const Vector3f xT = R_ned_from_tfru.colx();
 
+    static uint16_t s_d_reset_cnt = 0U;
     if (!_plan.active) {
         _plan.active = true;
         _plan.vel_t_ms = Rt * pos_control->get_vel_desired_NED_ms();
@@ -387,6 +401,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _plan.psi_rad = psi;
         _plan.clamp_reported = false;
         _plan.ne_reset_cnt = ahrs.get_position_NE_reset_count();
+        s_d_reset_cnt = ahrs.get_position_D_reset_count();
         _plan.accel_d_mss = (R * _plan.accel_t_mss).z;
         _plan.jerk_d_msss = 0.0f;
     }
@@ -444,11 +459,16 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.v_adm = 0.0f;
     };
 
-    // Guard 0: EKF position reset or localization loss while actively pushing a surface ->
+    // Guard 0: EKF NE/D position reset or localization loss while actively pushing a surface ->
     // immediately unload contact force into LOST_HOLD instead of pushing blindly into the wall!
     const uint16_t cur_ne_reset_cnt = ahrs.get_position_NE_reset_count();
+    const uint16_t cur_d_reset_cnt = ahrs.get_position_D_reset_count();
     const bool ne_reset_occurred = (cur_ne_reset_cnt != _plan.ne_reset_cnt);
+    const bool d_reset_occurred = (cur_d_reset_cnt != s_d_reset_cnt);
+    const bool ekf_reset_occurred = ne_reset_occurred || d_reset_occurred;
     _plan.ne_reset_cnt = cur_ne_reset_cnt;
+    s_d_reset_cnt = cur_d_reset_cnt;
+
     auto start_ramped_unload = [&](bool allow_retract, bool to_lost_hold, const char *reason) {
         _cnt.state = ContactState::DETACH;
         _cnt.unload_ramping = true;
@@ -465,37 +485,58 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: %s - ramped unload", reason);
     };
 
+    const bool negative_pitch_blocked = (copter._tritilt.pitch_off_deg < -5.0f);
+    static uint32_t warn_neg_pit_ms = 0U;
+
     // Track-2 P1-A3 / AGY Redline #11: tightened 250 ms LIO2/I4 short timeout + DATA64 kFlagEstop/!kFlagImu2oo3Ok.
     // Localization-fault unload NEVER performs closed-loop -xT retract!
     const bool i4_estop = copter.m22_safety_shield.estop_or_i4_active(now_ms);
     const bool pos_lost = (!copter.ekf_has_relative_position() && !copter.ekf_has_absolute_position()) ||
                           copter.tritilt_lio2_active_lost(250U) || i4_estop;
-    if (_cnt.state == ContactState::CONTACT && (ne_reset_occurred || pos_lost)) {
-        if (ne_reset_occurred) {
+    if (_cnt.state == ContactState::CONTACT && (ekf_reset_occurred || pos_lost || negative_pitch_blocked)) {
+        if (ekf_reset_occurred) {
             snap_axial_target();
         }
-        start_ramped_unload(false, true, ne_reset_occurred ? "EKF reset" : (i4_estop ? "I4 estop" : "pos lost"));
+        start_ramped_unload(false, true,
+                            ekf_reset_occurred ? "EKF reset" : (negative_pitch_blocked ? "neg pitch" : (i4_estop ? "I4 estop" : "pos lost")));
     }
 
-    // Guard 1: Force sensor fault / stale mid-flight -> FAULT_HOLD
+    // Guard 1: Force sensor fault / stale mid-flight -> FAULT_HOLD with smooth ramped unload (W1-D P1-3)
     if (!sensor_ok) {
         _cnt.sensor_ok_ms = 0;
         if (_cnt.state != ContactState::FAULT_HOLD) {
-            snap_axial_target();
+            const float cur_lead = (pos_ned_m - pos_act_m).tofloat() * xT;
+            const bool was_loaded = (_cnt.state == ContactState::CONTACT) ||
+                                    (_cnt.f_des > 0.05f) ||
+                                    (fabsf(cur_lead) > 0.005f);
             _cnt.state = ContactState::FAULT_HOLD;
-            _cnt.f_des = 0.0f;
-            _cnt.f_ff = 0.0f;
             _cnt.overload = false;
+            _cnt.unload_retract_allow = false;
+            _cnt.unload_to_lost_hold = false;
+            _cnt.v_adm = 0.0f;
+            _plan.vel_t_ms.x = 0.0f;
+            _plan.accel_t_mss.x = 0.0f;
+            if (was_loaded) {
+                _cnt.unload_ramping = true;
+                _cnt.unload_start_f = MAX(_cnt.f_des, 0.1f);
+                _cnt.unload_start_lead = cur_lead;
+            } else {
+                snap_axial_target();
+                _cnt.unload_ramping = false;
+                _cnt.f_des = 0.0f;
+                _cnt.f_ff = 0.0f;
+            }
             gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: force sensor fault - hold");
         }
     } else if (_cnt.state == ContactState::FAULT_HOLD) {
         if (_cnt.sensor_ok_ms == 0) {
             _cnt.sensor_ok_ms = MAX(now_ms, 1U);
         }
-        if (int32_t(now_ms - _cnt.sensor_ok_ms) >= 500 && pitch_fwd <= 0.05f) {
-            _cnt.state = ContactState::APPROACH;
+        if (!_cnt.unload_ramping && int32_t(now_ms - _cnt.sensor_ok_ms) >= 500 && pitch_fwd <= 0.05f) {
+            _cnt.state = pos_lost ? ContactState::LOST_HOLD : ContactState::APPROACH;
             _cnt.touch_ms = 0;
             _cnt.touch_samples = 0;
+            _cnt.lost_clear_ms = 0;
             _cnt.sensor_ok_ms = 0;
             gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: sensor recovered");
         }
@@ -504,6 +545,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     // State machine
     _cnt.overload = false;
     _cnt.lead_clamped = false;
+    bool detach_retract_cmd = false;
 
     switch (_cnt.state) {
 
@@ -511,7 +553,13 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.f_des = 0.0f;
         _cnt.f_ff = 0.0f;
         _cnt.v_adm = 0.0f;
-        if (sensor_ok && f_raw_comp >= f_touch && pitch_fwd >= -0.05f) {
+        if (negative_pitch_blocked && (pitch_fwd > 0.05f || (sensor_ok && f_raw_comp >= f_touch))) {
+            if (now_ms - warn_neg_pit_ms >= 1000U) {
+                warn_neg_pit_ms = now_ms;
+                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: negative pitch (< -5 deg) blocked");
+            }
+        }
+        if (!pos_lost && !negative_pitch_blocked && sensor_ok && f_raw_comp >= f_touch && pitch_fwd >= -0.05f) {
             const uint32_t seq = copter.force_sensor.weight_seq();
             if (_cnt.touch_ms == 0) {
                 _cnt.touch_ms = MAX(now_ms, 1U);
@@ -615,6 +663,9 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
 
     case ContactState::DETACH:
         _cnt.v_adm = 0.0f;
+        if (ekf_reset_occurred) {
+            _cnt.unload_retract_allow = false;
+        }
         if (_cnt.unload_ramping) {
             // Smooth controlled force ramp down at max(2*f_slew, 30 N/s) -> ZERO 1-tick force step! (AGY Redline #9)
             const float unload_rate = MAX(2.0f * f_slew, 30.0f);
@@ -634,7 +685,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                 _cnt.unload_ramping = false;
                 _cnt.unload_retract_origin_ned = pos_act_m;
                 _cnt.unload_retract_start_ms = MAX(now_ms, 1U);
-                if (!_cnt.unload_retract_allow && _cnt.unload_to_lost_hold) {
+                if ((!_cnt.unload_retract_allow || pos_lost || ekf_reset_occurred) && _cnt.unload_to_lost_hold) {
+                    _cnt.unload_retract_allow = false;
                     snap_axial_target();
                     _cnt.state = ContactState::LOST_HOLD;
                     _cnt.lost_clear_ms = 0;
@@ -644,16 +696,14 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         } else {
             _cnt.f_des = 0.0f;
             _cnt.f_ff = 0.0f;
-            // Bounded safe -xT retract (<= 0.12 m, -0.15 m/s, <= 1.5 s timeout, aborts live on pos_lost; Final-D P2-03)
+            // Bounded safe -xT retract (<= 0.12 m, -0.15 m/s via 3D shaper, <= 1.5 s timeout, aborts live on pos_lost/EKF reset)
             if (_cnt.unload_retract_allow) {
                 const float retracted_m = -((pos_act_m - _cnt.unload_retract_origin_ned).tofloat() * xT);
                 const bool retract_timed_out = (_cnt.unload_retract_start_ms != 0U) &&
                                                (int32_t(now_ms - _cnt.unload_retract_start_ms) >= 1500);
-                if (!pos_lost && !retract_timed_out && retracted_m < 0.12f && (!sensor_ok || f_raw_comp >= f_loss)) {
-                    _plan.vel_t_ms.x = -0.15f;
-                    _plan.accel_t_mss.x = 0.0f;
+                if (!pos_lost && !ekf_reset_occurred && !retract_timed_out && retracted_m < 0.12f && (!sensor_ok || f_raw_comp >= f_loss)) {
+                    detach_retract_cmd = true;
                 } else {
-                    _plan.vel_t_ms.x = 0.0f;
                     _cnt.unload_retract_allow = false;
                     if (_cnt.unload_to_lost_hold) {
                         snap_axial_target();
@@ -663,6 +713,13 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                     }
                 }
             }
+        }
+        if (!_cnt.unload_ramping && !_cnt.unload_retract_allow && pos_lost) {
+            snap_axial_target();
+            _cnt.state = ContactState::LOST_HOLD;
+            _cnt.lost_clear_ms = 0;
+            _cnt.detach_clear_ms = 0;
+            break;
         }
         if (!_cnt.unload_ramping && !_cnt.unload_retract_allow && sensor_ok && f_raw_comp < f_loss) {
             if (_cnt.detach_clear_ms == 0) {
@@ -683,7 +740,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.f_des = 0.0f;
         _cnt.f_ff = 0.0f;
         _cnt.v_adm = 0.0f;
-        if (pitch_fwd < 0.10f) {
+        // Require !pos_lost (covers LIO2 loss & I4 estop) before re-arming APPROACH (W2-D P1-09)
+        if (!pos_lost && pitch_fwd < 0.10f) {
             if (_cnt.lost_clear_ms == 0) {
                 _cnt.lost_clear_ms = MAX(now_ms, 1U);
             }
@@ -699,9 +757,27 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         break;
 
     case ContactState::FAULT_HOLD:
-        _cnt.f_des = 0.0f;
-        _cnt.f_ff = 0.0f;
         _cnt.v_adm = 0.0f;
+        if (_cnt.unload_ramping) {
+            const float unload_rate = MAX(2.0f * f_slew, 30.0f);
+            _cnt.f_des = MAX(0.0f, _cnt.f_des - unload_rate * dt);
+            _cnt.f_ff = ff_gain * _cnt.f_des;
+            const float frac = constrain_float(_cnt.f_des / MAX(_cnt.unload_start_f, 0.1f), 0.0f, 1.0f);
+            const float target_lead = _cnt.unload_start_lead * frac;
+            const float cur_lead = (pos_ned_m - pos_act_m).tofloat() * xT;
+            if (fabsf(cur_lead) > fabsf(target_lead)) {
+                pos_ned_m -= (xT * (cur_lead - target_lead)).topostype();
+            }
+            if (_cnt.f_des <= 0.05f) {
+                snap_axial_target();
+                _cnt.f_des = 0.0f;
+                _cnt.f_ff = 0.0f;
+                _cnt.unload_ramping = false;
+            }
+        } else {
+            _cnt.f_des = 0.0f;
+            _cnt.f_ff = 0.0f;
+        }
         break;
     }
 
@@ -716,18 +792,25 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     if (!in_contact) {
         if (_cnt.state == ContactState::APPROACH) {
             if (pitch_fwd >= 0.0f) {
-                float app_scale = 1.0f;
-                // Pre-contact cushion during debounce so the probe settles without bouncing
-                if (sensor_ok && f_raw_comp > 0.5f * f_touch) {
-                    app_scale = constrain_float((f_touch - f_raw_comp) / MAX(0.5f * f_touch, 0.05f), 0.25f, 1.0f);
+                if (negative_pitch_blocked) {
+                    v_x_cmd = 0.0f;
+                } else {
+                    float app_scale = 1.0f;
+                    // Pre-contact cushion during debounce so the probe settles without bouncing
+                    if (sensor_ok && f_raw_comp > 0.5f * f_touch) {
+                        app_scale = constrain_float((f_touch - f_raw_comp) / MAX(0.5f * f_touch, 0.05f), 0.25f, 1.0f);
+                    }
+                    v_x_cmd = pitch_fwd * v_app * app_scale;
                 }
-                v_x_cmd = pitch_fwd * v_app * app_scale;
             } else {
                 v_x_cmd = pitch_fwd * (2.0f * v_app);
             }
         } else {
-            // DETACH, LOST_HOLD, FAULT_HOLD: block forward approach, allow immediate retreat
+            // DETACH, LOST_HOLD, FAULT_HOLD: block forward approach, allow immediate retreat (and feed bounded -xT retract into shaper)
             v_x_cmd = MIN(pitch_fwd, 0.0f) * (2.0f * v_app);
+            if (detach_retract_cmd) {
+                v_x_cmd = MIN(v_x_cmd, -0.15f);
+            }
         }
     }
 
@@ -783,17 +866,26 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _plan.vel_t_ms += _plan.accel_t_mss * dt;
     }
 
-    // Minimum height floor when tilted (same safety envelope as ModeTiltPos)
+    // Minimum height floor when tilted (same safety envelope as ModeTiltPos),
+    // while allowing bounded +90 deg DETACH peel-off along -xT so overhead contact never pins at HMIN.
     const float hmin = copter._tritilt.bf_hmin;
-    if (is_positive(hmin) && fabsf(th) > radians(5.0f)) {
+    const bool hmin_active = is_positive(hmin) && fabsf(th) > radians(5.0f);
+    float h_target = 0.0f;
+    if (hmin_active) {
         float est_d_home;
         ahrs.get_relative_position_D_home(est_d_home);
         const float origin_to_home_d = pos_act_m.z - est_d_home;
-        const float h_target = -(float)(pos_ned_m.z - origin_to_home_d);
+        h_target = -(float)(pos_ned_m.z - origin_to_home_d);
         const Vector3f down_t = Rt * down;
         const float v_down = _plan.vel_t_ms * down_t;
         const float kp = 2.0f;
-        const float v_down_max = sqrt_controller(MAX(h_target - hmin, 0.0f), kp, acc, 0.0f);
+        float v_down_max = sqrt_controller(MAX(h_target - hmin, 0.0f), kp, acc, 0.0f);
+        const bool detach_peel_allow = (_cnt.state == ContactState::DETACH) &&
+                                       (detach_retract_cmd || (sensor_ok && f_raw_comp >= f_loss)) &&
+                                       (sth > 0.0f) && (h_target > 0.20f);
+        if (detach_peel_allow) {
+            v_down_max = MAX(v_down_max, 0.20f * sth);
+        }
         if (v_down > v_down_max) {
             _plan.vel_t_ms -= down_t * (v_down - v_down_max);
             if (in_contact) {
@@ -816,8 +908,9 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     // Track-3 M22SafetyShield post-shaper projection + Mode 30 CONTACT hard-intrusion / GUARD_LOST ramped unload
     {
         const bool is_approach = (_cnt.state == ContactState::APPROACH);
+        const bool is_unloading_pre = (_cnt.state == ContactState::DETACH || _cnt.state == ContactState::FAULT_HOLD) && _cnt.unload_ramping;
         const auto sact = copter.m22_safety_shield.apply_shield(
-            R, xT, pos_act_m, pos_ned_m, _plan.vel_t_ms, _plan.accel_t_mss, is_approach, in_contact);
+            R, xT, pos_act_m, pos_ned_m, _plan.vel_t_ms, _plan.accel_t_mss, is_approach, in_contact, is_unloading_pre);
         if (in_contact) {
             _cnt.v_adm = _plan.vel_t_ms.x;
             if (sact.enabled && (sact.hard_intrusion || sact.guard_lost)) {
@@ -863,10 +956,16 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     //   - Horizontal NE enters _accel_desired_ned_mss.xy() directly (6DoF thrust vectoring)
     //   - Vertical D enters _planned_accel_ff_d_mss with exact 1.0x gain (NOT scaled by zff,
     //     and NOT fed into _accel_desired_ned_mss.z so PIDA sees zero spurious accel error!)
-    const Vector3f accel_cnt_ned = xT * (_cnt.f_ff / mass);
+    Vector3f accel_cnt_ned = xT * (_cnt.f_ff / mass);
+    if (hmin_active && (h_target <= hmin + 0.05f) && accel_cnt_ned.z > 0.0f) {
+        // Protect TTLT_BF_HMIN against downward contact feedforward (negative tilt)
+        accel_cnt_ned.zero();
+        _cnt.f_ff = 0.0f;
+    }
     accel_ned.xy() += accel_cnt_ned.xy();
     ff_d_mss += accel_cnt_ned.z;
-    copter.m22_safety_shield.clamp_final_accel_ned(accel_ned, ff_d_mss);
+    const bool is_unloading_final = (_cnt.state == ContactState::DETACH || _cnt.state == ContactState::FAULT_HOLD) && _cnt.unload_ramping;
+    copter.m22_safety_shield.clamp_final_accel_ned(accel_ned, ff_d_mss, is_unloading_final, _cnt.f_ff / mass);
     pos_control->set_planned_accel_ff_D_mss(ff_d_mss);
 
     // Advance virtual position target and apply hard axial lead clamp during CONTACT
@@ -890,6 +989,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         }
     }
     _cnt.lead_m = lead_m;
+    copter.m22_safety_shield.note_contact_live_state(
+        tilt_locked(), is_unloading_final, (_cnt.state == ContactState::FAULT_HOLD), _cnt.f_des, lead_m);
 
     pos_control->set_pos_vel_accel_NED_m(pos_ned_m, vel_ned, accel_ned);
 

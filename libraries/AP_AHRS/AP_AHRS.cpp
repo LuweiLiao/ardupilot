@@ -233,6 +233,7 @@ AP_AHRS::AP_AHRS(uint8_t flags) :
     _ekf_flags |= AP_AHRS::FLAG_ALWAYS_USE_EKF;
 #endif
     state.dcm_matrix.identity();
+    _body_frame_euler312_only = false;
 
     // initialise the controller-to-autopilot-body trim state:
     _last_trim = _trim.get();
@@ -1586,6 +1587,12 @@ bool AP_AHRS::attitudes_consistent(char *failure_msg, const uint8_t failure_msg_
     get_quat_body_to_ned(primary_quat);
     // only check yaw if compasses are being used
     const bool check_yaw = AP::compass().use_for_yaw();
+    auto relative_rotation_angle = [](const Quaternion &q1, const Quaternion &q2) -> float {
+        Quaternion q_rel = q1.inverse() * q2;
+        q_rel.normalize();
+        const float vnorm = safe_sqrt(MAX(0.0f, sq(q_rel.q2) + sq(q_rel.q3) + sq(q_rel.q4)));
+        return 2.0f * atan2f(vnorm, fabsf(q_rel.q1));
+    };
     uint8_t total_ekf_cores = 0;
 
 #if HAL_NAVEKF2_AVAILABLE
@@ -1632,9 +1639,16 @@ bool AP_AHRS::attitudes_consistent(char *failure_msg, const uint8_t failure_msg_
             // check yaw difference (world-Z 312 heading in body-frame tilt mode; R1-C P1-4)
             Vector3f angle_diff;
             primary_quat.angular_difference(ekf3_quat).to_axis_angle(angle_diff);
-            const float yaw_diff = _body_frame_euler312_only
-                ? fabsf(wrap_PI(primary_quat.to_vector312().z - ekf3_quat.to_vector312().z))
-                : fabsf(angle_diff.z);
+            const Vector3f primary_312 = primary_quat.to_vector312();
+            const Vector3f ekf3_312 = ekf3_quat.to_vector312();
+            const bool near_312_singularity = _body_frame_euler312_only &&
+                (fabsf(primary_312.x) > radians(58.0f) || fabsf(ekf3_312.x) > radians(58.0f));
+            const float q_rel_angle = relative_rotation_angle(primary_quat, ekf3_quat);
+            const float yaw_diff = (near_312_singularity || q_rel_angle > radians(58.0f))
+                ? q_rel_angle
+                : (_body_frame_euler312_only
+                    ? fabsf(wrap_PI(primary_312.z - ekf3_312.z))
+                    : fabsf(angle_diff.z));
             if (check_yaw && (yaw_diff > ATTITUDE_CHECK_THRESH_YAW_RAD)) {
                 set_failure_inconsistent_message("EKF3", "Yaw", yaw_diff, failure_msg, failure_msg_len);
                 return false;
@@ -1666,7 +1680,13 @@ bool AP_AHRS::attitudes_consistent(char *failure_msg, const uint8_t failure_msg_
         if (!always_use_EKF() && !using_noncompass_for_yaw) {
             Vector3f angle_diff;
             primary_quat.angular_difference(dcm_quat).to_axis_angle(angle_diff);
-            const float yaw_diff = fabsf(angle_diff.z);
+            const Vector3f primary_312 = primary_quat.to_vector312();
+            const Vector3f dcm_312 = dcm_quat.to_vector312();
+            const float q_rel_angle = relative_rotation_angle(primary_quat, dcm_quat);
+            const bool near_312_singularity = _body_frame_euler312_only &&
+                (fabsf(primary_312.x) > radians(58.0f) || fabsf(dcm_312.x) > radians(58.0f));
+            const float yaw_diff = (near_312_singularity || q_rel_angle > radians(58.0f))
+                ? q_rel_angle : fabsf(angle_diff.z);
             if (check_yaw && (yaw_diff > ATTITUDE_CHECK_THRESH_YAW_RAD)) {
                 set_failure_inconsistent_message("DCM", "Yaw", yaw_diff, failure_msg, failure_msg_len);
                 return false;

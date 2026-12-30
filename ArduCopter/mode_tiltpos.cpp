@@ -48,6 +48,21 @@ bool ModeTiltPos::init(bool ignore_checks)
     if (!pos_control->D_is_active()) {
         pos_control->D_init_controller();
     }
+#if MODE_TILTCONTACT_ENABLED
+    else if (copter.flightmode == &copter.mode_tiltcontact) {
+        // Bumpless handoff out of Mode 30: discard residual +lead_m spring overshoot above ceiling
+        pos_control->handle_ekf_resets();
+        const Vector3p pos_act_m = pos_control->get_pos_estimate_NED_m();
+        Vector3p pos_ned_m = pos_control->get_pos_desired_NED_m();
+        Vector3f vel_ned = pos_control->get_vel_desired_NED_ms();
+        Vector3f accel_ned = pos_control->get_accel_target_NED_mss();
+        pos_ned_m.z = pos_act_m.z;
+        vel_ned.z = 0.0f;
+        accel_ned.z = 0.0f;
+        pos_control->set_pos_vel_accel_NED_m(pos_ned_m, vel_ned, accel_ned);
+        pos_control->set_planned_accel_ff_D_mss(0.0f);
+    }
+#endif
 
     // set vertical speed and acceleration limits
     pos_control->D_set_max_speed_accel_m(get_pilot_speed_dn_ms(), get_pilot_speed_up_ms(), get_pilot_accel_D_mss());

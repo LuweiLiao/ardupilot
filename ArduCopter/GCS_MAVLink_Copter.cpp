@@ -567,19 +567,16 @@ MAV_RESULT GCS_MAVLINK_Copter::handle_command_int_packet(const mavlink_command_i
         }
         return MAV_RESULT_ACCEPTED;
 
-#if MODE_AUTO_ENABLED
-    case MAV_CMD_DO_RETURN_PATH_START:
-        if (copter.mode_auto.return_path_start_auto_RTL(ModeReason::GCS_COMMAND)) {
-            return MAV_RESULT_ACCEPTED;
-        }
-        return MAV_RESULT_FAILED;
-
 #if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
     case MAV_CMD_USER_1: {
         // M22 tilt pitch control:
         //   param1=0  angle:  param2=target_deg  (rate = TTLT_RATE_MAX)
         //   param1=1  goto:   param2=target_deg, param3=rate_deg_s
-        // Prerequisite: RTZ switch low + pitch stick centred
+        // Prerequisite: valid finite targets + RTZ switch low + pitch stick centred
+        if (!isfinite(packet.param1) || !isfinite(packet.param2) ||
+            (packet.param1 >= 1.0f && !isfinite(packet.param3))) {
+            return MAV_RESULT_DENIED;
+        }
         RC_Channel *rtz_ch = rc().find_channel_for_option(
             RC_Channel::AUX_FUNC::TRITILT_RETURN_TO_ZERO);
         RC_Channel *pitch_ch = rc().find_channel_for_option(
@@ -604,6 +601,13 @@ MAV_RESULT GCS_MAVLINK_Copter::handle_command_int_packet(const mavlink_command_i
         //   param1=1 start, param1=2 confirm pose (optional param2=1/2/3), param1=3 cancel
         return copter.force_sensor.handle_cal_command(packet.param1, packet.param2);
 #endif
+
+#if MODE_AUTO_ENABLED
+    case MAV_CMD_DO_RETURN_PATH_START:
+        if (copter.mode_auto.return_path_start_auto_RTL(ModeReason::GCS_COMMAND)) {
+            return MAV_RESULT_ACCEPTED;
+        }
+        return MAV_RESULT_FAILED;
 
     case MAV_CMD_DO_LAND_START:
         if (copter.mode_auto.jump_to_landing_sequence_auto_RTL(ModeReason::GCS_COMMAND)) {

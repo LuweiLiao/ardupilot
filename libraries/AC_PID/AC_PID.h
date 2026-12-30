@@ -107,6 +107,7 @@ public:
     AP_Float &kDff() { return _kdff; }
 
     float imax() const { return _kimax.get(); }
+    float effective_imax() const { return fabsf(_kimax.get()) * _imax_scale; }
     float pdmax() const { return _kpdmax.get(); }
 
     // Returns alpha value for the target low-pass filter (based on filter frequency and dt)
@@ -122,6 +123,7 @@ public:
     void set_kD(const float v) { _kd.set(v); }
     void set_ff(const float v) { _kff.set(v); }
     void set_imax(const float v) { _kimax.set(fabsf(v)); }
+    void set_imax_scale(const float s) { _imax_scale = constrain_float(s, 0.05f, 20.0f); }
     void set_pdmax(const float v) { _kpdmax.set(fabsf(v)); }
     void set_filt_T_hz(const float v);
     void set_filt_E_hz(const float v);
@@ -191,6 +193,7 @@ protected:
 
     // internal variables
     float _integrator;        // integrator value
+    float _imax_scale{1.0f};  // runtime-only IMAX scale (never mutates _kimax AP_Float)
     float _target;            // target value to enable filtering
     float _error;             // error value to enable filtering
     float _derivative;        // derivative value to enable filtering

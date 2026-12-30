@@ -328,11 +328,12 @@ bool NavEKF3_core::correctGPSYawForAntennaOffset(yaw_elements &yawAngData) const
 // align the yaw angle for the quaternion states to the given yaw angle which should be at the fusion horizon
 void NavEKF3_core::alignYawAngle(const yaw_elements &yawAngData)
 {
-    // update quaternion states and covariances
-    resetQuatStateYawOnly(yawAngData.yawAng, sq(MAX(yawAngData.yawAngErr, 1.0e-2)), yawAngData.order);
-
-    // send yaw alignment information to console
-    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF3 IMU%u yaw aligned",(unsigned)imu_index);
+    // Keep a source-reset request pending when the 312 attitude is singular.
+    if (resetQuatStateYawOnly(yawAngData.yawAng,
+                              sq(MAX(yawAngData.yawAngErr, 1.0e-2)),
+                              yawAngData.order)) {
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF3 IMU%u yaw aligned",(unsigned)imu_index);
+    }
 }
 
 /********************************************************
@@ -428,12 +429,16 @@ void NavEKF3_core::SelectMagFusion()
         if (gpsYaw.stored.recall(gpsYaw.dataDelayed,imuDataDelayed.time_ms)) {
 #endif
             if (tiltAlignComplete && (!yawAlignComplete || yaw_source_reset)) {
+                const uint16_t reset_count_before = yawResetCount;
                 alignYawAngle(gpsYaw.dataDelayed);
-                yaw_source_reset = false;
-                have_fused_gps_yaw = true;
-                lastSynthYawTime_ms = imuSampleTime_ms;
-                gpsYaw.lastFuseTime_ms = imuSampleTime_ms;
-                recordYawResetsCompleted();
+                const bool aligned = (yawResetCount != reset_count_before);
+                if (aligned) {
+                    yaw_source_reset = false;
+                    have_fused_gps_yaw = true;
+                    lastSynthYawTime_ms = imuSampleTime_ms;
+                    gpsYaw.lastFuseTime_ms = imuSampleTime_ms;
+                    recordYawResetsCompleted();
+                }
             } else if (tiltAlignComplete && yawAlignComplete) {
                 have_fused_gps_yaw = fuseEulerYaw(yawFusionMethod::GPS) && !faultStatus.bad_yaw;
                 if (have_fused_gps_yaw) {
@@ -513,9 +518,13 @@ void NavEKF3_core::SelectMagFusion()
     if (yawIdx >= 0) {
         if (extNavYawDataToFuse[yawIdx]) {
             if (tiltAlignComplete && (!yawAlignComplete || yaw_source_reset)) {
+                const uint16_t reset_count_before = yawResetCount;
                 alignYawAngle(extNav[yawIdx].yawAngDataDelayed);
-                yaw_source_reset = false;
-                extNav[yawIdx].lastYawFuseTime_ms = imuSampleTime_ms;
+                const bool aligned = (yawResetCount != reset_count_before);
+                if (aligned) {
+                    yaw_source_reset = false;
+                    extNav[yawIdx].lastYawFuseTime_ms = imuSampleTime_ms;
+                }
             } else if (tiltAlignComplete && yawAlignComplete) {
                 const yawFusionMethod method = (yawIdx == 1) ? yawFusionMethod::LIO2 : yawFusionMethod::EXTNAV;
                 if (fuseEulerYaw(method) && !faultStatus.bad_yaw) {
@@ -1107,7 +1116,7 @@ bool NavEKF3_core::fuseEulerYaw(yawFusionMethod method)
             canUseB = is_positive(fabsF(SB5_inv));
         }
 
-        if (canUseA && (!canUseB || fabsF(SA5_inv) >= fabsF(SB5_inv))) {
+        if (canUseA && (!canUseB || fabsF(SA5_inv) <= fabsF(SB5_inv))) {
             const ftype SA5 = 1.0F/SA5_inv;
             const ftype SA6 = 1.0F/(SA3);
             const ftype SA7 = SA2*SA4;
@@ -1118,7 +1127,7 @@ bool NavEKF3_core::fuseEulerYaw(yawFusionMethod method)
             H_YAW[1] = SA5*(SA1*SA6 - SA8*q1);
             H_YAW[2] = SA5*(SA1*SA7 + SA9*q1);
             H_YAW[3] = SA5*(SA0*SA7 + SA9*q0);
-        } else if (canUseB && (!canUseA || fabsF(SB5_inv) > fabsF(SA5_inv))) {
+        } else if (canUseB && (!canUseA || fabsF(SB5_inv) < fabsF(SA5_inv))) {
             const ftype SB5 = 1.0F/SB5_inv;
             const ftype SB6 = 1.0F/(SB2);
             const ftype SB7 = SB3*SB4;
@@ -1165,7 +1174,7 @@ bool NavEKF3_core::fuseEulerYaw(yawFusionMethod method)
             canUseB = is_positive(fabsF(SB5_inv));
         }
 
-        if (canUseA && (!canUseB || fabsF(SA5_inv) >= fabsF(SB5_inv))) {
+        if (canUseA && (!canUseB || fabsF(SA5_inv) <= fabsF(SB5_inv))) {
             const ftype SA5 = 1.0F/SA5_inv;
             const ftype SA6 = 1.0F/(SA3);
             const ftype SA7 = SA2*SA4;
@@ -1176,7 +1185,7 @@ bool NavEKF3_core::fuseEulerYaw(yawFusionMethod method)
             H_YAW[1] = SA5*(-SA1*SA6 + SA8*q1);
             H_YAW[2] = SA5*(-SA1*SA7 - SA9*q1);
             H_YAW[3] = SA5*(SA0*SA7 + SA9*q0);
-        } else if (canUseB && (!canUseA || fabsF(SB5_inv) > fabsF(SA5_inv))) {
+        } else if (canUseB && (!canUseA || fabsF(SB5_inv) < fabsF(SA5_inv))) {
             const ftype SB5 = 1.0F/SB5_inv;
             const ftype SB6 = 1.0F/(SB2);
             const ftype SB7 = SB3*SB4;
@@ -1643,9 +1652,11 @@ bool NavEKF3_core::resetQuatStateYawOnly(ftype yaw, ftype yawVariance, rotationO
     // Update the rotation matrix
     stateStruct.quat.inverse().rotation_matrix(prevTnb);
     
-    // calculate the change in the quaternion state and apply it to the output history buffer
-    QuaternionF quat_delta = stateStruct.quat / quatBeforeReset;
-    StoreQuatRotate(quat_delta);
+    // StoreQuatRotate right-multiplies the history.  A yaw reset is a world-NED
+    // left rotation, so a right-multiplied delta would couple delayed roll/pitch
+    // into the reset.  Reset the delayed history to the accepted state instead.
+    (void)quatBeforeReset;
+    StoreQuatReset();
 
     // assume tilt uncertainty split equally between roll and pitch
     Vector3F angleErrVarVec = Vector3F(0.5 * tiltErrorVariance, 0.5 * tiltErrorVariance, yawVariance);

@@ -342,8 +342,9 @@ void AC_PID::update_i(float dt, bool limit, float i_scale)
     if (!is_zero(_ki) && is_positive(dt)) {
         // Allow integrator growth only if not limited, or if error opposes the integrator direction
         if (!limit || ((is_positive(_integrator) && is_negative(_error)) || (is_negative(_integrator) && is_positive(_error)))) {
+            const float imax_eff = effective_imax();
             _integrator += ((float)_error * _ki) * i_scale * dt;
-            _integrator = constrain_float(_integrator, -_kimax, _kimax);
+            _integrator = constrain_float(_integrator, -imax_eff, imax_eff);
         }
     } else {
         _integrator = 0.0f;
@@ -432,15 +433,17 @@ float AC_PID::get_filt_D_alpha(float dt) const
 // Sets the integrator directly, clamped to the IMAX bounds. Also flags I-term as externally set.
 void AC_PID::set_integrator(float integrator)
 {
+    const float imax_eff = effective_imax();
     _flags._I_set = true;
-    _integrator = constrain_float(integrator, -_kimax, _kimax);
+    _integrator = constrain_float(integrator, -imax_eff, imax_eff);
 }
 
 // Gradually adjust the integrator toward a desired value using a time constant.
 // Typically used to "relax" the I-term in dynamic conditions.
 void AC_PID::relax_integrator(float integrator, float dt, float time_constant)
 {
-    integrator = constrain_float(integrator, -_kimax, _kimax);
+    const float imax_eff = effective_imax();
+    integrator = constrain_float(integrator, -imax_eff, imax_eff);
     if (is_positive(dt)) {
         _flags._I_set = true;
         _integrator = _integrator + (integrator - _integrator) * (dt / (dt + time_constant));

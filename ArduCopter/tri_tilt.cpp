@@ -206,6 +206,21 @@ void Copter::tritilt_update()
     if (!motors->armed() || ap.land_complete || is_zero(pitch_off_deg)) {
         _tritilt.fs_level_active = false;
     }
+    if (!motors->armed() || ap.land_complete) {
+        m22_safety_shield.clear_contact_exit_protect();
+    }
+#if MODE_TILTCONTACT_ENABLED
+    float exit_force_n = 0.0f;
+    bool exit_force_ok = false;
+#if AP_M22_FORCE_SENSOR_ENABLED
+    exit_force_n = force_sensor.get_force_n();
+    exit_force_ok = force_sensor.healthy();
+#endif
+    const bool contact_exit_protect = motors->armed() && !ap.land_complete &&
+        m22_safety_shield.contact_exit_unload_protect_active(now_ms, exit_force_n, exit_force_ok);
+#else
+    const bool contact_exit_protect = false;
+#endif
     const bool landing_level = motors->armed() && !ap.land_complete && !is_zero(pitch_off_deg) &&
                                (flightmode->is_landing() || flightmode->mode_number() == Mode::Number::LAND ||
                                 flightmode->mode_number() == Mode::Number::RTL || flightmode->mode_number() == Mode::Number::SMART_RTL);
@@ -219,7 +234,8 @@ void Copter::tritilt_update()
     } else {
         _tritilt.level_start_ms = 0;
     }
-    if (auto_level) {
+    // Hold tilt briefly (up to 350 ms or until probe load < 0.5 N) on loaded Mode 30 exit so the 0.68 m boom never pries under load
+    if (auto_level && !contact_exit_protect) {
         _tritilt.cmd_pending = false;
         _tritilt.state = State::RTZ_ACTIVE;
     }
@@ -332,17 +348,18 @@ void Copter::tritilt_update()
 
 #if MODE_TILTCONTACT_ENABLED
     // Lock pitch-tilt changes while actively pressing a surface in Mode 30 (TiltContact)
-    // unless emergency auto_level for landing is active.
-    if (!auto_level && flightmode == &mode_tiltcontact && mode_tiltcontact.tilt_locked()) {
+    // or during the brief loaded-exit unload protection window (prevents 0.68 m boom lever prying).
+    if (contact_exit_protect || (!auto_level && flightmode == &mode_tiltcontact && mode_tiltcontact.tilt_locked())) {
         // P0-11 fix: cancel any pending/active MAVLink GOTO_TARGET so it never fires unexpectedly on detach.
         _tritilt.cmd_pending = false;
-        if (_tritilt.state == State::GOTO_TARGET) {
+        if (_tritilt.state == State::GOTO_TARGET || (contact_exit_protect && _tritilt.state == State::RTZ_ACTIVE)) {
             _tritilt.state = State::HOLD;
         }
         if (!is_zero(pitch_rate)) {
             static uint32_t warn_contact_tilt_ms;
             pitch_rate = 0.0f;
-            throttled_warn(warn_contact_tilt_ms, "M22 Contact: detach before tilting");
+            throttled_warn(warn_contact_tilt_ms, contact_exit_protect ? "M22 Contact: unloading before tilting"
+                                                                     : "M22 Contact: detach before tilting");
         }
     }
 #endif
@@ -491,8 +508,22 @@ void Copter::tritilt_update()
 // True while a landing should hold its height because the airframe is still returning to level.
 bool Copter::tritilt_level_before_landing() const
 {
+    const uint32_t now_ms = AP_HAL::millis();
+#if MODE_TILTCONTACT_ENABLED
+    float f_n = 0.0f;
+    bool f_ok = false;
+#if AP_M22_FORCE_SENSOR_ENABLED
+    f_n = force_sensor.get_force_n();
+    f_ok = force_sensor.healthy();
+#endif
+    if (motors->armed() && !ap.land_complete && !ap.land_complete_maybe &&
+        fabsf(_tritilt.pitch_off_deg) > 1.0f &&
+        m22_safety_shield.contact_exit_unload_protect_active(now_ms, f_n, f_ok)) {
+        return true;
+    }
+#endif
     return _tritilt.level_start_ms != 0 && fabsf(_tritilt.pitch_off_deg) > 1.0f &&
-           !ap.land_complete_maybe && AP_HAL::millis() - _tritilt.level_start_ms < 40000U;
+           !ap.land_complete_maybe && now_ms - _tritilt.level_start_ms < 40000U;
 }
 
 // Handle companion NAMED_VALUE_FLOAT (compid == LIO2_COMPID) to maintain FCU-level calibration arming interlock.
