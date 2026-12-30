@@ -1,5 +1,6 @@
 #include "AC_AttitudeControl_Multi.h"
 #include <AP_HAL/AP_HAL.h>
+#include <AP_Math/m22_route2_math.h>
 #include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
 #include <AC_PID/AC_PID.h>
@@ -527,14 +528,49 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
     // - Preserve EXACT physical integral torque (0.05..20.0 ratio range covers full 10.29x single-step 0<->90 jump!)
     //   and freeze _prev_b0_sc when !has_achieved so allocator failsafe never corrupts the reference scale (Final-A #1/P1-N1).
     Vector3f i_scale = _rate_modifiers.i_scale;
-    // AC_PID clamps its stored integrator before the caller's 1/b0 scaling.
-    // Scale the runtime-only _imax_scale without mutating the _kimax AP_Float
-    // parameter so physical torque IMAX stays invariant and live QGC param edits
-    // take effect immediately.
-    get_rate_roll_pid().set_imax_scale(is_positive(b0_sc.x) ? (1.0f / b0_sc.x) : 1.0f);
-    get_rate_yaw_pid().set_imax_scale(is_positive(b0_sc.z) ? (1.0f / b0_sc.z) : 1.0f);
     float inv_x = 1.0f;
     float inv_z = 1.0f;
+    float w_spin_x = 0.0f, w_spin_z = 1.0f;
+    float k_x_axis = 1.0f, k_z_axis = 1.0f, k_diff_ref = 1.0f, k_spin_ref = 1.0f;
+    const bool has_xz_blend = _motors.get_body_axis_gain_blend(
+        w_spin_x, w_spin_z, k_x_axis, k_z_axis, k_diff_ref, k_spin_ref);
+    if (has_xz_blend) {
+        // Blend body-X and body-Z runtime PID gains smoothly in physical torque space
+        // between flight-proven diff-lift (Roll) and spin (Yaw) axes without mutating
+        // AP_Float parameters. Eliminates 90 deg body-X 14x integral blowup / 5.14 IMAX
+        // windup and restores body-Z lateral stiffness + Roll D-damping + 12 Hz D-filter.
+        const M22Route2::BodyAxisPidGains diff_g {
+            get_rate_roll_pid().kP().get(),
+            get_rate_roll_pid().kI().get(),
+            get_rate_roll_pid().kD().get(),
+            get_rate_roll_pid().imax(),
+            get_rate_roll_pid().filt_T_hz().get(),
+            get_rate_roll_pid().filt_E_hz().get(),
+            get_rate_roll_pid().filt_D_hz().get()
+        };
+        const M22Route2::BodyAxisPidGains spin_g {
+            get_rate_yaw_pid().kP().get(),
+            get_rate_yaw_pid().kI().get(),
+            get_rate_yaw_pid().kD().get(),
+            get_rate_yaw_pid().imax(),
+            get_rate_yaw_pid().filt_T_hz().get(),
+            get_rate_yaw_pid().filt_E_hz().get(),
+            get_rate_yaw_pid().filt_D_hz().get()
+        };
+        const M22Route2::BodyAxisPidGains gx = M22Route2::blend_body_axis_pid_gains(
+            w_spin_x, k_x_axis, k_diff_ref, k_spin_ref, diff_g, spin_g);
+        const M22Route2::BodyAxisPidGains gz = M22Route2::blend_body_axis_pid_gains(
+            w_spin_z, k_z_axis, k_diff_ref, k_spin_ref, diff_g, spin_g);
+        get_rate_roll_pid().set_runtime_gains(gx.kp, gx.ki, gx.kd, gx.imax, gx.filt_t_hz, gx.filt_e_hz, gx.filt_d_hz);
+        get_rate_yaw_pid().set_runtime_gains(gz.kp, gz.ki, gz.kd, gz.imax, gz.filt_t_hz, gz.filt_e_hz, gz.filt_d_hz);
+        inv_x = is_positive(diff_g.kp) ? constrain_float(gx.kp / diff_g.kp, 0.05f, 3.0f) : 1.0f;
+        inv_z = is_positive(spin_g.kp) ? constrain_float(gz.kp / spin_g.kp, 0.05f, 3.0f) : 1.0f;
+    } else {
+        get_rate_roll_pid().clear_runtime_gains();
+        get_rate_yaw_pid().clear_runtime_gains();
+        get_rate_roll_pid().set_imax_scale(1.0f);
+        get_rate_yaw_pid().set_imax_scale(1.0f);
+    }
     if (!_motors.armed() || reset_req) {
         _prev_b0_sc = b0_sc;
     } else if (has_achieved) {
@@ -548,15 +584,17 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
         }
         _prev_b0_sc = b0_sc;
     }
-    if (is_positive(b0_sc.x) && fabsf(b0_sc.x - 1.0f) > 1.0e-5f) {
-        inv_x = constrain_float(1.0f / b0_sc.x, 0.05f, 3.0f);
-        pd_scale.x *= inv_x;
-        i_scale.x  *= constrain_float(1.0f / b0_sc.x, 0.05f, 11.0f);
-    }
-    if (is_positive(b0_sc.z) && fabsf(b0_sc.z - 1.0f) > 1.0e-5f) {
-        inv_z = constrain_float(1.0f / b0_sc.z, 0.05f, 3.0f);
-        pd_scale.z *= inv_z;
-        i_scale.z  *= constrain_float(1.0f / b0_sc.z, 0.05f, 11.0f);
+    if (!has_xz_blend) {
+        if (is_positive(b0_sc.x) && fabsf(b0_sc.x - 1.0f) > 1.0e-5f) {
+            inv_x = constrain_float(1.0f / b0_sc.x, 0.05f, 3.0f);
+            pd_scale.x *= inv_x;
+            i_scale.x  *= constrain_float(1.0f / b0_sc.x, 0.05f, 3.0f);
+        }
+        if (is_positive(b0_sc.z) && fabsf(b0_sc.z - 1.0f) > 1.0e-5f) {
+            inv_z = constrain_float(1.0f / b0_sc.z, 0.05f, 3.0f);
+            pd_scale.z *= inv_z;
+            i_scale.z  *= constrain_float(1.0f / b0_sc.z, 0.05f, 3.0f);
+        }
     }
 
     const float u_pid_r = get_rate_roll_pid().update_all(ang_vel_body.x, gyro_rads.x,  dt, _motors.limit.roll, pd_scale.x, i_scale.x) + _rate_modifiers.actuator_sysid.x;
@@ -599,7 +637,7 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
 #endif
 
     _pd_scale_used = pd_scale;
-    _i_scale_used = _rate_modifiers.i_scale;
+    _i_scale_used = i_scale;
     _angle_P_scale_used = _rate_modifiers.angle_P_scale;
 }
 

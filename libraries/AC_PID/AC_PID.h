@@ -107,7 +107,10 @@ public:
     AP_Float &kDff() { return _kdff; }
 
     float imax() const { return _kimax.get(); }
-    float effective_imax() const { return fabsf(_kimax.get()) * _imax_scale; }
+    float effective_kp() const { return _rt_gains_active ? _rt_kp : _kp.get(); }
+    float effective_ki() const { return _rt_gains_active ? _rt_ki : _ki.get(); }
+    float effective_kd() const { return _rt_gains_active ? _rt_kd : _kd.get(); }
+    float effective_imax() const { return _rt_gains_active ? _rt_imax : (fabsf(_kimax.get()) * _imax_scale); }
     float pdmax() const { return _kpdmax.get(); }
 
     // Returns alpha value for the target low-pass filter (based on filter frequency and dt)
@@ -124,6 +127,18 @@ public:
     void set_ff(const float v) { _kff.set(v); }
     void set_imax(const float v) { _kimax.set(fabsf(v)); }
     void set_imax_scale(const float s) { _imax_scale = constrain_float(s, 0.05f, 20.0f); }
+    void set_runtime_gains(float kp, float ki, float kd, float imax_val,
+                           float filt_t_hz_val, float filt_e_hz_val, float filt_d_hz_val) {
+        _rt_gains_active = true;
+        _rt_kp = MAX(kp, 0.0f);
+        _rt_ki = MAX(ki, 0.0f);
+        _rt_kd = MAX(kd, 0.0f);
+        _rt_imax = fabsf(imax_val);
+        _rt_filt_t_hz = MAX(filt_t_hz_val, 0.0f);
+        _rt_filt_e_hz = MAX(filt_e_hz_val, 0.0f);
+        _rt_filt_d_hz = MAX(filt_d_hz_val, 0.0f);
+    }
+    void clear_runtime_gains() { _rt_gains_active = false; }
     void set_pdmax(const float v) { _kpdmax.set(fabsf(v)); }
     void set_filt_T_hz(const float v);
     void set_filt_E_hz(const float v);
@@ -194,6 +209,14 @@ protected:
     // internal variables
     float _integrator;        // integrator value
     float _imax_scale{1.0f};  // runtime-only IMAX scale (never mutates _kimax AP_Float)
+    bool  _rt_gains_active{false};
+    float _rt_kp{0.0f};
+    float _rt_ki{0.0f};
+    float _rt_kd{0.0f};
+    float _rt_imax{0.0f};
+    float _rt_filt_t_hz{0.0f};
+    float _rt_filt_e_hz{0.0f};
+    float _rt_filt_d_hz{0.0f};
     float _target;            // target value to enable filtering
     float _error;             // error value to enable filtering
     float _derivative;        // derivative value to enable filtering

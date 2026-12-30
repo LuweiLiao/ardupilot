@@ -723,10 +723,10 @@ void M22SafetyShield::clamp_final_accel_ned(Vector3f &accel_ned, float &ff_d_mss
 
 float M22SafetyShield::clamp_yaw_rate_rads(float yaw_rate_rads) const
 {
-    if (!is_enabled() || !_has_rx || _last_tier == FreshTier::OFF) {
+    if (!is_enabled() || _last_tier == FreshTier::OFF) {
         return yaw_rate_rads;
     }
-    if (_last_tier == FreshTier::GUARD_LOST) {
+    if (_last_tier == FreshTier::GUARD_LOST || !_has_rx) {
         const float lim = radians(15.0f);
         return constrain_float(yaw_rate_rads, -lim, lim);
     }

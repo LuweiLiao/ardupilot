@@ -146,7 +146,9 @@ struct OuterLoopState {
     bool in_upset;
     Vector3f prev_log_axis {};
     Vector3f prev_omega_cmd {};
+    Vector3f trans_offset {};
     bool omega_init = false;
+    bool trans_arm_capture = false;
     float mode_trans_s = 0.0f;
 
     void reset(double yaw_rad, bool upset_flag = false) {
@@ -154,7 +156,9 @@ struct OuterLoopState {
         in_upset = upset_flag;
         prev_log_axis.zero();
         prev_omega_cmd.zero();
+        trans_offset.zero();
         omega_init = false;
+        trans_arm_capture = false;
         mode_trans_s = 0.0f;
     }
 };
@@ -217,24 +221,32 @@ inline OuterLoopOutput body_outer_step(
         st.in_upset = false;
     }
     if (st.in_upset != prev_upset) {
-        // Start an exponential transition from the last delivered rate command.
-        // The blend ends on residual, rather than on a fixed 200 ms deadline.
-        st.mode_trans_s = 1.0f;
+        // Capture the exact C0 discontinuity offset on upset entry/exit and decay
+        // only the offset (tau = 80 ms), never low-pass filtering w_cmd itself.
+        // Guarantees 0 ms steady-state phase lag and strict finite-time termination
+        // even under continuous ramping or oscillating rate commands.
+        st.trans_arm_capture = true;
     }
     auto apply_trans_slew = [&](const Vector3f &w_cmd) -> Vector3f {
         Vector3f w = w_cmd;
-        if (st.omega_init && st.mode_trans_s > 0.0f && dt_eff > 0.0f) {
-            const Vector3f residual = w_cmd - st.prev_omega_cmd;
-            if (residual.length() < 0.02f) {
-                st.mode_trans_s = 0.0f;
-            } else {
-                // 80 ms time constant terminates strictly on residual < 0.02 rad/s
-                // with no fixed time cutoff, guaranteeing continuous exit even for
-                // extreme initial rate residuals (REAUDIT-1 P1-3).
-                const float alpha = expf(-dt_eff / 0.08f);
-                w = st.prev_omega_cmd * alpha + w_cmd * (1.0f - alpha);
+        if (st.omega_init && dt_eff > 0.0f) {
+            if (st.trans_arm_capture) {
+                st.trans_offset = st.prev_omega_cmd - w_cmd;
+                st.trans_arm_capture = false;
             }
+            if (st.trans_offset.length_squared() > 0.0f) {
+                const float alpha = expf(-dt_eff / 0.08f);
+                st.trans_offset *= alpha;
+                if (st.trans_offset.length() < 0.01f) {
+                    st.trans_offset.zero();
+                }
+                w = w_cmd + st.trans_offset;
+            }
+        } else {
+            st.trans_arm_capture = false;
+            st.trans_offset.zero();
         }
+        st.mode_trans_s = st.trans_offset.length();
         st.prev_omega_cmd = w;
         st.omega_init = true;
         return w;
@@ -527,6 +539,67 @@ inline Vector3f body_torque_scales(const BodyAllocGeom &g, const Vector3f &d_hat
     const float k_y = MAX(-g.r_rear_b.x, 0.05f) * g.rear_tr;
     const float k_z = sqrtf((1.0f - dz2) * k_diff * k_diff + dz2 * k_spin * k_spin);
     return Vector3f(k_x, k_y, k_z);
+}
+
+struct BodyAxisPidGains {
+    float kp;
+    float ki;
+    float kd;
+    float imax;
+    float filt_t_hz;
+    float filt_e_hz;
+    float filt_d_hz;
+};
+
+// Monotonic time-constant interpolation for ArduPilot LPF cutoffs (0 Hz = bypass / tau = 0).
+inline float blend_lpf_hz(float w_a, float f_a, float w_b, float f_b)
+{
+    const float w_tot = w_a + w_b;
+    if (w_tot <= 1.0e-7f) {
+        return 0.0f;
+    }
+    const float tau_a = (f_a > 0.0f) ? (1.0f / (2.0f * float(M_PI) * f_a)) : 0.0f;
+    const float tau_b = (f_b > 0.0f) ? (1.0f / (2.0f * float(M_PI) * f_b)) : 0.0f;
+    const float tau = (w_a * tau_a + w_b * tau_b) / w_tot;
+    return (tau > 1.0e-6f) ? (1.0f / (2.0f * float(M_PI) * tau)) : 0.0f;
+}
+
+// Smooth physical-torque gain blending between diff-lift (Roll) and spin (Yaw) axes
+// across 0..120 deg body pitch:
+//   tau_G(w_spin) = (1 - w_spin) * (G_diff * k_diff) + w_spin * (G_spin * k_spin)
+//   G_eff = tau_G(w_spin) / k_axis
+// Filter cutoffs (FLTT, FLTE, FLTD) are blended in time-constant space so 0 Hz bypass
+// (Roll FLTE=0) and slow Yaw FLTE=2.5 Hz swap cleanly without choking 90 deg body-Z!
+// At 0 deg: Body-X == Roll PID, Body-Z == Yaw PID.
+// At +-90 deg: Body-X == Yaw PID (eliminates 14x integral blowup & 5.14 IMAX windup),
+//              Body-Z == Roll PID + Roll FLTE/FLTD (restores lateral stiffness, D damping & phase margin).
+inline BodyAxisPidGains blend_body_axis_pid_gains(
+    float w_spin,
+    float k_axis,
+    float k_diff,
+    float k_spin,
+    const BodyAxisPidGains &diff_g,
+    const BodyAxisPidGains &spin_g)
+{
+    const float ws = constrain_float(w_spin, 0.0f, 1.0f);
+    const float wd = 1.0f - ws;
+    const float k_safe = MAX(k_axis, 1.0e-4f);
+    BodyAxisPidGains out {};
+    out.kp   = (wd * diff_g.kp   * k_diff + ws * spin_g.kp   * k_spin) / k_safe;
+    out.ki   = (wd * diff_g.ki   * k_diff + ws * spin_g.ki   * k_spin) / k_safe;
+    out.kd   = (wd * diff_g.kd   * k_diff + ws * spin_g.kd   * k_spin) / k_safe;
+    out.imax = (wd * diff_g.imax * k_diff + ws * spin_g.imax * k_spin) / k_safe;
+    out.filt_t_hz = blend_lpf_hz(wd, diff_g.filt_t_hz, ws, spin_g.filt_t_hz);
+    out.filt_e_hz = blend_lpf_hz(wd, diff_g.filt_e_hz, ws, spin_g.filt_e_hz);
+    const float d_wt_diff = wd * fabsf(diff_g.kd) * k_diff;
+    const float d_wt_spin = ws * fabsf(spin_g.kd) * k_spin;
+    const float d_wt_tot = d_wt_diff + d_wt_spin;
+    if (d_wt_tot > 1.0e-7f) {
+        out.filt_d_hz = blend_lpf_hz(d_wt_diff, diff_g.filt_d_hz, d_wt_spin, spin_g.filt_d_hz);
+    } else {
+        out.filt_d_hz = (ws > 0.5f) ? spin_g.filt_d_hz : diff_g.filt_d_hz;
+    }
+    return out;
 }
 
 // Deterministic 6x6 symmetric Jacobi minimum eigenvalue solver (4 sweeps, exact to ~1e-6, zero heap).
@@ -1075,11 +1148,14 @@ inline BodyAllocResult solve_body_wrench(
 // Uses true sigma_min(B W^{-1/2}) = sqrt(sym6_min_eig(M)) >= 0.05, actual hover_thr & comp_gain,
 // and verifies roll_joint_max_deg is NOT exceeded at 8 deg lateral hover across -120..+120 deg.
 inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out = nullptr,
-                                float hover_thr = 0.45f, float comp_gain = 1.0f)
+                                float hover_thr = 0.45f, float comp_gain = 1.0f,
+                                float yaw_headroom_norm = 0.2f)
 {
-    if (!g.valid() || !isfinite(hover_thr) || !isfinite(comp_gain) || hover_thr < 0.15f || hover_thr > 0.90f || comp_gain < 0.8f || comp_gain > 2.0f) {
+    if (!g.valid() || !isfinite(hover_thr) || !isfinite(comp_gain) || !isfinite(yaw_headroom_norm) ||
+        hover_thr < 0.15f || hover_thr > 0.90f || comp_gain < 0.8f || comp_gain > 2.0f) {
         return false;
     }
+    const float yaw_hr = constrain_float(yaw_headroom_norm, 0.05f, 0.50f);
     static const float thetas_deg[7] = { -120.0f, -90.0f, -45.0f, 0.0f, 45.0f, 90.0f, 120.0f };
     static const float leans_deg[4]  = { 0.0f, 8.0f, 8.0f, 8.0f };
     static const float azs_deg[4]    = { 0.0f, 0.0f, 90.0f, -90.0f };
@@ -1099,7 +1175,7 @@ inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out =
             bool arm_valid = false;
             const BodyAllocResult r = solve_body_wrench(
                 g, d_B, hover_thr, comp_gain, 1.0f, MAX(0.75f, hover_thr + 0.15f),
-                Vector3f(0.0f, 0.0f, 0.0f), 0.2f,
+                Vector3f(0.0f, 0.0f, 0.0f), yaw_hr,
                 t2_prev, t2_valid, arm_prev, arm_valid);
             if (!r.ok || r.sigma_min < 0.02f || !isfinite(r.min_eig_M) || r.min_eig_M < 0.0025f) {
                 return false;
@@ -1139,7 +1215,7 @@ inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out =
                 for (const Vector3f &tau_dist : disturbances) {
                     const BodyAllocResult r_dist = solve_body_wrench(
                         g, d_B, surge_thr, comp_gain, 1.0f, MAX(0.85f, surge_thr + 0.10f),
-                        tau_dist, 0.2f,
+                        tau_dist, yaw_hr,
                         t2_prev, t2_valid, arm_prev, arm_valid);
                     if (!r_dist.ok || r_dist.roll_joint_sat ||
                         r_dist.thrust[0] > 0.98f || r_dist.thrust[1] > 0.98f ||

@@ -213,6 +213,11 @@ public:
         return _params[instance]._serial_number;
     }
 
+    /// get_low_voltage - returns configured low battery failsafe voltage (0 if disabled)
+    float get_low_voltage(uint8_t instance) const {
+        return (instance < AP_BATT_MONITOR_MAX_INSTANCES) ? _params[instance]._low_voltage.get() : 0.0f;
+    }
+
     /// true when (voltage * current) > watt_max
     bool overpower_detected() const;
     bool overpower_detected(uint8_t instance) const;

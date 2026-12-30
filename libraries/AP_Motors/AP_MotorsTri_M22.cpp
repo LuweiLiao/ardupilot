@@ -27,6 +27,7 @@
 #if AP_MOTORS_TRI_M22_ENABLED
 
 # include <AP_HAL/AP_HAL.h>
+# include <AP_BattMonitor/AP_BattMonitor.h>
 # include <AP_Math/AP_Math.h>
 # include <AP_Math/m22_route2_math.h>
 # include <AP_Vehicle/AP_Vehicle_Type.h>
@@ -412,6 +413,25 @@ Vector3f AP_MotorsTri_M22::get_achieved_rpy_b0_scale() const
         constrain_float(_body_ctx.k_x / _body_ctx.k_x_ref, 0.05f, 20.0f),
         1.0f,
         constrain_float(_body_ctx.k_z / _body_ctx.k_z_ref, 0.05f, 20.0f));
+}
+
+bool AP_MotorsTri_M22::get_body_axis_gain_blend(float &w_spin_x, float &w_spin_z,
+                                                float &k_x, float &k_z,
+                                                float &k_diff, float &k_spin) const
+{
+    WITH_SEMAPHORE(_achieved_sem);
+    if (!_body_frame_active.load(std::memory_order_acquire) || !_body_ctx.valid ||
+        !is_positive(_body_ctx.k_x) || !is_positive(_body_ctx.k_z) ||
+        !is_positive(_body_ctx.k_x_ref) || !is_positive(_body_ctx.k_z_ref)) {
+        return false;
+    }
+    w_spin_x = constrain_float(_body_ctx.d_hat_B.x * _body_ctx.d_hat_B.x, 0.0f, 1.0f);
+    w_spin_z = constrain_float(_body_ctx.d_hat_B.z * _body_ctx.d_hat_B.z, 0.0f, 1.0f);
+    k_x = _body_ctx.k_x;
+    k_z = _body_ctx.k_z;
+    k_diff = _body_ctx.k_x_ref;
+    k_spin = _body_ctx.k_z_ref;
+    return true;
 }
 
 float AP_MotorsTri_M22::get_alloc_spin_scale() const
@@ -1469,8 +1489,19 @@ bool AP_MotorsTri_M22::wrench_alloc_body_envelope_check() const
     g.roll_joint_max_deg = constrain_float(_tp->jnt_rol_max.get(), 0.0f, AP_MotorsTri_M22_TiltParams::ROLL_JOINT_LIMIT_DEG);
     g.pitch_joint_max_deg = constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX));
     const float hov_chk = constrain_float(get_throttle_hover(), 0.35f, 0.80f);
-    const float cg_chk = constrain_float(thr_lin.get_compensation_gain(), 1.0f, 1.50f);
-    return M22Route2::body_envelope_check(g, nullptr, hov_chk, cg_chk);
+    const float yaw_hr_chk = constrain_float(_yaw_headroom * 0.001f, 0.05f, 0.50f);
+    float cg_chk = thr_lin.get_compensation_gain();
+#if AP_BATTERY_ENABLED
+    const int8_t bidx = thr_lin.get_battery_index();
+    if (bidx >= 0 && AP::battery().healthy(uint8_t(bidx))) {
+        const float low_v = AP::battery().get_low_voltage(uint8_t(bidx));
+        if (is_positive(low_v)) {
+            cg_chk = MAX(cg_chk, thr_lin.get_compensation_gain_at_voltage(low_v));
+        }
+    }
+#endif
+    cg_chk = constrain_float(cg_chk, 1.0f, 1.50f);
+    return M22Route2::body_envelope_check(g, nullptr, hov_chk, cg_chk, yaw_hr_chk);
 }
 
 bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()

@@ -896,4 +896,122 @@ TEST(M22Route2, T27_ProportionalFallbackPreservesClippedSPerp)
     EXPECT_LE(fabsf(r.thrust[4]), 1.0001f);
 }
 
+// T28: Upset exit transition MUST terminate cleanly even under continuous ramping + oscillating rate commands (0 ms lag)
+TEST(M22Route2, T28_UpsetExitTerminatesUnderDynamicMotion)
+{
+    OuterLoopConfig cfg {};
+    OuterLoopState st {};
+    st.reset(0.0, false);
+    st.omega_init = true;
+    st.in_upset = true;
+    st.prev_omega_cmd = Vector3f(4.0f, -3.0f, 2.0f);
+    const float dt = 0.0025f;
+    Matrix3f R_ok;
+    R_ok.from_euler312(radians(20.0f), radians(90.0f), 0.0f);
+    Quaternion q_ok;
+    q_ok.from_rotation_matrix(R_ok);
+
+    // Drive continuously changing roll/pitch/yaw rate feedforward (> 2 rad/s^2) well past 0.8 s.
+    // The old LPF residual<0.02 condition stayed permanently stuck at mode_trans_s=1.0;
+    // additive decaying offset must terminate cleanly to mode_trans_s == 0.0 with 0 steady-state lag.
+    for (int i = 0; i < 400; i++) {
+        const float t = i * dt;
+        const float phi_td = 0.6f * sinf(2.0f * M_PI * 1.5f * t);
+        const float theta_td = 0.5f * cosf(2.0f * M_PI * 1.2f * t);
+        const float psi_td = 0.4f + 0.3f * sinf(2.0f * M_PI * 1.0f * t);
+        const OuterLoopOutput out = body_outer_step(
+            q_ok, radians(5.0f), radians(90.0f), phi_td, theta_td, psi_td,
+            dt, false, 0.0, false, cfg, st);
+        EXPECT_FALSE(out.omega_cmd_body_rads.is_nan());
+        EXPECT_FALSE(out.omega_cmd_body_rads.is_inf());
+    }
+    EXPECT_FLOAT_EQ(st.mode_trans_s, 0.0f);
+}
+
+// T29: Smooth physical-torque PID gain blending across 0..120 deg prevents 90 deg body-X 14x I blowup
+// and restores body-Z lateral stiffness + Roll D-damping with Roll FLTD=12 Hz.
+TEST(M22Route2, T29_BodyAxisPidBlendNo90DegBlowupOrSoftZ)
+{
+    const float k_diff = 0.720f;
+    const float k_spin = 0.070f;
+    const BodyAxisPidGains diff_g { 0.163724f, 0.163724f, 0.01008f, 0.5f, 20.0f, 0.0f, 12.0f };
+    const BodyAxisPidGains spin_g { 0.450000f, 0.120000f, 0.00000f, 0.5f, 20.0f, 2.5f, 100.0f };
+
+    // 0 deg: Body-X == Roll, Body-Z == Yaw
+    const auto gx0 = blend_body_axis_pid_gains(0.0f, k_diff, k_diff, k_spin, diff_g, spin_g);
+    const auto gz0 = blend_body_axis_pid_gains(1.0f, k_spin, k_diff, k_spin, diff_g, spin_g);
+    EXPECT_NEAR(gx0.kp, diff_g.kp, 1e-5f);
+    EXPECT_NEAR(gx0.ki, diff_g.ki, 1e-5f);
+    EXPECT_NEAR(gx0.kd, diff_g.kd, 1e-5f);
+    EXPECT_NEAR(gx0.imax, 0.5f, 1e-5f);
+    EXPECT_NEAR(gx0.filt_t_hz, 20.0f, 1e-4f);
+    EXPECT_FLOAT_EQ(gx0.filt_e_hz, 0.0f);
+    EXPECT_NEAR(gx0.filt_d_hz, 12.0f, 1e-4f);
+    EXPECT_NEAR(gz0.kp, spin_g.kp, 1e-5f);
+    EXPECT_NEAR(gz0.ki, spin_g.ki, 1e-5f);
+    EXPECT_NEAR(gz0.kd, 0.0f, 1e-6f);
+    EXPECT_NEAR(gz0.imax, 0.5f, 1e-5f);
+    EXPECT_NEAR(gz0.filt_e_hz, 2.5f, 1e-4f);
+
+    // 90 deg: Body-X == Yaw (spin + 2.5 Hz FLTE), Body-Z == Roll (diff-lift + D damping @ 12 Hz + FLTE=0 bypass!)
+    const auto gx90 = blend_body_axis_pid_gains(1.0f, k_spin, k_diff, k_spin, diff_g, spin_g);
+    const auto gz90 = blend_body_axis_pid_gains(0.0f, k_diff, k_diff, k_spin, diff_g, spin_g);
+    EXPECT_NEAR(gx90.kp, 0.45f, 1e-5f);
+    EXPECT_NEAR(gx90.ki, 0.12f, 1e-5f);
+    EXPECT_NEAR(gx90.imax, 0.5f, 1e-5f); // NO 5.14x windup!
+    EXPECT_LT(gx90.ki * k_spin, 0.010f); // NO 14x integral blowup!
+    EXPECT_NEAR(gx90.filt_e_hz, 2.5f, 1e-4f); // Yaw 2.5 Hz FLTE protects spin axis!
+    EXPECT_NEAR(gz90.kp, diff_g.kp, 1e-5f);
+    EXPECT_NEAR(gz90.ki, diff_g.ki, 1e-5f);
+    EXPECT_NEAR(gz90.kd, diff_g.kd, 1e-5f); // Full D damping restored!
+    EXPECT_NEAR(gz90.imax, 0.5f, 1e-5f);    // Full lateral trim authority!
+    EXPECT_FLOAT_EQ(gz90.filt_e_hz, 0.0f);  // Roll FLTE=0 bypass (NO 2.5 Hz phase lag choke on 90 deg body-Z!)
+    EXPECT_NEAR(gz90.filt_d_hz, 12.0f, 1e-4f); // Roll 12 Hz D-filter, NOT 100 Hz!
+
+    // 45 deg: smooth bounded interpolation with Roll 12 Hz D-filter and 5.0 Hz FLTE (half tau of 2.5 Hz)
+    const float k45 = sqrtf(0.5f * k_diff * k_diff + 0.5f * k_spin * k_spin);
+    const auto gx45 = blend_body_axis_pid_gains(0.5f, k45, k_diff, k_spin, diff_g, spin_g);
+    const auto gz45 = blend_body_axis_pid_gains(0.5f, k45, k_diff, k_spin, diff_g, spin_g);
+    EXPECT_GT(gx45.kp, 0.10f);
+    EXPECT_LT(gx45.kp, 0.25f);
+    EXPECT_LE(gx45.imax, 0.50f);
+    EXPECT_NEAR(gx45.filt_e_hz, 5.0f, 1e-3f);
+    EXPECT_NEAR(gz45.filt_e_hz, 5.0f, 1e-3f);
+    EXPECT_NEAR(gz45.filt_d_hz, 12.0f, 1e-4f);
+}
+
+// T30: body_envelope_check respects real yaw_headroom and rejects inflated hover_thr=0.669 at 21.0 V (cg=1.252)
+TEST(M22Route2, T30_LowVoltageAndYawHeadroomEnvelopeCheck)
+{
+    BodyAllocGeom g {};
+    g.r_right_b = Vector3f(0.054f - 0.031f,  0.360f - 0.003f, 0.002f);
+    g.r_left_b  = Vector3f(0.054f - 0.031f, -0.360f - 0.003f, 0.002f);
+    g.r_rear_b  = Vector3f(-0.536f - 0.031f, -0.003f, -0.049f);
+    g.nom_arm_y = 0.360f;
+    g.nom_rear_x = -0.536f;
+    g.km = 0.035f;
+    g.rear_tr = 0.454f;
+    g.tangential_weight = 20.0f;
+    g.coax_dw = 0.26f;
+    g.roll_joint_max_deg = 12.0f;
+    g.pitch_joint_max_deg = 150.0f;
+
+    // Print real-aircraft envelope pass/fail matrix across hover and voltage
+    for (float hov : {0.50f, 0.55f, 0.58f, 0.61f, 0.669f}) {
+        printf("[T30] hov=%.3f: 25.2V=%d 23.9V=%d 22.6V=%d 21.0V=%d\n", hov,
+               body_envelope_check(g, nullptr, hov, 1.00f, 0.10f),
+               body_envelope_check(g, nullptr, hov, 1.06f, 0.10f),
+               body_envelope_check(g, nullptr, hov, 1.145f, 0.10f),
+               body_envelope_check(g, nullptr, hov, 1.2522f, 0.10f));
+    }
+
+    // Inflated hover=0.669 passes unloaded 23.9V (cg=1.06) but MUST fail 21.0V (cg=1.2522)
+    EXPECT_TRUE(body_envelope_check(g, nullptr, 0.669f, 1.06f, 0.10f));
+    EXPECT_FALSE(body_envelope_check(g, nullptr, 0.669f, 1.2522f, 0.10f));
+
+    // Healthy hover=0.55 passes both 25.2V (cg=1.0) and 21.0V (cg=1.2522) with MOT_YAW_HEADROOM=100 (0.10)
+    EXPECT_TRUE(body_envelope_check(g, nullptr, 0.55f, 1.0f, 0.10f));
+    EXPECT_TRUE(body_envelope_check(g, nullptr, 0.55f, 1.2522f, 0.10f));
+}
+
 AP_GTEST_MAIN()

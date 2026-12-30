@@ -325,6 +325,9 @@ public:
     // (excluding model-based feedforwards) and per-axis saturation mask (bit0=R, bit1=P, bit2=Y).
     virtual bool        get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_mask) const { return false; }
     virtual Vector3f    get_achieved_rpy_b0_scale() const { return Vector3f(1.0f, 1.0f, 1.0f); }
+    virtual bool        get_body_axis_gain_blend(float &w_spin_x, float &w_spin_z,
+                                                 float &k_x, float &k_z,
+                                                 float &k_diff, float &k_spin) const { return false; }
 
     // pilot input in the -1 ~ +1 range for roll, pitch and yaw. 0~1 range for throttle
     void                set_radio_passthrough(float roll_input, float pitch_input, float throttle_input, float yaw_input);

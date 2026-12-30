@@ -122,6 +122,9 @@ public:
     uint32_t get_motor_mask() override;
     bool get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_mask) const override;
     Vector3f get_achieved_rpy_b0_scale() const override;
+    bool get_body_axis_gain_blend(float &w_spin_x, float &w_spin_z,
+                                  float &k_x, float &k_z,
+                                  float &k_diff, float &k_spin) const override;
     float get_alloc_spin_scale() const;
     bool arming_checks(size_t buflen, char *buffer) const override;
 

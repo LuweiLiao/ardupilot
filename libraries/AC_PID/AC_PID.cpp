@@ -266,8 +266,8 @@ float AC_PID::update_all(float target, float measurement, float dt, bool limit, 
     // If limit is active, allow I-term to shrink but not grow
     update_i(dt, limit, i_scale);
 
-    float P_out = (_error * _kp);
-    float D_out = (_derivative * _kd);
+    float P_out = (_error * effective_kp());
+    float D_out = (_derivative * effective_kd());
     float I_out = _integrator;
 
     // Calculate dynamic modifier to reduce P+D output based on slew rate limiter
@@ -339,11 +339,12 @@ float AC_PID::update_error(float error, float dt, bool limit)
 // i_scale can be used to temporarily scale the updated I-term, by default is 1 - should not be set to 0
 void AC_PID::update_i(float dt, bool limit, float i_scale)
 {
-    if (!is_zero(_ki) && is_positive(dt)) {
+    const float ki = effective_ki();
+    if (!is_zero(ki) && is_positive(dt)) {
         // Allow integrator growth only if not limited, or if error opposes the integrator direction
         if (!limit || ((is_positive(_integrator) && is_negative(_error)) || (is_negative(_integrator) && is_positive(_error)))) {
             const float imax_eff = effective_imax();
-            _integrator += ((float)_error * _ki) * i_scale * dt;
+            _integrator += ((float)_error * ki) * i_scale * dt;
             _integrator = constrain_float(_integrator, -imax_eff, imax_eff);
         }
     } else {
@@ -415,19 +416,19 @@ void AC_PID::save_gains()
 // Returns alpha value for the target low-pass filter (based on filter frequency and dt)
 float AC_PID::get_filt_T_alpha(float dt) const
 {
-    return calc_lowpass_alpha_dt(dt, _filt_T_hz);
+    return calc_lowpass_alpha_dt(dt, _rt_gains_active ? _rt_filt_t_hz : _filt_T_hz.get());
 }
 
 // Returns alpha value for the error low-pass filter (based on filter frequency and dt)
 float AC_PID::get_filt_E_alpha(float dt) const
 {
-    return calc_lowpass_alpha_dt(dt, _filt_E_hz);
+    return calc_lowpass_alpha_dt(dt, _rt_gains_active ? _rt_filt_e_hz : _filt_E_hz.get());
 }
 
 // Returns alpha value for the derivative low-pass filter (based on filter frequency and dt)
 float AC_PID::get_filt_D_alpha(float dt) const
 {
-    return calc_lowpass_alpha_dt(dt, _filt_D_hz);
+    return calc_lowpass_alpha_dt(dt, _rt_gains_active ? _rt_filt_d_hz : _filt_D_hz.get());
 }
 
 // Sets the integrator directly, clamped to the IMAX bounds. Also flags I-term as externally set.

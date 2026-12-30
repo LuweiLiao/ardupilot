@@ -239,3 +239,27 @@ float Thrust_Linearization::get_compensation_gain() const
 #endif
     return ret;
 }
+
+float Thrust_Linearization::get_compensation_gain_at_voltage(float voltage) const
+{
+    const float vmax = batt_voltage_max.get();
+    const float vmin = MAX(batt_voltage_min.get(), vmax * 0.6f);
+    if (!is_positive(vmax) || !is_positive(voltage) || vmin >= vmax) {
+        return get_compensation_gain();
+    }
+    const float v_clamped = constrain_float(voltage, vmin, vmax);
+    const float v_norm = v_clamped / vmax;
+    const float expo = constrain_float(curve_expo.get(), -1.0f, 1.0f);
+    const float lm = v_norm * (1.0f - expo) + expo * v_norm * v_norm;
+    if (!is_positive(lm)) {
+        return get_compensation_gain();
+    }
+    float ret = 1.0f / lm;
+#if AP_MOTORS_DENSITY_COMP == 1
+    const float air_density_ratio = AP::ahrs().get_air_density_ratio();
+    if (air_density_ratio > 0.3f && air_density_ratio < 1.5f) {
+        ret *= 1.0f / constrain_float(air_density_ratio, 0.5f, 1.25f);
+    }
+#endif
+    return ret;
+}

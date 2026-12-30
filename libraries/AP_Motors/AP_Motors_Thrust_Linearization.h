@@ -33,6 +33,9 @@ public:
     // return gain scheduling gain based on voltage and air density
     float get_compensation_gain() const;
 
+    // return gain scheduling gain evaluated at an explicit battery voltage
+    float get_compensation_gain_at_voltage(float voltage) const;
+
     // Get spin min parameter value
     float get_spin_min() const { return spin_min.get(); }
 
