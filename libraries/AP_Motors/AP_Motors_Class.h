@@ -328,6 +328,10 @@ public:
     virtual bool        get_body_axis_gain_blend(float &w_spin_x, float &w_spin_z,
                                                  float &k_x, float &k_z,
                                                  float &k_diff, float &k_spin) const { return false; }
+    virtual bool        get_body_thrust_xz_basis(float &c, float &s,
+                                                 float &k_x, float &k_z,
+                                                 float &k_diff, float &k_spin,
+                                                 bool &lim_diff, bool &lim_spin) const { return false; }
 
     // pilot input in the -1 ~ +1 range for roll, pitch and yaw. 0~1 range for throttle
     void                set_radio_passthrough(float roll_input, float pitch_input, float throttle_input, float yaw_input);

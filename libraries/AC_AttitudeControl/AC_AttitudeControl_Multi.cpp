@@ -504,87 +504,91 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
     const bool leso_active = !reset_req && !grounded && has_achieved && body_frame_active && _motors.armed() &&
                              (_motors.get_spool_state() == AP_Motors::SpoolState::THROTTLE_UNLIMITED);
 
-    const Vector3f b0_sc = _motors.get_achieved_rpy_b0_scale();
+    float c_xz = 1.0f, s_xz = 0.0f;
+    float k_x_axis = 1.0f, k_z_axis = 1.0f, k_diff_ref = 1.0f, k_spin_ref = 1.0f;
+    bool lim_diff = _motors.limit.roll;
+    bool lim_spin = _motors.limit.yaw;
+    const bool has_xz_basis = _motors.get_body_thrust_xz_basis(
+        c_xz, s_xz, k_x_axis, k_z_axis, k_diff_ref, k_spin_ref, lim_diff, lim_spin);
+
+    float tgt_r = ang_vel_body.x;
+    float gyr_r = gyro_rads.x;
+    float tgt_y = ang_vel_body.z;
+    float gyr_y = gyro_rads.z;
+    Vector3f b0_sc(1.0f, 1.0f, 1.0f);
+    if (has_xz_basis) {
+        // Exact 2D orthogonal thrust-eigenbasis projection in Body X-Z:
+        // _pid_rate_roll/_leso_roll ALWAYS control diff-lift (k_diff),
+        // _pid_rate_yaw/_leso_yaw   ALWAYS control coax-spin (k_spin),
+        // eliminating 45-deg Roll->Spin leakage, 10.3x integrator jump, and 90-deg LESO axis swap.
+        M22Route2::xz_to_diff_spin(c_xz, s_xz, ang_vel_body.x, ang_vel_body.z, tgt_r, tgt_y);
+        M22Route2::xz_to_diff_spin(c_xz, s_xz, gyro_rads.x,    gyro_rads.z,    gyr_r, gyr_y);
+    } else {
+        b0_sc = _motors.get_achieved_rpy_b0_scale();
+    }
+
     float u_eso_r = 0.0f;
     float u_eso_p = 0.0f;
     float u_eso_y = 0.0f;
+    // Note: in body-frame mode, update_body_achieved_torque() already projects u_eff_prev (ax=0 diff, ax=1 pitch, ax=2 spin)
+    // into the exact same (c_xz, s_xz) eigenbasis as (gyr_r, gyro_rads.y, gyr_y) above.
     // Pass raw achieved control + physical b0_sc directly into AC_RateLESO so internal states (_z1,_z2,_u_lag)
     // remain strictly in physical rad/s & rad/s^2 units with zero clipping or scale-jump discontinuity (Final-A P1-N2).
     if (leso_active && _rate_modifiers.leso_relax) {
         const float tc = _rate_modifiers.leso_relax_tc;
-        u_eso_r = _leso_roll.relax(gyro_rads.x, u_eff_prev.x, dt, tc, b0_sc.x);
+        u_eso_r = _leso_roll.relax(gyr_r, u_eff_prev.x, dt, tc, b0_sc.x);
         u_eso_p = _leso_pitch.relax(gyro_rads.y, u_eff_prev.y, dt, tc, b0_sc.y);
-        u_eso_y = _leso_yaw.relax(gyro_rads.z, u_eff_prev.z, dt, tc, b0_sc.z);
+        u_eso_y = _leso_yaw.relax(gyr_y, u_eff_prev.z, dt, tc, b0_sc.z);
     } else {
-        u_eso_r = _leso_roll.update(gyro_rads.x, u_eff_prev.x, dt, leso_active, (sat_mask & (1U << 0)) != 0, b0_sc.x);
+        u_eso_r = _leso_roll.update(gyr_r, u_eff_prev.x, dt, leso_active, (sat_mask & (1U << 0)) != 0, b0_sc.x);
         u_eso_p = _leso_pitch.update(gyro_rads.y, u_eff_prev.y, dt, leso_active, (sat_mask & (1U << 1)) != 0, b0_sc.y);
-        u_eso_y = _leso_yaw.update(gyro_rads.z, u_eff_prev.z, dt, leso_active, (sat_mask & (1U << 2)) != 0, b0_sc.z);
+        u_eso_y = _leso_yaw.update(gyr_y, u_eff_prev.z, dt, leso_active, (sat_mask & (1U << 2)) != 0, b0_sc.z);
     }
 
-    // In M22 body-frame mode, physical axis torque authority k_x(d_hat), k_z(d_hat) varies up to ~10.29x
-    // across 0..+-120 deg between diff-lift and reaction-spin.
-    // - Counter-scale PD/FF by 1/b0_sc (capped <= 3.0x on weak spin axis to protect against D-term IMU noise)
-    // - Counter-scale I by full 1/b0_sc (up to 11.0x, low-pass so zero D-noise) to keep physical integral bandwidth invariant
-    // - Preserve EXACT physical integral torque (0.05..20.0 ratio range covers full 10.29x single-step 0<->90 jump!)
-    //   and freeze _prev_b0_sc when !has_achieved so allocator failsafe never corrupts the reference scale (Final-A #1/P1-N1).
     Vector3f i_scale = _rate_modifiers.i_scale;
     float inv_x = 1.0f;
     float inv_z = 1.0f;
-    float w_spin_x = 0.0f, w_spin_z = 1.0f;
-    float k_x_axis = 1.0f, k_z_axis = 1.0f, k_diff_ref = 1.0f, k_spin_ref = 1.0f;
-    const bool has_xz_blend = _motors.get_body_axis_gain_blend(
-        w_spin_x, w_spin_z, k_x_axis, k_z_axis, k_diff_ref, k_spin_ref);
-    if (has_xz_blend) {
-        // Blend body-X and body-Z runtime PID gains smoothly in physical torque space
-        // between flight-proven diff-lift (Roll) and spin (Yaw) axes without mutating
-        // AP_Float parameters. Eliminates 90 deg body-X 14x integral blowup / 5.14 IMAX
-        // windup and restores body-Z lateral stiffness + Roll D-damping + 12 Hz D-filter.
-        const M22Route2::BodyAxisPidGains diff_g {
-            get_rate_roll_pid().kP().get(),
-            get_rate_roll_pid().kI().get(),
-            get_rate_roll_pid().kD().get(),
-            get_rate_roll_pid().imax(),
-            get_rate_roll_pid().filt_T_hz().get(),
-            get_rate_roll_pid().filt_E_hz().get(),
-            get_rate_roll_pid().filt_D_hz().get()
-        };
-        const M22Route2::BodyAxisPidGains spin_g {
-            get_rate_yaw_pid().kP().get(),
-            get_rate_yaw_pid().kI().get(),
-            get_rate_yaw_pid().kD().get(),
-            get_rate_yaw_pid().imax(),
-            get_rate_yaw_pid().filt_T_hz().get(),
-            get_rate_yaw_pid().filt_E_hz().get(),
-            get_rate_yaw_pid().filt_D_hz().get()
-        };
-        const M22Route2::BodyAxisPidGains gx = M22Route2::blend_body_axis_pid_gains(
-            w_spin_x, k_x_axis, k_diff_ref, k_spin_ref, diff_g, spin_g);
-        const M22Route2::BodyAxisPidGains gz = M22Route2::blend_body_axis_pid_gains(
-            w_spin_z, k_z_axis, k_diff_ref, k_spin_ref, diff_g, spin_g);
-        get_rate_roll_pid().set_runtime_gains(gx.kp, gx.ki, gx.kd, gx.imax, gx.filt_t_hz, gx.filt_e_hz, gx.filt_d_hz);
-        get_rate_yaw_pid().set_runtime_gains(gz.kp, gz.ki, gz.kd, gz.imax, gz.filt_t_hz, gz.filt_e_hz, gz.filt_d_hz);
-        inv_x = is_positive(diff_g.kp) ? constrain_float(gx.kp / diff_g.kp, 0.05f, 3.0f) : 1.0f;
-        inv_z = is_positive(spin_g.kp) ? constrain_float(gz.kp / spin_g.kp, 0.05f, 3.0f) : 1.0f;
+    get_rate_roll_pid().clear_runtime_gains();
+    get_rate_yaw_pid().clear_runtime_gains();
+    get_rate_roll_pid().set_imax_scale(1.0f);
+    get_rate_yaw_pid().set_imax_scale(1.0f);
+
+    if (has_xz_basis) {
+        _prev_b0_sc = Vector3f(1.0f, 1.0f, 1.0f);
+        const float u_diff = get_rate_roll_pid().update_all(tgt_r, gyr_r, dt, lim_diff, pd_scale.x, i_scale.x) + u_eso_r;
+        const float u_spin = get_rate_yaw_pid().update_all(tgt_y, gyr_y, dt, lim_spin, pd_scale.z, i_scale.z) + u_eso_y;
+        float tau_x = 0.0f, tau_z = 0.0f;
+        M22Route2::diff_spin_to_xz(c_xz, s_xz, k_diff_ref * u_diff, k_spin_ref * u_spin, tau_x, tau_z);
+        const float kx_safe = MAX(k_x_axis, 1.0e-4f);
+        const float kz_safe = MAX(k_z_axis, 1.0e-4f);
+        _motors.set_roll(tau_x / kx_safe + _rate_modifiers.actuator_sysid.x);
+        _motors.set_yaw(tau_z / kz_safe + _rate_modifiers.actuator_sysid.z);
+
+        float ff_tau_x = 0.0f, ff_tau_z = 0.0f;
+        M22Route2::diff_spin_to_xz(c_xz, s_xz,
+                                   k_diff_ref * get_rate_roll_pid().get_ff(),
+                                   k_spin_ref * get_rate_yaw_pid().get_ff() * _feedforward_scalar,
+                                   ff_tau_x, ff_tau_z);
+        _motors.set_roll_ff(ff_tau_x / kx_safe);
+        _motors.set_yaw_ff(ff_tau_z / kz_safe);
+
+        const float u_pid_p = get_rate_pitch_pid().update_all(ang_vel_body.y, gyro_rads.y, dt, _motors.limit.pitch, pd_scale.y, i_scale.y) + _rate_modifiers.actuator_sysid.y;
+        _motors.set_pitch(u_pid_p + u_eso_p);
+        _motors.set_pitch_ff(get_rate_pitch_pid().get_ff());
     } else {
-        get_rate_roll_pid().clear_runtime_gains();
-        get_rate_yaw_pid().clear_runtime_gains();
-        get_rate_roll_pid().set_imax_scale(1.0f);
-        get_rate_yaw_pid().set_imax_scale(1.0f);
-    }
-    if (!_motors.armed() || reset_req) {
-        _prev_b0_sc = b0_sc;
-    } else if (has_achieved) {
-        if (is_positive(b0_sc.x) && is_positive(_prev_b0_sc.x) && fabsf(b0_sc.x - _prev_b0_sc.x) > 1.0e-4f) {
-            const float rx = constrain_float(_prev_b0_sc.x / b0_sc.x, 0.05f, 20.0f);
-            get_rate_roll_pid().set_integrator(get_rate_roll_pid().get_i() * rx);
+        if (!_motors.armed() || reset_req) {
+            _prev_b0_sc = b0_sc;
+        } else if (has_achieved) {
+            if (is_positive(b0_sc.x) && is_positive(_prev_b0_sc.x) && fabsf(b0_sc.x - _prev_b0_sc.x) > 1.0e-4f) {
+                const float rx = constrain_float(_prev_b0_sc.x / b0_sc.x, 0.05f, 20.0f);
+                get_rate_roll_pid().set_integrator(get_rate_roll_pid().get_i() * rx);
+            }
+            if (is_positive(b0_sc.z) && is_positive(_prev_b0_sc.z) && fabsf(b0_sc.z - _prev_b0_sc.z) > 1.0e-4f) {
+                const float rz = constrain_float(_prev_b0_sc.z / b0_sc.z, 0.05f, 20.0f);
+                get_rate_yaw_pid().set_integrator(get_rate_yaw_pid().get_i() * rz);
+            }
+            _prev_b0_sc = b0_sc;
         }
-        if (is_positive(b0_sc.z) && is_positive(_prev_b0_sc.z) && fabsf(b0_sc.z - _prev_b0_sc.z) > 1.0e-4f) {
-            const float rz = constrain_float(_prev_b0_sc.z / b0_sc.z, 0.05f, 20.0f);
-            get_rate_yaw_pid().set_integrator(get_rate_yaw_pid().get_i() * rz);
-        }
-        _prev_b0_sc = b0_sc;
-    }
-    if (!has_xz_blend) {
         if (is_positive(b0_sc.x) && fabsf(b0_sc.x - 1.0f) > 1.0e-5f) {
             inv_x = constrain_float(1.0f / b0_sc.x, 0.05f, 3.0f);
             pd_scale.x *= inv_x;
@@ -595,19 +599,19 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
             pd_scale.z *= inv_z;
             i_scale.z  *= constrain_float(1.0f / b0_sc.z, 0.05f, 3.0f);
         }
+
+        const float u_pid_r = get_rate_roll_pid().update_all(ang_vel_body.x, gyro_rads.x,  dt, _motors.limit.roll, pd_scale.x, i_scale.x) + _rate_modifiers.actuator_sysid.x;
+        _motors.set_roll(u_pid_r + u_eso_r);
+        _motors.set_roll_ff(get_rate_roll_pid().get_ff() * inv_x);
+
+        const float u_pid_p = get_rate_pitch_pid().update_all(ang_vel_body.y, gyro_rads.y,  dt, _motors.limit.pitch, pd_scale.y, i_scale.y) + _rate_modifiers.actuator_sysid.y;
+        _motors.set_pitch(u_pid_p + u_eso_p);
+        _motors.set_pitch_ff(get_rate_pitch_pid().get_ff());
+
+        const float u_pid_y = get_rate_yaw_pid().update_all(ang_vel_body.z, gyro_rads.z,  dt, _motors.limit.yaw, pd_scale.z, i_scale.z) + _rate_modifiers.actuator_sysid.z;
+        _motors.set_yaw(u_pid_y + u_eso_y);
+        _motors.set_yaw_ff(get_rate_yaw_pid().get_ff() * _feedforward_scalar * inv_z);
     }
-
-    const float u_pid_r = get_rate_roll_pid().update_all(ang_vel_body.x, gyro_rads.x,  dt, _motors.limit.roll, pd_scale.x, i_scale.x) + _rate_modifiers.actuator_sysid.x;
-    _motors.set_roll(u_pid_r + u_eso_r);
-    _motors.set_roll_ff(get_rate_roll_pid().get_ff() * inv_x);
-
-    const float u_pid_p = get_rate_pitch_pid().update_all(ang_vel_body.y, gyro_rads.y,  dt, _motors.limit.pitch, pd_scale.y, i_scale.y) + _rate_modifiers.actuator_sysid.y;
-    _motors.set_pitch(u_pid_p + u_eso_p);
-    _motors.set_pitch_ff(get_rate_pitch_pid().get_ff());
-
-    const float u_pid_y = get_rate_yaw_pid().update_all(ang_vel_body.z, gyro_rads.z,  dt, _motors.limit.yaw, pd_scale.z, i_scale.z) + _rate_modifiers.actuator_sysid.z;
-    _motors.set_yaw(u_pid_y + u_eso_y);
-    _motors.set_yaw_ff(get_rate_yaw_pid().get_ff() * _feedforward_scalar * inv_z);
 
     _leso_u_out[0].store(u_eso_r, std::memory_order_relaxed);
     _leso_u_out[1].store(u_eso_p, std::memory_order_relaxed);
@@ -624,7 +628,7 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
         _leso_log.sat_mask = sat_mask;
         _leso_log.en_mask = en_mask;
         const AC_RateLESO *axes[3] = { &_leso_roll, &_leso_pitch, &_leso_yaw };
-        const float gyros[3] = { gyro_rads.x, gyro_rads.y, gyro_rads.z };
+        const float gyros[3] = { gyr_r, gyro_rads.y, gyr_y };
         for (uint8_t ax = 0; ax < 3; ax++) {
             _leso_log.gyr[ax]  = gyros[ax];
             _leso_log.est[ax]  = axes[ax]->omega_hat();

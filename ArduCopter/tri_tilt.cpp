@@ -334,16 +334,40 @@ void Copter::tritilt_update()
     }
     }
 
-    // Beyond 90 deg the rear propeller has to push in reverse, where it is weak. Stop tilting further when it
-    // is close to its limit: once it saturates the allocation gives up lift to keep the pitch attitude.
-    const float rear = motors->get_rear_thrust_ratio();
-    _tritilt.rear_thrust_lpf += (rear - _tritilt.rear_thrust_lpf) * calc_lowpass_alpha_dt(dt, 1.0f);
-    if (fabsf(pitch_off_deg) > 90.0f && pitch_rate * pitch_off_deg > 0.0f && fabsf(_tritilt.rear_thrust_lpf) > TRITILT_REAR_THRUST_MAX) {
-        pitch_rate = 0.0f;
-        if (_tritilt.state == State::GOTO_TARGET) {
-            _tritilt.state = State::HOLD;
+    // Guard rear-prop pitch authority across >20 deg (protects uncalibrated CG_Z and >90 deg reverse).
+    // Uses hysteresis (latch >0.60, clear <0.50 or |pitch_off|<=15 deg), resets on ground/disarm,
+    // fail-closes on non-finite telemetry, and ALWAYS allows tilting back toward 0 deg!
+    if (!motors->armed() || ap.land_complete) {
+        _tritilt.rear_thrust_lpf = 0.0f;
+        _tritilt.rear_limit_latched = false;
+    } else {
+        const float rear = motors->get_rear_thrust_ratio();
+        if (!isfinite(rear)) {
+            _tritilt.rear_limit_latched = true;
+        } else {
+            _tritilt.rear_thrust_lpf += (rear - _tritilt.rear_thrust_lpf) * calc_lowpass_alpha_dt(dt, 1.0f);
+            if (!isfinite(_tritilt.rear_thrust_lpf)) {
+                _tritilt.rear_thrust_lpf = 0.0f;
+                _tritilt.rear_limit_latched = true;
+            } else if (fabsf(_tritilt.rear_thrust_lpf) > TRITILT_REAR_THRUST_MAX) {
+                _tritilt.rear_limit_latched = true;
+            } else if (fabsf(_tritilt.rear_thrust_lpf) < TRITILT_REAR_THRUST_CLEAR || fabsf(pitch_off_deg) <= 15.0f) {
+                _tritilt.rear_limit_latched = false;
+            }
         }
-        throttled_warn(_tritilt.warn_rear_ms, "M22: rear propeller near limit, tilt stopped");
+        if (_tritilt.rear_limit_latched && fabsf(pitch_off_deg) > TRITILT_REAR_GUARD_MIN_DEG &&
+            pitch_rate * pitch_off_deg > 0.0f) {
+            pitch_rate = 0.0f;
+            if (_tritilt.state == State::GOTO_TARGET) {
+                _tritilt.state = State::HOLD;
+            }
+            char rear_msg[80];
+            hal.util->snprintf(rear_msg, sizeof(rear_msg),
+                               "M22: rear prop limit %.0f%% @ %.1f deg, tilt stopped",
+                               double(fabsf(_tritilt.rear_thrust_lpf) * 100.0f),
+                               double(pitch_off_deg));
+            throttled_warn(_tritilt.warn_rear_ms, rear_msg);
+        }
     }
 
 #if MODE_TILTCONTACT_ENABLED

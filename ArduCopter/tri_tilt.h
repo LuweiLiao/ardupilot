@@ -6,7 +6,9 @@
 // Hard limit of the pitch offset. The pitch joints were checked to +-150 deg, translation adds up to about 15.
 #define TRITILT_PITCH_LIMIT_DEG   120.0f
 // Rear thrust (fraction of full) above which the tilt does not go further beyond 90 deg
-#define TRITILT_REAR_THRUST_MAX   0.6f
+#define TRITILT_REAR_THRUST_MAX     0.6f
+#define TRITILT_REAR_THRUST_CLEAR   0.50f
+#define TRITILT_REAR_GUARD_MIN_DEG  20.0f
 
 // TriTilt tilt-servo pitch control state and tunable parameters.
 // Lifetime is owned by Copter::_tritilt; registered in ParametersG2 as TTLT_.
@@ -59,6 +61,7 @@ struct TriTiltState {
 
     uint32_t level_start_ms;     // non-zero while returning to level for a landing
     float    rear_thrust_lpf;    // filtered rear propeller thrust, fraction of full, negative = reverse
+    bool     rear_limit_latched; // hysteresis latch for rear-prop tilt guard
     float    bias_rot_prev_deg;  // pitch offset the EKF bias states were last rotated to
 
     // MAVLink command fields

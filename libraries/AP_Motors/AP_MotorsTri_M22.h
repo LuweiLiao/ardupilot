@@ -125,6 +125,10 @@ public:
     bool get_body_axis_gain_blend(float &w_spin_x, float &w_spin_z,
                                   float &k_x, float &k_z,
                                   float &k_diff, float &k_spin) const override;
+    bool get_body_thrust_xz_basis(float &c, float &s,
+                                  float &k_x, float &k_z,
+                                  float &k_diff, float &k_spin,
+                                  bool &lim_diff, bool &lim_spin) const override;
     float get_alloc_spin_scale() const;
     bool arming_checks(size_t buflen, char *buffer) const override;
 
@@ -271,6 +275,10 @@ private:
         float u6_cmd;
         bool front_cmd_sat;
         bool rear_cmd_sat;
+        bool lim_perp;
+        bool lim_par;
+        float c_xz;
+        float s_xz;
     };
 
     mutable HAL_Semaphore _achieved_sem;
@@ -278,6 +286,11 @@ private:
     bool _body_alloc_fault_latched{false};
     bool _body_alloc_failsafe_cycle{false};
     Vector3f _t2_prev{0.0f, 1.0f, 0.0f};
+    float _xz_c_state{1.0f};
+    float _xz_s_state{0.0f};
+    bool  _xz_frozen{false};
+    bool  _xz_recovering{false};
+    uint32_t _warn_wt_clamp_ms{0};
     bool _t2_prev_valid{false};
     float _arm_pitch_prev_rad[2]{0.0f, 0.0f};
     bool _arm_pitch_prev_valid{false};

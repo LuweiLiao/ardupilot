@@ -299,6 +299,7 @@ TriTiltState::TriTiltState()
       trans_forced(false),
       level_start_ms(0),
       rear_thrust_lpf(0.0f),
+      rear_limit_latched(false),
       bias_rot_prev_deg(0.0f),
       cmd_pending(false),
       cmd_value(0.0f),

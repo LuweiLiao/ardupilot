@@ -517,6 +517,8 @@ struct BodyAllocResult {
     bool lim_roll;
     bool lim_pitch;
     bool lim_yaw;
+    bool lim_perp;
+    bool lim_par;
     bool lim_thr_upper;
     bool lim_thr_lower;
     bool front_cmd_sat;
@@ -600,6 +602,98 @@ inline BodyAxisPidGains blend_body_axis_pid_gains(
         out.filt_d_hz = (ws > 0.5f) ? spin_g.filt_d_hz : diff_g.filt_d_hz;
     }
     return out;
+}
+
+// ==============================================================================
+// Exact 2D Orthogonal Thrust-Eigenbasis in Body X-Z Plane (0..+-180 deg)
+// Eliminates diagonal-only 45 deg Roll->Spin gain leakage (2.37x P / 8.92x I / 0.052 D),
+// 10.3x integrator scaling jumps, and 90 deg LESO axis swaps.
+//
+// For R_wb = Rz(psi)*Rx(phi)*Ry(theta):
+//   d_hat_B(phi=0) = (+sin(theta), 0, -cos(theta))
+//   c = -d_hat_B.z / r_xz = +cos(theta),  s = +d_hat_B.x / r_xz = +sin(theta)
+//   omega_diff =  c * wx + s * wz   (== +phi_dot for ALL theta!)
+//   omega_spin = -s * wx + c * wz   (== +psi_dot for ALL theta!)
+//   tau_x      =  c * tau_diff - s * tau_spin
+//   tau_z      =  s * tau_diff + c * tau_spin
+// Exact identity: tau_x*wx + tau_z*wz == tau_diff*omega_diff + tau_spin*omega_spin.
+// ==============================================================================
+struct ThrustXZBasisState {
+    float c{1.0f};
+    float s{0.0f};
+    bool  frozen{false};
+    bool  recovering{false};
+
+    void reset() {
+        c = 1.0f;
+        s = 0.0f;
+        frozen = false;
+        recovering = false;
+    }
+};
+
+inline void xz_to_diff_spin(float c, float s, float x, float z, float &diff_out, float &spin_out)
+{
+    diff_out =  c * x + s * z;
+    spin_out = -s * x + c * z;
+}
+
+inline void diff_spin_to_xz(float c, float s, float diff_in, float spin_in, float &x_out, float &z_out)
+{
+    x_out = c * diff_in - s * spin_in;
+    z_out = s * diff_in + c * spin_in;
+}
+
+inline void update_thrust_xz_basis(const Vector3f &d_hat_B, float dt, ThrustXZBasisState &st)
+{
+    if (d_hat_B.is_nan() || d_hat_B.is_inf()) {
+        return;
+    }
+    const float r_xz = norm(d_hat_B.x, d_hat_B.z);
+    // Hysteresis freeze near |phi| -> 90 deg (r_xz < 0.10 freeze, > 0.15 unfreeze)
+    if (!st.frozen) {
+        if (r_xz < 0.10f) {
+            st.frozen = true;
+            return;
+        }
+    } else {
+        if (r_xz <= 0.15f) {
+            return;
+        }
+        st.frozen = false;
+        st.recovering = true;
+    }
+
+    const float c_tgt = -d_hat_B.z / r_xz;
+    const float s_tgt =  d_hat_B.x / r_xz;
+    if (!isfinite(c_tgt) || !isfinite(s_tgt)) {
+        return;
+    }
+
+    if (st.recovering && isfinite(dt) && dt > 0.0f) {
+        // Shortest-arc smooth exponential convergence on unit circle (tau = 80 ms)
+        const float dot = constrain_float(st.c * c_tgt + st.s * s_tgt, -1.0f, 1.0f);
+        const float cross = st.c * s_tgt - st.s * c_tgt;
+        const float ang_err = atan2f(cross, dot);
+        if (fabsf(ang_err) < 0.005f) {
+            st.c = c_tgt;
+            st.s = s_tgt;
+            st.recovering = false;
+        } else {
+            const float step = ang_err * (1.0f - expf(-constrain_float(dt, 1.0e-4f, 0.05f) / 0.08f));
+            const float cs = cosf(step);
+            const float sn = sinf(step);
+            const float nc = st.c * cs - st.s * sn;
+            const float ns = st.c * sn + st.s * cs;
+            const float inv_n = 1.0f / MAX(norm(nc, ns), 1.0e-6f);
+            st.c = nc * inv_n;
+            st.s = ns * inv_n;
+        }
+    } else {
+        st.c = c_tgt;
+        st.s = s_tgt;
+        st.recovering = false;
+    }
 }
 
 // Deterministic 6x6 symmetric Jacobi minimum eigenvalue solver (4 sweeps, exact to ~1e-6, zero heap).
@@ -849,7 +943,8 @@ inline BodyAllocResult solve_body_wrench(
     Vector3f d_hat_B = d_B / d_len;
     const bool enforce_rol = (g.roll_joint_max_deg > 1.0f && g.roll_joint_max_deg < 89.0f);
     const float rol_tan_lim = enforce_rol ? tanf(radians(g.roll_joint_max_deg)) : 1.0e6f;
-    const float wt_inv = 1.0f / MAX(g.tangential_weight, 1.0f);
+    // Hard runtime lower bound prevents WLS null-space lateral-lean blowup (WT=2 -> 179 deg yaw spin-out)
+    const float wt_inv = 1.0f / MAX(g.tangential_weight, 16.0f);
 
     float B[BODY_NW][BODY_NU];
     float B5[BODY_NW][BODY_NU] {};
@@ -931,6 +1026,7 @@ inline BodyAllocResult solve_body_wrench(
     float s_perp = 1.0f;
     float s_par = 1.0f;
     bool lim_r = false, lim_p = false, lim_y = false;
+    bool lim_perp_ax = false, lim_par_ax = false;
     bool lim_tu = tc.lim_upper;
     bool lim_tl = tc.lim_lower;
 
@@ -971,11 +1067,13 @@ inline BodyAllocResult solve_body_wrench(
         return e;
     };
     auto flag_par_axes = [&]() {
+        lim_par_ax = true;
         if (fabsf(d_hat_B.x) > 0.15f) { lim_r = true; }
         if (fabsf(d_hat_B.y) > 0.15f) { lim_p = true; }
         if (fabsf(d_hat_B.z) > 0.15f) { lim_y = true; }
     };
     auto flag_perp_axes = [&]() {
+        lim_perp_ax = true;
         if (1.0f - d_hat_B.x * d_hat_B.x > 0.0225f) { lim_r = true; }
         if (1.0f - d_hat_B.y * d_hat_B.y > 0.0225f) { lim_p = true; }
         if (1.0f - d_hat_B.z * d_hat_B.z > 0.0225f) { lim_y = true; }
@@ -992,7 +1090,7 @@ inline BodyAllocResult solve_body_wrench(
     const float eff_yaw_hr = MIN(MAX(yaw_headroom_norm, 0.05f),
                                  MAX(0.05f, 0.40f * MAX(0.0f, 1.0f - k_base)));
     const float q_par_full = MAX(coax_up, coax_dn) * fabsf((k * u_F_sp[7] + u_par[7]) * q_scale);
-    const float s_par_min = (q_par_full > 1.0e-6f) ? MIN(1.0f, eff_yaw_hr / q_par_full) : 1.0f;
+    const float s_par_min = constrain_float((q_par_full > 1.0e-6f) ? MIN(1.0f, eff_yaw_hr / q_par_full) : 1.0f, 0.0f, 1.0f);
 
     Eval e = evaluate(k, s_perp, s_par, u);
     // The rear prop is an independent actuator.  Its over-range condition must
@@ -1007,38 +1105,32 @@ inline BodyAllocResult solve_body_wrench(
         e = evaluate(k, s_perp, s_par, u);
     }
 
-    // Front motor headroom first gives up tau_perp.  This avoids using a
-    // single-sided front overload to collapse total thrust.
+    // Front motor headroom priority (P0 90-deg safety fix):
+    // 1. Yield excess spin/yaw (s_par down to s_par_min) FIRST, preserving diff-lift
+    //    Roll/Pitch stabilization (s_perp) across 0..90..120 deg.
+    // 2. Only if front motors STILL saturate at s_par = s_par_min, reduce s_perp while
+    //    keeping pure lift k intact (no free-fall cliff, preserves T24).
     if (e.front_upper) {
-        if (!evaluate(k, 0.0f, s_par, u).front_upper) {
+        if (s_par > s_par_min) {
+            if (!evaluate(k, s_perp, s_par_min, u).front_upper) {
+                const float s_prev = s_par;
+                s_par = bisect_range(s_par_min, s_par, true,
+                                     [&](float x) { return !evaluate(k, s_perp, x, u).front_upper; });
+                if (s_par < s_prev) {
+                    flag_par_axes();
+                }
+            } else {
+                s_par = s_par_min;
+                flag_par_axes();
+            }
+            e = evaluate(k, s_perp, s_par, u);
+        }
+        if (e.front_upper && !evaluate(k, 0.0f, s_par, u).front_upper) {
             const float s_prev = s_perp;
             s_perp = bisect_range(0.0f, s_perp, true,
                                   [&](float x) { return !evaluate(k, x, s_par, u).front_upper; });
             if (s_perp < s_prev) {
                 flag_perp_axes();
-            }
-            e = evaluate(k, s_perp, s_par, u);
-        }
-        if (e.front_upper) {
-            // Only reduce tau_par when the reduced yaw headroom itself is
-            // front-feasible.  Check upper alone so a simultaneous lower or
-            // roll flag does not accidentally trigger a throttle cut.
-            if (!evaluate(k, s_perp, s_par_min, u).upper) {
-                s_par = bisect_range(s_par_min, 1.0f, true,
-                                     [&](float x) { return !evaluate(k, s_perp, x, u).upper; });
-                flag_par_axes();
-            } else {
-                s_par = s_par_min;
-                if (s_par < 1.0f) {
-                    flag_par_axes();
-                }
-                // Keep the lift floor intact while torque is made feasible.
-                // Dynamic k reduction here creates a discontinuity when a
-                // single front motor crosses its limit.  The final proportional
-                // torque scaling below handles that case without a free-fall
-                // step, and the pure-lift guard above remains the only k cut.
-                const float k_floor = MIN(k, MAX(0.50f, 0.75f * k));
-                (void)k_floor;
             }
             e = evaluate(k, s_perp, s_par, u);
         }
@@ -1076,10 +1168,12 @@ inline BodyAllocResult solve_body_wrench(
         s_perp = scale * s_perp0;
         s_par = scale * s_par0;
         lim_r = lim_p = lim_y = true;
+        lim_perp_ax = lim_par_ax = true;
     }
     res.roll_joint_sat = roll_cone_clamped || torque_roll_clamped;
     if (res.roll_joint_sat) {
         lim_r = true;
+        lim_perp_ax = true;
     }
 
     evaluate(k, s_perp, s_par, u);
@@ -1097,6 +1191,8 @@ inline BodyAllocResult solve_body_wrench(
     res.lim_roll = lim_r;
     res.lim_pitch = lim_p;
     res.lim_yaw = lim_y;
+    res.lim_perp = lim_perp_ax;
+    res.lim_par = lim_par_ax;
     res.lim_thr_upper = tc.lim_upper;
     res.lim_thr_lower = tc.lim_lower;
 

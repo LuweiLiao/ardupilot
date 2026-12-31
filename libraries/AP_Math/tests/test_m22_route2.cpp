@@ -1014,4 +1014,119 @@ TEST(M22Route2, T30_LowVoltageAndYawHeadroomEnvelopeCheck)
     EXPECT_TRUE(body_envelope_check(g, nullptr, 0.55f, 1.2522f, 0.10f));
 }
 
+// T31: Front-upper saturation priority yields spin (s_par) FIRST before Roll/Pitch (s_perp) at 0/45/90 deg,
+// while preserving lift floor k (no free-fall cliff) and never flipping yaw sign.
+TEST(M22Route2, T31_FrontUpperYieldsSpinBeforeRollPitchAt0_45_90Deg)
+{
+    BodyAllocGeom g {};
+    g.r_right_b = Vector3f(0.054f - 0.040f,  0.360f - 0.003f, 0.002f);
+    g.r_left_b  = Vector3f(0.054f - 0.040f, -0.360f - 0.003f, 0.002f);
+    g.r_rear_b  = Vector3f(-0.536f - 0.040f, -0.003f, -0.049f);
+    g.nom_arm_y = 0.360f; g.nom_rear_x = -0.536f;
+    g.km = 0.035f; g.rear_tr = 0.454f; g.tangential_weight = 20.0f;
+    g.coax_dw = 0.26f; g.roll_joint_max_deg = 12.0f; g.pitch_joint_max_deg = 150.0f;
+
+    for (float deg : { 0.0f, 45.0f, 90.0f, -90.0f }) {
+        Matrix3f R_wb;
+        R_wb.from_euler312(0.0f, radians(deg), 0.0f);
+        const Vector3f d_B = R_wb.mul_transpose(Vector3f(0.0f, 0.0f, -1.0f));
+        const Vector3f dh = d_B.normalized();
+        const Vector3f e_diff( -dh.z, 0.0f, dh.x ); // orthogonal diff-lift axis in X-Z
+        const Vector3f tau = e_diff * 0.08f + dh * 0.032f;
+        Vector3f t2p(0.0f, 1.0f, 0.0f); bool t2v = false;
+        float ap[2]{ 0.0f, 0.0f }; bool av = false;
+        const BodyAllocResult r = solve_body_wrench(
+            g, d_B, 0.77f, 1.05f, 1.0f, 0.90f, tau, 0.20f, t2p, t2v, ap, av);
+        ASSERT_TRUE(r.ok);
+        EXPECT_NEAR(r.s_perp, 1.0f, 1.0e-3f) << "deg=" << deg;
+        EXPECT_LT(r.s_par, 0.99f) << "deg=" << deg;
+        EXPECT_GE(r.s_par, 0.0f) << "deg=" << deg;
+        EXPECT_TRUE(r.lim_par) << "deg=" << deg;
+        EXPECT_FALSE(r.lim_perp) << "deg=" << deg;
+        EXPECT_NEAR(r.tc.k_tot_alloc, 0.77f * 1.05f, 1.0e-3f);
+        for (uint8_t m = 0; m < 4; m++) {
+            EXPECT_GE(r.thrust[m], -1.0e-4f);
+            EXPECT_LE(r.thrust[m], 1.0001f);
+        }
+    }
+}
+
+// T32: Exact 2D orthogonal ThrustXZBasis invariance across 0..+-120 deg,
+// zero 45 deg Roll->Spin leakage, and r_xz hysteresis freeze/recovery continuity.
+TEST(M22Route2, T32_ThrustXZBasisOrthogonalityZeroLeakageAndHysteresis)
+{
+    const float k_diff = 0.720f;
+    const float k_spin = 0.070f;
+    const float kp_diff = 0.163724f, kp_spin = 0.55f;
+
+    ThrustXZBasisState st {};
+    for (float deg : { 0.0f, 15.0f, 45.0f, 90.0f, 120.0f, -45.0f, -90.0f }) {
+        Matrix3f R_wb;
+        R_wb.from_euler312(0.0f, radians(deg), 0.0f);
+        const Vector3f dh = R_wb.mul_transpose(Vector3f(0.0f, 0.0f, -1.0f)).normalized();
+        st.reset();
+        update_thrust_xz_basis(dh, 0.0025f, st);
+        EXPECT_NEAR(st.c * st.c + st.s * st.s, 1.0f, 1.0e-5f);
+
+        const Matrix3f J = j312(0.0f, radians(deg));
+        const Vector3f wB = J * Vector3f(0.73f, 0.0f, -0.41f);
+        float wd = 0.0f, ws = 0.0f;
+        xz_to_diff_spin(st.c, st.s, wB.x, wB.z, wd, ws);
+        EXPECT_NEAR(wd,  0.73f, 1.0e-5f) << "deg=" << deg;
+        EXPECT_NEAR(ws, -0.41f, 1.0e-5f) << "deg=" << deg;
+
+        float tx = 0.0f, tz = 0.0f;
+        diff_spin_to_xz(st.c, st.s, 0.0f, k_spin * kp_spin * 1.0f, tx, tz);
+        float td_back = 0.0f, ts_back = 0.0f;
+        xz_to_diff_spin(st.c, st.s, tx, tz, td_back, ts_back);
+        EXPECT_NEAR(td_back, 0.0f, 1.0e-5f) << "deg=" << deg;
+        EXPECT_NEAR(ts_back / k_spin, kp_spin, 1.0e-5f) << "deg=" << deg;
+        float tx2 = 0.0f, tz2 = 0.0f;
+        diff_spin_to_xz(st.c, st.s, k_diff * kp_diff * wd, k_spin * kp_spin * ws, tx2, tz2);
+        EXPECT_NEAR(tx2 * wB.x + tz2 * wB.z, k_diff * kp_diff * wd * wd + k_spin * kp_spin * ws * ws, 1.0e-5f);
+    }
+
+    st.reset();
+    update_thrust_xz_basis(Vector3f(0.0f, 0.0f, -1.0f), 0.0025f, st);
+    EXPECT_FALSE(st.frozen);
+    update_thrust_xz_basis(Vector3f(0.05f, 0.9987f, 0.0f), 0.0025f, st);
+    EXPECT_TRUE(st.frozen);
+    EXPECT_NEAR(st.c, 1.0f, 1.0e-5f);
+    update_thrust_xz_basis(Vector3f(0.12f, 0.9928f, 0.0f), 0.0025f, st);
+    EXPECT_TRUE(st.frozen);
+    update_thrust_xz_basis(Vector3f(0.30f, 0.9539f, 0.0f), 0.0025f, st);
+    EXPECT_FALSE(st.frozen);
+    EXPECT_TRUE(st.recovering);
+    EXPECT_GT(st.c, 0.95f);
+    for (int i = 0; i < 400; i++) {
+        update_thrust_xz_basis(Vector3f(0.30f, 0.9539f, 0.0f), 0.0025f, st);
+    }
+    EXPECT_FALSE(st.recovering);
+    EXPECT_NEAR(st.c, 0.0f, 1.0e-2f);
+    EXPECT_NEAR(st.s, 1.0f, 1.0e-2f);
+}
+
+// T33: Low MOT_ALC_WT runtime floor protects lateral lean from null-space motor saturation
+TEST(M22Route2, T33_LowWTFloorProtectsLateralLean)
+{
+    BodyAllocGeom g {};
+    g.r_right_b = Vector3f(0.054f - 0.040f,  0.360f - 0.003f, 0.002f);
+    g.r_left_b  = Vector3f(0.054f - 0.040f, -0.360f - 0.003f, 0.002f);
+    g.r_rear_b  = Vector3f(-0.536f - 0.040f, -0.003f, -0.049f);
+    g.nom_arm_y = 0.360f; g.nom_rear_x = -0.536f;
+    g.km = 0.035f; g.rear_tr = 0.454f; g.tangential_weight = 2.0f;
+    g.coax_dw = 0.26f; g.roll_joint_max_deg = 12.0f; g.pitch_joint_max_deg = 150.0f;
+
+    Vector3f t2p(0.0f, 1.0f, 0.0f); bool t2v = false;
+    float ap[2]{ 0.0f, 0.0f }; bool av = false;
+    const Vector3f d_lat(0.0f, tanf(radians(8.0f)), -1.0f);
+    const BodyAllocResult r = solve_body_wrench(
+        g, d_lat, 0.72f, 1.0f, 1.0f, 0.85f, Vector3f(), 0.20f, t2p, t2v, ap, av);
+    ASSERT_TRUE(r.ok);
+    for (uint8_t m = 0; m < 4; m++) {
+        EXPECT_LT(r.thrust[m], 0.85f);
+    }
+    EXPECT_FALSE(r.front_cmd_sat);
+}
+
 AP_GTEST_MAIN()
