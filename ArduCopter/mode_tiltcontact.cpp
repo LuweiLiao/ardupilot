@@ -400,7 +400,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     if (!_plan.active) {
         _plan.active = true;
         _plan.vel_t_ms = Rt * pos_control->get_vel_desired_NED_ms();
-        _plan.accel_t_mss = Rt * pos_control->get_accel_target_NED_mss();
+        // Initialize planner FF from desired accel (not total target), avoiding 2x horizontal trim kick on mode entry
+        _plan.accel_t_mss = Rt * pos_control->get_accel_desired_NED_mss();
         _plan.th_rad = th;
         _plan.psi_rad = psi;
         _plan.clamp_reported = false;

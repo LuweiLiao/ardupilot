@@ -568,7 +568,8 @@ void Copter::exit_mode(Mode *&old_flightmode,
             const Vector3p pos_act_m = pos_control->get_pos_estimate_NED_m();
             Vector3p pos_ned_m = pos_control->get_pos_desired_NED_m();
             Vector3f vel_ned = pos_control->get_vel_desired_NED_ms();
-            Vector3f accel_ned = pos_control->get_accel_target_NED_mss();
+            // Use desired FF accel (not total target) so steady wind/tether trim in velocity I is never double-counted
+            Vector3f accel_ned = pos_control->get_accel_desired_NED_mss();
             pos_ned_m.z = pos_act_m.z;
             vel_ned.z = 0.0f;
             accel_ned.z = 0.0f;

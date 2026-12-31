@@ -55,7 +55,8 @@ bool ModeTiltPos::init(bool ignore_checks)
         const Vector3p pos_act_m = pos_control->get_pos_estimate_NED_m();
         Vector3p pos_ned_m = pos_control->get_pos_desired_NED_m();
         Vector3f vel_ned = pos_control->get_vel_desired_NED_ms();
-        Vector3f accel_ned = pos_control->get_accel_target_NED_mss();
+        // Use desired FF accel (not total target) so steady wind/tether trim in velocity I is never double-counted
+        Vector3f accel_ned = pos_control->get_accel_desired_NED_mss();
         pos_ned_m.z = pos_act_m.z;
         vel_ned.z = 0.0f;
         accel_ned.z = 0.0f;
@@ -178,7 +179,8 @@ void ModeTiltPos::update_plan(float climb_rate_ms)
     if (!_plan.active) {
         _plan.active = true;
         _plan.vel_t_ms = Rt * pos_control->get_vel_desired_NED_ms();
-        _plan.accel_t_mss = Rt * pos_control->get_accel_target_NED_mss();
+        // Initialize planner FF from desired accel (not total target), avoiding 2x horizontal trim kick on mode entry
+        _plan.accel_t_mss = Rt * pos_control->get_accel_desired_NED_mss();
         _plan.th_rad = th;
         _plan.psi_rad = psi;
         _plan.clamp_reported = false;

@@ -425,6 +425,9 @@ public:
     // Returns target NED acceleration in m/s².
     const Vector3f& get_accel_target_NED_mss() const { return _accel_target_ned_mss; }
 
+    // Returns desired feedforward acceleration in NED frame in m/s^2 (excludes velocity PID/DOB trim).
+    const Vector3f& get_accel_desired_NED_mss() const { return _accel_desired_ned_mss; }
+
 
     /// Terrain
 
