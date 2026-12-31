@@ -40,6 +40,8 @@ private:
     static AP_VESC_CAN *_singleton;
     static constexpr uint8_t ESC_INDEX = 4;
     static constexpr uint32_t STATUS_TIMEOUT_MS = 500;
+    static constexpr uint32_t RPM_LOOP_FRESH_MS = 80;
+    static constexpr uint32_t STATUS5_FRESH_MS = 1000;
 
     AP_Int16 _id;
     AP_Int8 _reverse;
@@ -47,6 +49,10 @@ private:
     AP_Int16 _timeout_ms;
     AP_Int16 _rate_hz;
     AP_Int8 _pole_pairs;
+    AP_Float _rpm_kp;
+    AP_Float _rpm_scale;
+    AP_Float _rpm_boost_max;
+    AP_Float _rpm_volt_ref;
 
     const AP_MotorsTri_M22 *_motors;
     int16_t _can_id;
@@ -69,8 +75,13 @@ private:
     bool _have_status1;
     bool _have_status4;
     bool _have_status5;
+    uint32_t _status5_ms;
     int16_t _fet_temp_ddeg;
     int16_t _input_voltage_dv;
+    float _volt_filt_v;
+    bool _volt_filt_valid;
+    uint32_t _last_update_ms;
+    bool _rpm_loop_active;
 
     // M22 VESC diagnostic blackbox telemetry (DIAG1=0xE0, DIAG2=0xE1, DIAG3=0xE2, CRASH=0xE3)
     struct Diag1Sample {

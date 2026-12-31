@@ -1129,4 +1129,132 @@ TEST(M22Route2, T33_LowWTFloorProtectsLateralLean)
     EXPECT_FALSE(r.front_cmd_sat);
 }
 
+
+// T34: Rear VESC inner closed-loop RPM controller safety, voltage invariance, and lag reduction
+TEST(M22Route2, T34_VescInnerRpmLoop)
+{
+    VescRpmLoopInput in {};
+    in.max_duty = 0.72f;
+    in.kp = 1.4f;
+    in.rpm_scale = 21200.0f;
+    in.boost_max = 0.15f;
+    in.volt_ref = 21.5f;
+    in.bus_volt_filt = 21.5f;
+    in.rpm_fresh = true;
+    in.volt_fresh = true;
+
+    // 1) Zero duty_ff MUST output exact 0.0 even when prop is coasting at 5000 RPM
+    in.duty_ff = 0.0f;
+    in.signed_rpm = 5000.0f;
+    auto out = vesc_rpm_loop_duty(in);
+    EXPECT_FLOAT_EQ(out.duty_out, 0.0f);
+    EXPECT_FALSE(out.active);
+
+    // 2) Disabled (kp=0) passes through duty_ff untouched
+    in.duty_ff = 0.30f;
+    in.signed_rpm = 4000.0f;
+    in.kp = 0.0f;
+    out = vesc_rpm_loop_duty(in);
+    EXPECT_NEAR(out.duty_out, 0.30f, 1.0e-6f);
+    EXPECT_FALSE(out.active);
+
+    // 3) Stale STATUS1 or NaN fails closed to open-loop duty_ff
+    in.kp = 1.4f;
+    in.rpm_fresh = false;
+    out = vesc_rpm_loop_duty(in);
+    EXPECT_NEAR(out.duty_out, 0.30f, 1.0e-6f);
+    EXPECT_FALSE(out.active);
+    in.rpm_fresh = true;
+    in.signed_rpm = NAN;
+    out = vesc_rpm_loop_duty(in);
+    EXPECT_NEAR(out.duty_out, 0.30f, 1.0e-6f);
+    EXPECT_FALSE(out.active);
+
+    // 4) Low-duty taper: |duty_ff| <= 0.02 is pure open-loop (gentle startup)
+    in.duty_ff = 0.018f;
+    in.signed_rpm = 0.0f;
+    out = vesc_rpm_loop_duty(in);
+    EXPECT_NEAR(out.duty_out, 0.018f, 1.0e-6f);
+    EXPECT_FALSE(out.active);
+
+    // 5) Positive & negative tracking boost in correct direction and respect boost_max
+    in.duty_ff = 0.30f;
+    in.signed_rpm = 5000.0f; // lagging target 6360 RPM
+    out = vesc_rpm_loop_duty(in);
+    EXPECT_TRUE(out.active);
+    EXPECT_GT(out.duty_out, 0.30f);
+    EXPECT_NEAR(out.boost_applied, 1.4f * (0.30f - 5000.0f / 21200.0f), 1.0e-4f);
+
+    in.duty_ff = -0.25f;
+    in.signed_rpm = -3000.0f; // lagging reverse target -5300 RPM
+    out = vesc_rpm_loop_duty(in);
+    EXPECT_TRUE(out.active);
+    EXPECT_LT(out.duty_out, -0.25f);
+    EXPECT_LT(out.boost_applied, 0.0f);
+
+    // 6) High-speed sign reversal enforces tighter 0.08 regen guard cap
+    in.duty_ff = -0.15f;
+    in.signed_rpm = 5000.0f; // d_ff * rpm = -750 < -30
+    out = vesc_rpm_loop_duty(in);
+    EXPECT_TRUE(out.active);
+    EXPECT_NEAR(out.boost_applied, -0.08f, 1.0e-5f);
+    EXPECT_NEAR(out.duty_out, -0.23f, 1.0e-5f);
+
+    // 7) Voltage normalization: V * duty_out invariant across 21.5 V vs 25.0 V
+    in.duty_ff = 0.30f;
+    in.signed_rpm = 5500.0f;
+    in.bus_volt_filt = 21.5f;
+    const auto out21 = vesc_rpm_loop_duty(in);
+    in.bus_volt_filt = 25.0f;
+    const auto out25 = vesc_rpm_loop_duty(in);
+    EXPECT_NEAR(21.5f * out21.duty_out, 25.0f * out25.duty_out, 1.0e-4f);
+
+    // 8) Closed-loop lag reduction on real 104 ms + 18 ms VESC step (0.27 -> 0.33): tau63 < 65 ms
+    auto sim_tau63_ms = [&](float kp_test) -> float {
+        const float dt = 0.001f;
+        float krpm = 5.75f, d_meas = 0.27f, i_filt = 4.95f, d_tx = 0.27f;
+        float rpm_meas = krpm * 1000.0f;
+        VescRpmLoopInput li = in;
+        li.kp = kp_test;
+        li.bus_volt_filt = 21.1f;
+        // Settle 0.4 s at d_ff = 0.27
+        for (int k = 0; k < 400; k++) {
+            if (k % 20 == 0) { rpm_meas = krpm * 1000.0f; }
+            if (k % 10 == 0) {
+                li.duty_ff = 0.27f; li.signed_rpm = rpm_meas;
+                d_tx = vesc_rpm_loop_duty(li).duty_out;
+            }
+            d_meas += (dt / 0.018f) * (d_tx - d_meas);
+            const float i_raw = constrain_float((21.1f * d_meas - (0.7573f * krpm + 0.268f)) / 0.2122f, -30.0f, 35.0f);
+            i_filt += (dt / 0.012f) * (i_raw - i_filt);
+            krpm += ((i_filt - (0.1472f * krpm * krpm + 0.078f)) / 0.50f) * dt;
+        }
+        const float r0 = krpm * 1000.0f;
+        float r_hist[800];
+        for (int k = 0; k < 800; k++) {
+            if (k % 20 == 0) { rpm_meas = krpm * 1000.0f; }
+            if (k % 10 == 0) {
+                li.duty_ff = 0.33f; li.signed_rpm = rpm_meas;
+                d_tx = vesc_rpm_loop_duty(li).duty_out;
+            }
+            d_meas += (dt / 0.018f) * (d_tx - d_meas);
+            const float i_raw = constrain_float((21.1f * d_meas - (0.7573f * krpm + 0.268f)) / 0.2122f, -30.0f, 35.0f);
+            i_filt += (dt / 0.012f) * (i_raw - i_filt);
+            krpm += ((i_filt - (0.1472f * krpm * krpm + 0.078f)) / 0.50f) * dt;
+            r_hist[k] = krpm * 1000.0f;
+        }
+        const float r_ss = r_hist[799];
+        const float target = r0 + 0.632f * (r_ss - r0);
+        for (int k = 0; k < 800; k++) {
+            if (r_hist[k] >= target) { return float(k); }
+        }
+        return 800.0f;
+    };
+    const float tau_ol = sim_tau63_ms(0.0f);
+    const float tau_cl = sim_tau63_ms(1.4f);
+    EXPECT_GT(tau_ol, 100.0f);
+    EXPECT_LT(tau_cl, 62.0f);
+    EXPECT_LT(tau_cl, 0.55f * tau_ol);
+}
+
 AP_GTEST_MAIN()

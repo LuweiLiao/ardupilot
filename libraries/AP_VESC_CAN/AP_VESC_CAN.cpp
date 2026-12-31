@@ -6,6 +6,7 @@
 #include <AP_LKJoint/AP_LKJoint.h>
 #include <AP_Logger/AP_Logger.h>
 #include <AP_Math/AP_Math.h>
+#include <AP_Math/m22_route2_math.h>
 #include <AP_Motors/AP_MotorsTri_M22.h>
 #include <GCS_MAVLink/GCS.h>
 #include <SRV_Channel/SRV_Channel.h>
@@ -121,6 +122,35 @@ const AP_Param::GroupInfo AP_VESC_CAN::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("POLES", 6, AP_VESC_CAN, _pole_pairs, 7),
 
+    // @Param: RPM_KP
+    // @DisplayName: Rear VESC inner RPM loop proportional gain
+    // @Description: Proportional gain for closed-loop rear rotor RPM tracking inside AP_VESC_CAN. 0 disables inner loop (pure open-loop SET_DUTY).
+    // @Range: 0.0 2.5
+    // @User: Advanced
+    AP_GROUPINFO("RPM_KP", 7, AP_VESC_CAN, _rpm_kp, 0.0f),
+
+    // @Param: RPM_SC
+    // @DisplayName: Rear VESC target RPM at unit duty
+    // @Description: Target mechanical RPM corresponding to unit feedforward duty (rpm_des = duty_ff * VESC_RPM_SC).
+    // @Range: 5000 60000
+    // @User: Advanced
+    AP_GROUPINFO("RPM_SC", 8, AP_VESC_CAN, _rpm_scale, 21200.0f),
+
+    // @Param: RPM_BMAX
+    // @DisplayName: Rear VESC inner RPM loop max duty boost
+    // @Description: Maximum absolute duty boost added by the inner RPM loop to cap dynamic current surges.
+    // @Range: 0.0 0.30
+    // @User: Advanced
+    AP_GROUPINFO("RPM_BMAX", 9, AP_VESC_CAN, _rpm_boost_max, 0.15f),
+
+    // @Param: RPM_VREF
+    // @DisplayName: Rear VESC inner RPM loop reference bus voltage
+    // @Description: Nominal bus voltage (V) at which open-loop unit duty produces VESC_RPM_SC. Set 0 to disable bus-voltage gain normalization.
+    // @Units: V
+    // @Range: 0.0 60.0
+    // @User: Advanced
+    AP_GROUPINFO("RPM_VREF", 10, AP_VESC_CAN, _rpm_volt_ref, 21.5f),
+
     AP_GROUPEND
 };
 
@@ -154,36 +184,86 @@ void AP_VESC_CAN::update()
     const int16_t pwm_min = _motors != nullptr ? _motors->get_pwm_output_min() : 1000;
     const int16_t pwm_max = _motors != nullptr ? _motors->get_pwm_output_max() : 2000;
     const int16_t mid = (int32_t(pwm_min) + pwm_max) / 2;
-    float duty = 0.0f;
+    const float limit = constrain_float(_max_duty.get(), 0.05f, 0.95f);
+    const bool motor_test_active = (_motors != nullptr &&
+                                    _motors->get_spool_state() == AP_Motors::SpoolState::SHUT_DOWN &&
+                                    int32_t(pwm) > mid && _motors->rear_motor_test_active(pwm));
+    float duty_ff = 0.0f;
     if (output_allowed() && assigned && has_pwm && _motors != nullptr &&
         _motors->rear_reversible() && _motors->get_interlock() &&
         pwm_min < mid && mid < pwm_max && int32_t(pwm) >= pwm_min && int32_t(pwm) <= pwm_max &&
-        (_motors->get_spool_state() != AP_Motors::SpoolState::SHUT_DOWN ||
-         (int32_t(pwm) > mid && _motors->rear_motor_test_active(pwm)))) {
+        (_motors->get_spool_state() != AP_Motors::SpoolState::SHUT_DOWN || motor_test_active)) {
         const int16_t delta = int16_t(pwm) - mid;
         if (abs(delta) >= 3) {
             const float half_range = delta > 0 ? pwm_max - mid : mid - pwm_min;
-            const float limit = constrain_float(_max_duty.get(), 0.05f, 0.95f);
             const float direction = _reverse.get() != 0 ? -1.0f : 1.0f;
             const float norm = constrain_float(float(delta) / half_range, -1.0f, 1.0f);
-            duty = constrain_float(direction * limit * norm, -limit, limit);
+            duty_ff = constrain_float(direction * limit * norm, -limit, limit);
         }
     }
 
     uint32_t now_ms;
     bool online;
     uint32_t status1_ms;
+    float signed_rpm;
     int16_t current_da;
     int16_t duty_milli;
+    bool have_status5;
+    uint32_t status5_ms;
+    float volt_raw_v;
+    bool diag1_fault;
     {
         WITH_SEMAPHORE(_sem);
         now_ms = AP_HAL::millis();
-        _cmd_update_ms = now_ms;
-        _cmd_duty = duty;
         online = status1_fresh(now_ms);
         status1_ms = _status1_ms;
+        signed_rpm = _status1_signed_rpm;
         current_da = _status1_current_da;
         duty_milli = _status1_duty_milli;
+        have_status5 = _have_status5;
+        status5_ms = _status5_ms;
+        volt_raw_v = _input_voltage_dv * 0.1f;
+        diag1_fault = _have_diag1 && (now_ms - _diag1_ms <= STATUS_TIMEOUT_MS) && (_diag1_fault_now != 0);
+    }
+
+    // Smooth bus voltage LPF (tau = 0.20 s) so 0.1 V STATUS5 quantization never injects duty ripple.
+    const float dt_s = (_last_update_ms != 0U) ? constrain_float((now_ms - _last_update_ms) * 1.0e-3f, 0.0f, 0.05f) : 0.0025f;
+    _last_update_ms = now_ms;
+    const bool volt_fresh = have_status5 && (now_ms - status5_ms <= STATUS5_FRESH_MS) &&
+                            (volt_raw_v >= 12.0f) && (volt_raw_v <= 35.0f);
+    if (volt_fresh) {
+        if (!_volt_filt_valid) {
+            _volt_filt_v = volt_raw_v;
+            _volt_filt_valid = true;
+        } else {
+            const float a_v = dt_s / (0.20f + dt_s);
+            _volt_filt_v += a_v * (volt_raw_v - _volt_filt_v);
+        }
+    } else if (_volt_filt_valid && (now_ms - status5_ms > STATUS5_FRESH_MS)) {
+        _volt_filt_valid = false;
+    }
+
+    const bool rpm_fresh = online && (now_ms - status1_ms <= RPM_LOOP_FRESH_MS) &&
+                           !diag1_fault && !_reported_output_fault && !motor_test_active;
+    M22Route2::VescRpmLoopInput rpm_in {};
+    rpm_in.duty_ff = duty_ff;
+    rpm_in.signed_rpm = signed_rpm;
+    rpm_in.bus_volt_filt = _volt_filt_v;
+    rpm_in.max_duty = limit;
+    rpm_in.kp = _rpm_kp.get();
+    rpm_in.rpm_scale = _rpm_scale.get();
+    rpm_in.boost_max = _rpm_boost_max.get();
+    rpm_in.volt_ref = _rpm_volt_ref.get();
+    rpm_in.rpm_fresh = rpm_fresh;
+    rpm_in.volt_fresh = _volt_filt_valid;
+    const M22Route2::VescRpmLoopOutput rpm_out = M22Route2::vesc_rpm_loop_duty(rpm_in);
+    const float duty = rpm_out.duty_out;
+    _rpm_loop_active = rpm_out.active;
+
+    {
+        WITH_SEMAPHORE(_sem);
+        _cmd_update_ms = now_ms;
+        _cmd_duty = duty;
     }
     const bool sample_fresh = online && (now_ms - status1_ms <= STATUS1_FRESH_MS);
 
@@ -236,7 +316,7 @@ void AP_VESC_CAN::update()
     }
 
 #if HAL_LOGGING_ENABLED
-    if (now_ms - _last_log_ms >= 50U) {
+    if (now_ms - _last_log_ms >= 20U) {
         _last_log_ms = now_ms;
         float s_rpm = 0.0f;
         float m_duty = 0.0f;
@@ -257,6 +337,7 @@ void AP_VESC_CAN::update()
             const bool diag1_fresh = _have_diag1 && (now_ms - _diag1_ms <= STATUS_TIMEOUT_MS);
             if (diag1_fresh && _diag1_fault_now != 0) { st_flags |= (1U << 3); }
             if (diag1_fresh && (_diag1_status_drv & 0x8000U) != 0U) { st_flags |= (1U << 4); }
+            if (_rpm_loop_active) { st_flags |= (1U << 5); }
         }
         // @LoggerMessage: M22V
         // @Description: M22 rear VESC CAN telemetry with signed RPM
@@ -267,7 +348,7 @@ void AP_VESC_CAN::update()
         // @Field: Curr: Motor current from STATUS1 (A)
         // @Field: Temp: FET temperature (degC)
         // @Field: Volt: Input voltage (V)
-        // @Field: St: Bitmask: bit0=online, bit1=status1_fresh, bit2=output_fault, bit3=vesc_fault, bit4=last_gasp
+        // @Field: St: Bitmask: bit0=online, bit1=status1_fresh, bit2=output_fault, bit3=vesc_fault, bit4=last_gasp, bit5=rpm_loop_active
         AP::logger().WriteStreaming("M22V", "TimeUS,RPM,CDty,MDty,Curr,Temp,Volt,St", "QffffffB",
                                     AP_HAL::micros64(), s_rpm, duty, m_duty, curr_a, temp_c, volt_v, st_flags);
     }
@@ -517,6 +598,7 @@ void AP_VESC_CAN::handle_frame(const AP_HAL::CANFrame &frame)
         {
             WITH_SEMAPHORE(_sem);
             _input_voltage_dv = voltage;
+            _status5_ms = AP_HAL::millis();
             _have_status5 = true;
         }
 #if HAL_WITH_ESC_TELEM
@@ -714,6 +796,14 @@ bool AP_VESC_CAN::pre_arm_check(char *fail_msg, uint8_t fail_msg_len) const
         reason = "Motor5 not assigned";
     } else if (_motors == nullptr || !_motors->rear_reversible()) {
         reason = "M22 MOT_REAR_REV required";
+    } else if (_rpm_kp.get() < 0.0f || _rpm_kp.get() > 2.5f) {
+        reason = "invalid VESC_RPM_KP (0..2.5)";
+    } else if (_rpm_kp.get() > 0.0f && (_rpm_scale.get() < 5000.0f || _rpm_scale.get() > 60000.0f)) {
+        reason = "invalid VESC_RPM_SC (5000..60000)";
+    } else if (_rpm_boost_max.get() < 0.0f || _rpm_boost_max.get() > 0.30f) {
+        reason = "invalid VESC_RPM_BMAX (0..0.30)";
+    } else if (_rpm_volt_ref.get() < 0.0f || (_rpm_volt_ref.get() > 0.0f && (_rpm_volt_ref.get() < 10.0f || _rpm_volt_ref.get() > 60.0f))) {
+        reason = "invalid VESC_RPM_VREF (0 or 10..60)";
     } else {
         WITH_SEMAPHORE(_sem);
         if (!status1_fresh(AP_HAL::millis())) {

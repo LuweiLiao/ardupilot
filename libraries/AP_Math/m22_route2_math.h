@@ -1329,4 +1329,90 @@ inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out =
     return true;
 }
 
+
+// ============================================================================
+// Inner closed-loop RPM controller for M22 rear VESC (CAN SET_DUTY)
+// ============================================================================
+// Reduces effective rear-motor electromechanical lag from ~122 ms open-loop
+// duty drive down to ~50-58 ms while normalizing thrust gain against bus
+// voltage sag (19.5..25.0 V). Pure deterministic helper for unit-testability.
+struct VescRpmLoopInput {
+    float duty_ff;          // Open-loop signed duty command [-max_duty, +max_duty]
+    float signed_rpm;       // Measured signed mechanical RPM from VESC STATUS1
+    float bus_volt_filt;    // Filtered bus voltage (V) from VESC STATUS5
+    float max_duty;         // Constrained duty ceiling [0.05, 0.95]
+    float kp;               // VESC_RPM_KP [0.0, 2.5]; <=0 disables closed loop
+    float rpm_scale;        // VESC_RPM_SC [5000, 60000]; target RPM at unit duty_ff
+    float boost_max;        // VESC_RPM_BMAX [0.0, 0.30]; abs duty boost cap
+    float volt_ref;         // VESC_RPM_VREF [0.0, 60.0]; <=0 disables voltage norm
+    bool rpm_fresh;         // STATUS1 fresh & healthy (no active VESC/output fault)
+    bool volt_fresh;        // STATUS5 fresh & valid voltage
+};
+
+struct VescRpmLoopOutput {
+    float duty_out;         // Final signed duty commanded to VESC [-max_duty, +max_duty]
+    float boost_applied;    // Dynamic RPM feedback boost component
+    float v_scale;          // Effective voltage normalization multiplier
+    bool active;            // True when inner RPM feedback loop was active
+};
+
+inline VescRpmLoopOutput vesc_rpm_loop_duty(const VescRpmLoopInput &in)
+{
+    VescRpmLoopOutput out {};
+    out.v_scale = 1.0f;
+
+    const float limit = constrain_float(std::isfinite(in.max_duty) ? in.max_duty : 0.72f, 0.05f, 0.95f);
+    if (!std::isfinite(in.duty_ff)) {
+        return out;
+    }
+    const float d_ff = constrain_float(in.duty_ff, -limit, limit);
+
+    // Zero command (disarmed / idle deadband): never actively brake a coasting prop.
+    if (fabsf(d_ff) < 1.0e-5f) {
+        return out;
+    }
+
+    // Open-loop fallback when disabled, misconfigured, stale, or non-finite.
+    if (!in.rpm_fresh || !std::isfinite(in.signed_rpm) ||
+        !std::isfinite(in.kp) || in.kp <= 0.0f ||
+        !std::isfinite(in.rpm_scale) || in.rpm_scale < 5000.0f || in.rpm_scale > 60000.0f) {
+        out.duty_out = d_ff;
+        return out;
+    }
+
+    // Smooth low-duty taper: pure open-loop below |d_ff|=0.02 (gentle spin-up from rest),
+    // full closed-loop authority by |d_ff|=0.06 (~1250 RPM, covering all flying regimes).
+    const float alpha = constrain_float((fabsf(d_ff) - 0.02f) / 0.04f, 0.0f, 1.0f);
+    if (alpha <= 0.0f) {
+        out.duty_out = d_ff;
+        return out;
+    }
+
+    // Bus-voltage normalization keeps steady RPM and loop gain invariant across 19.5..25.0 V.
+    float v_scale = 1.0f;
+    if (in.volt_fresh && std::isfinite(in.volt_ref) && in.volt_ref >= 10.0f && in.volt_ref <= 60.0f &&
+        std::isfinite(in.bus_volt_filt) && in.bus_volt_filt >= 12.0f && in.bus_volt_filt <= 35.0f) {
+        v_scale = constrain_float(in.volt_ref / in.bus_volt_filt, 0.75f, 1.25f);
+    }
+    const float v_scale_eff = 1.0f + alpha * (v_scale - 1.0f);
+    const float d_nom = d_ff * v_scale_eff;
+
+    const float kp_use = constrain_float(in.kp, 0.0f, 2.5f);
+    const float bmax_use = std::isfinite(in.boost_max) ? constrain_float(in.boost_max, 0.0f, 0.30f) : 0.0f;
+
+    // Limit regenerative braking surge during high-speed sign reversal (protects tethered DC bus).
+    const bool high_speed_reversal = (d_ff * in.signed_rpm) < -30.0f;
+    const float b_lim = high_speed_reversal ? MIN(bmax_use, 0.08f) : bmax_use;
+
+    const float rpm_norm = in.signed_rpm / in.rpm_scale;
+    const float err_duty = d_ff - rpm_norm;
+    const float boost = constrain_float(alpha * kp_use * v_scale_eff * err_duty, -b_lim, b_lim);
+
+    out.duty_out = constrain_float(d_nom + boost, -limit, limit);
+    out.boost_applied = boost;
+    out.v_scale = v_scale_eff;
+    out.active = true;
+    return out;
+}
+
 }  // namespace M22Route2
