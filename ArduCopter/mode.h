@@ -2091,8 +2091,11 @@ private:
         uint8_t touch_samples;
         uint32_t engage_ms;
         uint32_t loss_ms;
+        uint32_t over_ms;
         uint32_t detach_clear_ms;
         uint32_t lost_clear_ms;
+        Vector3p lost_retract_origin_ned;
+        uint32_t lost_retract_start_ms;
         uint32_t sensor_ok_ms;
         uint32_t warn_overload_ms;
         uint32_t gcs_ms;

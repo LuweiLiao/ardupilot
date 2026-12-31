@@ -239,8 +239,11 @@ void ModeTiltContact::reset_contact_state()
     _cnt.touch_samples = 0;
     _cnt.engage_ms = 0;
     _cnt.loss_ms = 0;
+    _cnt.over_ms = 0;
     _cnt.detach_clear_ms = 0;
     _cnt.lost_clear_ms = 0;
+    _cnt.lost_retract_origin_ned.zero();
+    _cnt.lost_retract_start_ms = 0;
     _cnt.sensor_ok_ms = 0;
     _cnt.overload = false;
     _cnt.lead_clamped = false;
@@ -293,6 +296,8 @@ void ModeTiltContact::exit()
     copter.m22_safety_shield.clear_contact_live_state();
     stop_plan();
     reset_contact_state();
+    gcs().send_named_float("CntFdes", 0.0f);
+    gcs().send_named_float("CntSt", -1.0f);
 }
 
 void ModeTiltContact::stop_plan()
@@ -546,6 +551,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     _cnt.overload = false;
     _cnt.lead_clamped = false;
     bool detach_retract_cmd = false;
+    bool lost_retract_cmd = false;
 
     switch (_cnt.state) {
 
@@ -553,6 +559,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.f_des = 0.0f;
         _cnt.f_ff = 0.0f;
         _cnt.v_adm = 0.0f;
+        _cnt.over_ms = 0;
+        _cnt.lost_retract_start_ms = 0;
         if (negative_pitch_blocked && (pitch_fwd > 0.05f || (sensor_ok && f_raw_comp >= f_touch))) {
             if (now_ms - warn_neg_pit_ms >= 1000U) {
                 warn_neg_pit_ms = now_ms;
@@ -580,6 +588,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                 _cnt.f_des = constrain_float(_cnt.f_filt, f_min, f_max);
                 _cnt.engage_ms = MAX(now_ms, 1U);
                 _cnt.loss_ms = 0;
+                _cnt.over_ms = 0;
                 _cnt.touch_ms = 0;
                 _cnt.touch_samples = 0;
                 gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: engaged (%.1fN)", (double)f_raw_comp);
@@ -606,39 +615,70 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             break;
         }
 
-        // Loss-of-contact guard: surface slipped or vanished while actively commanding push force
-        if (_cnt.f_des >= f_touch && f_raw_comp < f_loss) {
-            if (_cnt.loss_ms == 0) {
-                _cnt.loss_ms = MAX(now_ms, 1U);
+        // Loss-of-contact guard: surface slipped or vanished while actively commanding push force.
+        // During the first 600 ms after touchdown, enforce at least 350 ms debounce so a single
+        // elastic impact bounce does not prematurely deadlock the operator in LOST_HOLD.
+        {
+            const bool settling = (_cnt.engage_ms != 0 && int32_t(now_ms - _cnt.engage_ms) < 600);
+            const uint32_t eff_loss_ms = settling ? MAX(loss_ms_cfg, 350U) : loss_ms_cfg;
+            if (_cnt.f_des >= f_touch && f_raw_comp < f_loss) {
+                if (_cnt.loss_ms == 0) {
+                    _cnt.loss_ms = MAX(now_ms, 1U);
+                }
+                if (int32_t(now_ms - _cnt.loss_ms) >= (int32_t)eff_loss_ms) {
+                    snap_axial_target();
+                    _cnt.state = ContactState::LOST_HOLD;
+                    _cnt.f_des = 0.0f;
+                    _cnt.f_ff = 0.0f;
+                    _cnt.lost_clear_ms = 0;
+                    _cnt.lost_retract_start_ms = 0;
+                    _cnt.loss_ms = 0;
+                    _cnt.over_ms = 0;
+                    gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: lost! Center pitch stick");
+                    break;
+                }
+            } else {
+                _cnt.loss_ms = 0;
             }
-            if (int32_t(now_ms - _cnt.loss_ms) >= (int32_t)loss_ms_cfg) {
+        }
+
+        // Two-tier overload guard:
+        //   1. Instant hardware protection: zero feedforward immediately and actively yield backward
+        //      (unlocking full -lead_max range) on ANY peak > f_over.
+        //   2. Anti-deadlock: a brief (<200 ms) touchdown impact spike yields smoothly and resumes
+        //      force control without deadlocking; only sustained overload (>=200 ms) or extreme
+        //      hard impact (>1.5 * f_over) latches into LOST_HOLD.
+        if (f_raw_comp > f_over) {
+            _cnt.overload = true;
+            _cnt.f_ff = 0.0f;
+            if (_cnt.over_ms == 0) {
+                _cnt.over_ms = MAX(now_ms, 1U);
+            }
+            const bool extreme_over = (f_raw_comp > 1.5f * f_over);
+            const bool sustained_over = (int32_t(now_ms - _cnt.over_ms) >= 200);
+            if (extreme_over || sustained_over) {
                 snap_axial_target();
                 _cnt.state = ContactState::LOST_HOLD;
                 _cnt.f_des = 0.0f;
                 _cnt.f_ff = 0.0f;
                 _cnt.lost_clear_ms = 0;
+                _cnt.lost_retract_start_ms = 0;
                 _cnt.loss_ms = 0;
-                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: lost! Center pitch stick");
-                break;
-            }
-        } else {
-            _cnt.loss_ms = 0;
-        }
-
-        // Overload guard: latch into LOST_HOLD so forward push stays blocked until stick is centered
-        if (f_raw_comp > f_over) {
-            snap_axial_target();
-            _cnt.state = ContactState::LOST_HOLD;
-            _cnt.overload = true;
-            _cnt.f_des = 0.0f;
-            _cnt.f_ff = 0.0f;
-            _cnt.lost_clear_ms = 0;
-            _cnt.loss_ms = 0;
-            if (int32_t(now_ms - _cnt.warn_overload_ms) >= 1000) {
+                _cnt.over_ms = 0;
                 _cnt.warn_overload_ms = now_ms;
                 gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: overload %.1fN! Center stick", (double)f_raw_comp);
+                break;
             }
+            if (int32_t(now_ms - _cnt.warn_overload_ms) >= 1000) {
+                _cnt.warn_overload_ms = now_ms;
+                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: peak %.1fN yielding", (double)f_raw_comp);
+            }
+            const float f_err = -_cnt.f_filt;
+            const float a_adm = (f_err - adm_d * _cnt.v_adm) / adm_m;
+            _cnt.v_adm = constrain_float(_cnt.v_adm + a_adm * dt, -v_adm_max, 0.0f);
             break;
+        } else {
+            _cnt.over_ms = 0;
         }
 
         {
@@ -647,7 +687,10 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             const float df_max = f_slew * dt;
             _cnt.f_des += constrain_float(f_cmd - _cnt.f_des, -df_max, df_max);
             _cnt.f_des = constrain_float(_cnt.f_des, 0.0f, f_max);
-            _cnt.f_ff = ff_gain * _cnt.f_des;
+            // Smooth bumpless feedforward ramp (2*f_slew) so recovery from impact yield or initial engage never kicks the probe.
+            const float f_ff_tgt = ff_gain * _cnt.f_des;
+            const float dff_max = MAX(2.0f * f_slew, 16.0f) * dt;
+            _cnt.f_ff += constrain_float(f_ff_tgt - _cnt.f_ff, -dff_max, dff_max);
         }
 
         // 1D axial velocity-admittance along xT: M_v * dv/dt + D_v * v = F_des - F_filt
@@ -659,6 +702,14 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             // backward (unless overloaded), letting the passive skyhook damper settle contact without bounce.
             if (!_cnt.overload && _cnt.engage_ms != 0 && int32_t(now_ms - _cnt.engage_ms) < 300) {
                 _cnt.v_adm = MAX(_cnt.v_adm, 0.0f);
+            }
+            // Unilateral wall anti-recoil limit: in normal (non-overload) contact, stop driving
+            // virtual target further backward once lead_m reaches -1.5 cm, preventing a stored
+            // negative position spring from yanking the probe off the wall when easing the stick.
+            const float lead_back_soft = MIN(0.015f, 0.25f * lead_max);
+            const float cur_lead_now = (pos_ned_m - pos_act_m).tofloat() * xT;
+            if (!_cnt.overload && cur_lead_now <= -lead_back_soft && _cnt.v_adm < 0.0f) {
+                _cnt.v_adm = 0.0f;
             }
         }
         break;
@@ -742,23 +793,46 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.f_des = 0.0f;
         _cnt.f_ff = 0.0f;
         _cnt.v_adm = 0.0f;
+        _cnt.over_ms = 0;
         // REAUDIT-2 P0-1: Block re-arming APPROACH while pos_lost, negative pitch, shield fault
         // (guard_lost/hard_intrusion/estop), probe still loaded (prevents overload chatter),
         // or pilot pitch stick is still commanding forward push (> 0).
+        // Anti-deadlock: if the pilot centers or pulls back the pitch stick while the probe still
+        // bears residual wall load, apply a bounded gentle -xT micro-retract (<= 0.08 m, -0.08 m/s,
+        // <= 1.5 s) so centering the stick reliably unloads and clears LOST_HOLD without deadlock.
         if (!pos_lost && !negative_pitch_blocked &&
             !copter.m22_safety_shield.guard_fault_active(now_ms) &&
-            (!sensor_ok || f_raw_comp < f_loss) && pitch_fwd <= 0.0f) {
-            if (_cnt.lost_clear_ms == 0) {
-                _cnt.lost_clear_ms = MAX(now_ms, 1U);
-            }
-            if (int32_t(now_ms - _cnt.lost_clear_ms) >= 200) {
-                _cnt.state = ContactState::APPROACH;
-                _cnt.touch_ms = 0;
+            pitch_fwd <= 0.0f) {
+            if (!sensor_ok || f_raw_comp < f_loss) {
+                _cnt.lost_retract_start_ms = 0;
+                if (_cnt.lost_clear_ms == 0) {
+                    _cnt.lost_clear_ms = MAX(now_ms, 1U);
+                }
+                if (int32_t(now_ms - _cnt.lost_clear_ms) >= 200) {
+                    _cnt.state = ContactState::APPROACH;
+                    _cnt.touch_ms = 0;
+                    _cnt.lost_clear_ms = 0;
+                    gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: ready");
+                }
+            } else {
                 _cnt.lost_clear_ms = 0;
-                gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: ready");
+                if (ekf_reset_occurred) {
+                    _cnt.lost_retract_start_ms = 0;
+                } else {
+                    if (_cnt.lost_retract_start_ms == 0) {
+                        _cnt.lost_retract_origin_ned = pos_act_m;
+                        _cnt.lost_retract_start_ms = MAX(now_ms, 1U);
+                    }
+                    const float retracted_m = -((pos_act_m - _cnt.lost_retract_origin_ned).tofloat() * xT);
+                    const bool timed_out = int32_t(now_ms - _cnt.lost_retract_start_ms) >= 1500;
+                    if (!timed_out && retracted_m < 0.08f) {
+                        lost_retract_cmd = true;
+                    }
+                }
             }
         } else {
             _cnt.lost_clear_ms = 0;
+            _cnt.lost_retract_start_ms = 0;
         }
         break;
 
@@ -802,9 +876,9 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                     v_x_cmd = 0.0f;
                 } else {
                     float app_scale = 1.0f;
-                    // Pre-contact cushion during debounce so the probe settles without bouncing
-                    if (sensor_ok && f_raw_comp > 0.5f * f_touch) {
-                        app_scale = constrain_float((f_touch - f_raw_comp) / MAX(0.5f * f_touch, 0.05f), 0.25f, 1.0f);
+                    // Pre-contact cushion during approach so the probe kisses the surface softly without overshoot
+                    if (sensor_ok && f_raw_comp > 0.30f * f_touch) {
+                        app_scale = constrain_float((f_touch - f_raw_comp) / MAX(0.70f * f_touch, 0.05f), 0.20f, 1.0f);
                     }
                     v_x_cmd = pitch_fwd * v_app * app_scale;
                 }
@@ -816,6 +890,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             v_x_cmd = MIN(pitch_fwd, 0.0f) * (2.0f * v_app);
             if (detach_retract_cmd) {
                 v_x_cmd = MIN(v_x_cmd, -0.15f);
+            } else if (lost_retract_cmd) {
+                v_x_cmd = MIN(v_x_cmd, -0.08f);
             }
         }
     }
@@ -994,6 +1070,16 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             _cnt.lead_clamped = true;
         }
     }
+    // Anti-windup in LOST_HOLD / FAULT_HOLD: if the probe still touches the surface while
+    // held (not unloading), never allow virtual target lead > 0 inside the wall and keep
+    // horizontal/vertical velocity integrators frozen so force cannot wind up uncontrollably.
+    const bool probe_loaded_in_hold = (_cnt.state == ContactState::LOST_HOLD || _cnt.state == ContactState::FAULT_HOLD) &&
+                                      sensor_ok && (_cnt.f_filt >= f_loss || f_raw_comp >= f_loss);
+    if (probe_loaded_in_hold && !is_unloading_final && lead_m > 0.0f) {
+        pos_ned_m -= (xT * lead_m).topostype();
+        lead_m = 0.0f;
+    }
+
     _cnt.lead_m = lead_m;
     copter.m22_safety_shield.note_contact_live_state(
         tilt_locked(), is_unloading_final, (_cnt.state == ContactState::FAULT_HOLD), _cnt.f_des, lead_m);
@@ -1005,8 +1091,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     // the observer never mistakes wall reaction force for wind!
     const float f_eso = (sensor_ok && _cnt.f_filt > 0.10f) ? constrain_float(_cnt.f_filt, 0.0f, f_over) : 0.0f;
     const Vector2f accel_ff_eso_ne = accel_drag_ne + xT.xy() * (f_eso / mass);
-    const bool freeze_ne_i = contact_or_unloading;
-    const bool freeze_d_i = contact_or_unloading && (fabsf(sth) > 0.05f);
+    const bool freeze_ne_i = contact_or_unloading || probe_loaded_in_hold;
+    const bool freeze_d_i = freeze_ne_i && (fabsf(sth) > 0.05f);
 
     if (!copter.ap.land_complete_maybe) {
         pos_control->NE_set_disturbance_rejection(copter._tritilt.bf_vp, copter._tritilt.bf_vi,
@@ -1016,10 +1102,11 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     }
     pos_control->NE_update_controller();
 
-    // 5 Hz GCS desired contact force telemetry for live plotting alongside ForceN
+    // 5 Hz GCS contact telemetry: desired force (CntFdes) + FSM state (CntSt: 0=APPR,1=CONT,2=DET,3=LOST,4=FAULT)
     if (int32_t(now_ms - _cnt.gcs_ms) >= 200) {
         _cnt.gcs_ms = now_ms;
         gcs().send_named_float("CntFdes", _cnt.f_des);
+        gcs().send_named_float("CntSt", (float)(uint8_t)_cnt.state);
     }
 
 #if HAL_LOGGING_ENABLED
