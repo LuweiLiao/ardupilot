@@ -196,9 +196,6 @@ const char *ModeTiltContact::unavailable_reason() const
     if (!copter.force_sensor.healthy() || !copter.force_sensor.weight_fresh(250U)) {
         return "M22: TiltContact needs online force sensor";
     }
-    if (copter._tritilt.pitch_off_deg < -5.0f) {
-        return "M22: TiltContact forbids negative pitch (< -5 deg)";
-    }
     return nullptr;
 }
 
@@ -490,20 +487,17 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: %s - ramped unload", reason);
     };
 
-    const bool negative_pitch_blocked = (copter._tritilt.pitch_off_deg < -5.0f);
-    static uint32_t warn_neg_pit_ms = 0U;
-
     // Track-2 P1-A3 / AGY Redline #11: tightened 250 ms LIO2/I4 short timeout + DATA64 kFlagEstop/!kFlagImu2oo3Ok.
     // Localization-fault unload NEVER performs closed-loop -xT retract!
     const bool i4_estop = copter.m22_safety_shield.estop_or_i4_active(now_ms);
     const bool pos_lost = (!copter.ekf_has_relative_position() && !copter.ekf_has_absolute_position()) ||
                           copter.tritilt_lio2_active_lost(250U) || i4_estop;
-    if (_cnt.state == ContactState::CONTACT && (ekf_reset_occurred || pos_lost || negative_pitch_blocked)) {
+    if (_cnt.state == ContactState::CONTACT && (ekf_reset_occurred || pos_lost)) {
         if (ekf_reset_occurred) {
             snap_axial_target();
         }
         start_ramped_unload(false, true,
-                            ekf_reset_occurred ? "EKF reset" : (negative_pitch_blocked ? "neg pitch" : (i4_estop ? "I4 estop" : "pos lost")));
+                            ekf_reset_occurred ? "EKF reset" : (i4_estop ? "I4 estop" : "pos lost"));
     }
 
     // Guard 1: Force sensor fault / stale mid-flight -> FAULT_HOLD with smooth ramped unload (W1-D P1-3)
@@ -562,13 +556,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.v_adm = 0.0f;
         _cnt.over_ms = 0;
         _cnt.floor_detach_ms = 0;
-        if (negative_pitch_blocked && (pitch_fwd > 0.05f || (sensor_ok && f_raw_comp >= f_touch))) {
-            if (now_ms - warn_neg_pit_ms >= 1000U) {
-                warn_neg_pit_ms = now_ms;
-                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: negative pitch (< -5 deg) blocked");
-            }
-        }
-        if (!pos_lost && !negative_pitch_blocked &&
+        if (!pos_lost &&
             !copter.m22_safety_shield.guard_fault_active(now_ms) &&
             sensor_ok && f_raw_comp >= f_touch && pitch_fwd > 0.0f) {
             const uint32_t seq = copter.force_sensor.weight_seq();
@@ -844,11 +832,11 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.f_ff = 0.0f;
         _cnt.v_adm = 0.0f;
         _cnt.over_ms = 0;
-        // REAUDIT-2 P0-1 & P1-3: Block re-arming APPROACH while pos_lost, negative pitch, shield fault,
+        // REAUDIT-2 P0-1 & P1-3: Block re-arming APPROACH while pos_lost, shield fault,
         // probe still loaded, or forward stick (> 0). Never perform blind autonomous -xT retract in
         // LOST_HOLD without rear obstacle clearance; pilot pull-back is always permitted and prompts
         // clearly if residual load remains while stick is centered.
-        if (!pos_lost && !negative_pitch_blocked &&
+        if (!pos_lost &&
             !copter.m22_safety_shield.guard_fault_active(now_ms) &&
             pitch_fwd <= 0.05f) {
             if (!sensor_ok || f_raw_comp < f_loss) {
@@ -913,16 +901,12 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     if (!in_contact) {
         if (_cnt.state == ContactState::APPROACH) {
             if (pitch_fwd >= 0.0f) {
-                if (negative_pitch_blocked) {
-                    v_x_cmd = 0.0f;
-                } else {
-                    float app_scale = 1.0f;
-                    // Pre-contact cushion during approach so the probe kisses the surface softly without overshoot
-                    if (sensor_ok && f_raw_comp > 0.30f * f_touch) {
-                        app_scale = constrain_float((f_touch - f_raw_comp) / MAX(0.70f * f_touch, 0.05f), 0.20f, 1.0f);
-                    }
-                    v_x_cmd = pitch_fwd * v_app * app_scale;
+                float app_scale = 1.0f;
+                // Pre-contact cushion during approach so the probe kisses the surface softly without overshoot
+                if (sensor_ok && f_raw_comp > 0.30f * f_touch) {
+                    app_scale = constrain_float((f_touch - f_raw_comp) / MAX(0.70f * f_touch, 0.05f), 0.20f, 1.0f);
                 }
+                v_x_cmd = pitch_fwd * v_app * app_scale;
             } else {
                 v_x_cmd = pitch_fwd * (2.0f * v_app);
             }
@@ -1082,6 +1066,14 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         // Protect TTLT_BF_HMIN against downward contact feedforward (negative tilt)
         accel_cnt_ned.zero();
         _cnt.f_ff = 0.0f;
+    }
+    // Cap downward thrust-reduction feedforward at 0.35 g so negative-pitch contact
+    // (-5..-90 deg) always preserves >=65% hover lift margin and cannot approach spin-min.
+    constexpr float max_down_ff_mss = 0.35f * GRAVITY_MSS;
+    if (accel_cnt_ned.z > max_down_ff_mss) {
+        const float scale = max_down_ff_mss / accel_cnt_ned.z;
+        accel_cnt_ned *= scale;
+        _cnt.f_ff *= scale;
     }
     accel_ned.xy() += accel_cnt_ned.xy();
     ff_d_mss += accel_cnt_ned.z;
