@@ -2095,6 +2095,8 @@ private:
         uint32_t detach_clear_ms;
         uint32_t lost_clear_ms;
         uint32_t warn_lost_load_ms;
+        uint32_t warn_lost_stick_ms;
+        uint32_t floor_detach_ms;
         uint32_t sensor_ok_ms;
         uint32_t warn_overload_ms;
         uint32_t gcs_ms;
