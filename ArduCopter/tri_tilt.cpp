@@ -14,6 +14,36 @@ static void throttled_warn(uint32_t &last_ms, const char *msg)
     }
 }
 
+bool Copter::tritilt_request_align_goto(float target_deg, float rate_dps)
+{
+    if (!motors->armed() || ap.land_complete || !isfinite(target_deg) || !isfinite(rate_dps)) {
+        return false;
+    }
+    if (_tritilt.state != TriTiltState::State::IDLE &&
+        _tritilt.state != TriTiltState::State::HOLD &&
+        _tritilt.state != TriTiltState::State::GOTO_TARGET) {
+        return false;
+    }
+    const float max_pitch_off = MIN(MAX(0.0f, motors->get_tilt_max_deg()), TRITILT_PITCH_LIMIT_DEG);
+    _tritilt.cmd_value = constrain_float(target_deg, -max_pitch_off, max_pitch_off);
+    _tritilt.cmd_rate = constrain_float(rate_dps, 0.2f, MAX(_tritilt.rate_max.get(), 0.2f));
+    _tritilt.cmd_pending = true;
+    _tritilt.align_goto_active = true;
+    return true;
+}
+
+void Copter::tritilt_cancel_align_goto()
+{
+    if (!_tritilt.align_goto_active) {
+        return;
+    }
+    _tritilt.align_goto_active = false;
+    _tritilt.cmd_pending = false;
+    if (_tritilt.state == TriTiltState::State::GOTO_TARGET) {
+        _tritilt.state = TriTiltState::State::HOLD;
+    }
+}
+
 void Copter::tritilt_update_frame_latch()
 {
     // Only refresh frame mode while disarmed on the ground; locked once armed.
@@ -198,7 +228,11 @@ void Copter::tritilt_update()
     } else if (pitch_manual_active && _tritilt.pitch_stick_armed && return_zero_is_low) {
         if (_tritilt.state == State::GOTO_TARGET) {
             _tritilt.state = State::MANUAL;
+            _tritilt.align_goto_active = false;
         }
+    }
+    if (_tritilt.state != State::GOTO_TARGET && !_tritilt.cmd_pending) {
+        _tritilt.align_goto_active = false;
     }
 
     // Land, RTL and landings in other modes touch down on the gear, so return to level first. The descent is
@@ -481,6 +515,8 @@ void Copter::tritilt_update()
         pitch_off_deg += pitch_rate * dt;
         pitch_off_deg  = constrain_float(pitch_off_deg, min_pitch_off, max_pitch_off);
     }
+
+    _tritilt.last_pitch_rate_dps = pitch_rate;
 
     // -----------------------------------------------------------------------
     // Write to INS/compass (legacy) OR pass morph pitch to 6DoF body-frame controller

@@ -1475,7 +1475,11 @@ TEST(M22Route2, T35_ProbeTargetWirePackUnpackAndReject)
     EXPECT_EQ(offsetof(ProbeTargetWire, age_ms), 46U);
     EXPECT_EQ(offsetof(ProbeTargetWire, omega_n_cdegs), 48U);
     EXPECT_EQ(offsetof(ProbeTargetWire, old_ring_dbg), 50U);
-    EXPECT_EQ(offsetof(ProbeTargetWire, rsv), 54U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, k1_cinv_m), 54U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, k2_cinv_m), 56U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, cyl_off_y_mm), 58U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, cyl_off_z_mm), 60U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, ext_flags), 62U);
     EXPECT_EQ(offsetof(ProbeTargetWire, magic), 63U);
 
     // Byte-exact little-endian golden frame (independent of the struct definition)
@@ -2187,6 +2191,49 @@ TEST(M22Route2, T41_QSplitGateHysteresisAndSlew)
         EXPECT_FLOAT_EQ(r.beta_qsplit, 0.0f);
         EXPECT_FALSE(r.qsplit_gate_off);
     }
+}
+
+TEST(M22Route2, T42_ProbeTargetCurvPipeExtAndVerticalYaw)
+{
+    M22ShieldMath::ProbeTargetWire w {};
+    w.obs_stamp_ms = 123456;
+    w.seq = 10;
+    w.shield_seq = 99;
+    w.ver = M22ShieldMath::PROBE_TARGET_WIRE_VER;
+    w.cls = uint8_t(M22ShieldMath::ProbeTargetClass::CYLINDER);
+    w.flags = M22ShieldMath::PT_FLAG_VALID | M22ShieldMath::PT_FLAG_STABLE;
+    const Vector3f n = Vector3f(cosf(radians(15.0f)), sinf(radians(15.0f)), 0.0f);
+    w.n_frd_q14[0] = int16_t(lroundf(n.x * 16384.0f));
+    w.n_frd_q14[1] = int16_t(lroundf(n.y * 16384.0f));
+    w.n_frd_q14[2] = 0;
+    w.d_plane_cm = 45;
+    w.k1_cinv_m = 667;     // 6.67 m^-1 (R = 0.15 m)
+    w.k2_cinv_m = 2;       // 0.02 m^-1
+    w.cyl_off_y_mm = 50;   // +50 mm right
+    w.cyl_off_z_mm = -12;  // -12 mm up
+    w.ext_flags = M22ShieldMath::PT_EXT_CURV_VALID | M22ShieldMath::PT_EXT_CYL_OFF_VALID | M22ShieldMath::PT_EXT_CYL_ALLOW_YAW;
+    w.magic = M22ShieldMath::PROBE_TARGET_WIRE_MAGIC;
+
+    uint8_t raw[64];
+    memcpy(raw, &w, 64);
+    M22ShieldMath::UnpackedProbeTarget u {};
+    ASSERT_TRUE(M22ShieldMath::unpack_probe_target_wire(raw, u));
+    EXPECT_TRUE(u.curv_valid);
+    EXPECT_NEAR(u.k1_inv_m, 6.67f, 1e-3f);
+    EXPECT_NEAR(u.k2_inv_m, 0.02f, 1e-3f);
+    EXPECT_TRUE(u.cyl_off_valid);
+    EXPECT_NEAR(u.cyl_off_y_m, 0.050f, 1e-4f);
+    EXPECT_NEAR(u.cyl_off_z_m, -0.012f, 1e-4f);
+    EXPECT_TRUE(u.cyl_allow_yaw);
+
+    // Vertical pipe (cyl_allow_yaw=true) unlocks yaw alignment (+15 deg)
+    const auto d_vert = M22ShieldMath::compute_probe_align_delta(u.n_frd, 0.0f, 0.0f, 0.0f, u.cls, u.cyl_allow_yaw);
+    EXPECT_TRUE(d_vert.valid);
+    EXPECT_NEAR(degrees(d_vert.dpsi_rad), 15.0f, 0.05f);
+    // Horizontal pipe (cyl_allow_yaw=false) keeps yaw locked at 0
+    const auto d_horiz = M22ShieldMath::compute_probe_align_delta(u.n_frd, 0.0f, 0.0f, 0.0f, u.cls, false);
+    EXPECT_TRUE(d_horiz.valid);
+    EXPECT_NEAR(degrees(d_horiz.dpsi_rad), 0.0f, 1e-5f);
 }
 
 AP_GTEST_MAIN()

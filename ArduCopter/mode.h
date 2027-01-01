@@ -2068,6 +2068,12 @@ private:
     AP_Float _frz_max_s;      // TCNT_FRZ_MAX_S: max freeze duration before 5 s slow release
     AP_Float _yaw_fol;        // TCNT_YAW_FOL: contact yaw-target follow time constant (T2-3)
     AP_Int8  _det_2st;        // TCNT_DET_2ST: two-stage pilot detach (pitch snapshot relax + hold), REV-1 P1-4
+    AP_Int8  _auto_en;        // TCNT_AUTO_EN: 1 = pitch-stick triggered auto-approach & normal/curvature alignment
+    AP_Float _v_fast;         // TCNT_V_FAST: auto-approach feed speed > D_SLOW (m/s)
+    AP_Float _v_fine;         // TCNT_V_FINE: auto-approach fine feed speed <= D_SLOW (m/s)
+    AP_Float _d_slow;         // TCNT_D_SLOW: distance threshold to slow V_FAST -> V_FINE (m)
+    AP_Float _d_freeze;       // TCNT_D_FREEZE: final-dock attitude-freeze distance (m)
+    AP_Float _aln_rate;       // TCNT_ALN_RATE: max pitch/yaw normal-alignment rate (deg/s)
 
     struct {
         bool active;
@@ -2147,6 +2153,37 @@ private:
         float    guard_rate_f[3];     // low-passed deviation rate (rad/s)
         uint32_t guard_ms[3];
     } _cnt;
+
+    enum class AutoSubState : uint8_t {
+        STANDBY    = 0,
+        FEED_FAST  = 1,
+        ALIGNING   = 2,
+        FEED_FINE  = 3,
+        FINAL_DOCK = 4,
+        CONTACT    = 5,
+        DETACH     = 6,
+        HOLD_SAFE  = 7,
+    };
+
+    struct {
+        bool         latched;
+        bool         align_pause;
+        bool         dock_frozen;
+        bool         tgt_valid;
+        uint16_t     last_pt_seq;
+        AutoSubState sub;
+        Vector3p     start_pos_ned;
+        float        start_pitch_deg;
+        float        start_yaw_rad;
+        float        tgt_pitch_deg;
+        float        tgt_yaw_rad;
+        float        yaw_rate_rads;
+        float        pivot_vy_ms;
+        float        pivot_vz_ms;
+        float        center_vy_ms;
+        float        center_vz_ms;
+        uint32_t     warn_ms;
+    } _auto;
 
     // T2-1 approach-phase rate observer snapshot low-pass (tau 0.5 s)
     struct {

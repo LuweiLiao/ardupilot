@@ -114,6 +114,9 @@ struct TriTiltState {
     // P1-3: low-altitude HMIN tilt gate (Mode 29/30)
     uint32_t warn_hmin_tilt_ms{};
     bool     hmin_tilt_limited{};
+    // Internal Mode 30 normal-alignment GOTO state (zero MAVLink control path)
+    bool     align_goto_active{};
+    float    last_pitch_rate_dps{};
 
     // Boundary notification flags (fire once on entry)
     bool upper_limit_reported;

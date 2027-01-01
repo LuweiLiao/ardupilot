@@ -33,7 +33,34 @@ public:
     void note_companion_chan(mavlink_channel_t chan, uint32_t now_ms);
     bool handle_shield_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms);
     // DATA64 type = 223 (locked contract, Phase A): HUD + M22N log only, ZERO control output.
+    struct ProbeTargetAlignView {
+        bool     fresh;
+        bool     valid;           // fresh && PT_FLAG_VALID && delta.valid && within_35deg
+        bool     stable;          // PT_FLAG_STABLE
+        uint16_t seq;
+        uint8_t  cls;             // ProbeTargetClass
+        float    d_plane_m;
+        float    d_core_m;
+        float    r_patch_m;
+        float    sigma_deg;
+        float    dth_rad;         // pitch increment (nose up +)
+        float    dpsi_rad;        // yaw increment after 75-85 fade (CW +)
+        float    beta_rad;
+        float    phi_rad;
+        float    theta_star_rad;
+        bool     n_ned_ok;
+        Vector3f n_ned;
+        bool     curv_valid;
+        float    k1_inv_m;
+        float    k2_inv_m;
+        bool     cyl_off_valid;
+        float    cyl_off_y_m;
+        float    cyl_off_z_m;
+        bool     cyl_allow_yaw;
+    };
+
     bool handle_probe_target_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms);
+    void get_probe_target_for_align(uint32_t now_ms, ProbeTargetAlignView &out) const;
     void update_50hz();
 
     ShieldAction apply_shield(const Matrix3f &R_ned_from_tfru,

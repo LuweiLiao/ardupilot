@@ -578,9 +578,16 @@ struct PACKED ProbeTargetWire {
     uint16_t age_ms;           // 46..47  Cloud age (ms)
     int16_t  omega_n_cdegs;    // 48..49  Normal angular rate (0.01 deg/s)
     uint8_t  old_ring_dbg[4];  // 50..53  Legacy ring debug: [0]=rmse_mm, [1]=prot_mm, [2]=az_span_2deg, [3]=fail_bits
-    uint8_t  rsv[9];           // 54..62  Zero-filled reserved bytes
+    int16_t  k1_cinv_m;        // 54..55  Primary principal curvature k1 (0.01 m^-1, +=convex/pipe, -=concave, 0=plane)
+    int16_t  k2_cinv_m;        // 56..57  Secondary principal curvature k2 (0.01 m^-1)
+    int16_t  cyl_off_y_mm;     // 58..59  Probe-frame +y_T (right) shift to align probe ray onto cylinder axis (mm)
+    int16_t  cyl_off_z_mm;     // 60..61  Probe-frame +z_T (down) shift to align probe ray onto cylinder axis (mm)
+    uint8_t  ext_flags;        // 62      PT_EXT_* (0 = extension absent, backward-compatible with v1 rsv[9]=0)
     uint8_t  magic;            // 63      = 0xA5 (guards MAVLink2 trailing zero-truncation)
 };
+static constexpr uint8_t PT_EXT_CURV_VALID    = (1U << 0);
+static constexpr uint8_t PT_EXT_CYL_OFF_VALID = (1U << 1);
+static constexpr uint8_t PT_EXT_CYL_ALLOW_YAW = (1U << 2);
 static_assert(sizeof(ProbeTargetWire) == 64, "ProbeTargetWire must be 64 bytes");
 
 struct UnpackedProbeTarget {
@@ -610,6 +617,14 @@ struct UnpackedProbeTarget {
     uint16_t age_ms;
     float    omega_n_rads;
     uint8_t  old_ring_dbg[4];
+    bool     curv_valid;
+    float    k1_inv_m;
+    float    k2_inv_m;
+    bool     cyl_off_valid;
+    float    cyl_off_y_m;
+    float    cyl_off_z_m;
+    bool     cyl_allow_yaw;
+    uint8_t  ext_flags;
 };
 
 // Decode a q14 unit vector; returns false (and zero vector) unless |v| is within q14 quantization tolerance of 1.
@@ -665,6 +680,18 @@ inline bool unpack_probe_target_wire(const uint8_t raw[64], UnpackedProbeTarget 
     for (uint8_t i = 0; i < 4; i++) {
         out.old_ring_dbg[i] = w.old_ring_dbg[i];
     }
+    out.ext_flags = w.ext_flags;
+    out.curv_valid = (w.ext_flags & PT_EXT_CURV_VALID) != 0U;
+    if (out.curv_valid) {
+        out.k1_inv_m = w.k1_cinv_m * 0.01f;
+        out.k2_inv_m = w.k2_cinv_m * 0.01f;
+    }
+    out.cyl_off_valid = (w.ext_flags & PT_EXT_CYL_OFF_VALID) != 0U;
+    if (out.cyl_off_valid) {
+        out.cyl_off_y_m = w.cyl_off_y_mm * 0.001f;
+        out.cyl_off_z_m = w.cyl_off_z_mm * 0.001f;
+    }
+    out.cyl_allow_yaw = (w.ext_flags & PT_EXT_CYL_ALLOW_YAW) != 0U;
     return true;
 }
 
@@ -712,7 +739,8 @@ inline float probe_align_yaw_weight(float theta_star_rad)
 }
 
 inline ProbeAlignDelta compute_probe_align_delta(const Vector3f &n_frd_in, float theta_rad,
-                                                 float ax_dp_rad, float ax_dy_rad, uint8_t cls)
+                                                 float ax_dp_rad, float ax_dy_rad, uint8_t cls,
+                                                 bool cyl_allow_yaw = false)
 {
     ProbeAlignDelta out {};
     const float nlen = n_frd_in.length();
@@ -763,7 +791,8 @@ inline ProbeAlignDelta compute_probe_align_delta(const Vector3f &n_frd_in, float
     out.dth_rad = theta_star - theta_rad;
     out.dpsi_raw_rad = dpsi_raw;
     out.w_psi = probe_align_yaw_weight(theta_star);
-    out.dpsi_rad = (cls == uint8_t(ProbeTargetClass::CYLINDER)) ? 0.0f : out.w_psi * dpsi_raw;
+    const bool lock_yaw = (cls == uint8_t(ProbeTargetClass::CYLINDER)) && !cyl_allow_yaw;
+    out.dpsi_rad = lock_yaw ? 0.0f : out.w_psi * dpsi_raw;
     out.beta_rad = asinf(constrain_float(n * y_probe, -1.0f, 1.0f));
     out.phi_rad = acosf(constrain_float(n * p, -1.0f, 1.0f));
     out.valid = isfinite(out.dth_rad) && isfinite(out.dpsi_rad) && isfinite(out.beta_rad) &&

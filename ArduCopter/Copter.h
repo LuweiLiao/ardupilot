@@ -1058,6 +1058,9 @@ private:
     bool tritilt_lio2_active_lost(uint32_t min_ms) const;
     void tritilt_on_ekf_failsafe(bool from_lio2_loss);
     void tritilt_update_lio2_failover(uint32_t now_ms);
+    bool tritilt_request_align_goto(float target_deg, float rate_dps);
+    void tritilt_cancel_align_goto();
+    float tritilt_last_pitch_rate_dps() const { return _tritilt.last_pitch_rate_dps; }
     TriTiltState _tritilt;
 #endif
 

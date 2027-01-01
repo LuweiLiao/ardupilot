@@ -568,13 +568,45 @@ bool M22SafetyShield::handle_probe_target_wire(uint8_t sysid, uint8_t compid, co
         const Vector3f e312 = AP::ahrs().get_rotation_body_to_ned().to_euler312();
         const float ax_dp = radians(constrain_float(_ax_dp_deg.get(), -5.0f, 5.0f));
         const float ax_dy = radians(constrain_float(_ax_dy_deg.get(), -5.0f, 5.0f));
-        _pt_delta = M22ShieldMath::compute_probe_align_delta(_pt.n_frd, e312.y, ax_dp, ax_dy, _pt.cls);
+        _pt_delta = M22ShieldMath::compute_probe_align_delta(_pt.n_frd, e312.y, ax_dp, ax_dy, _pt.cls, _pt.cyl_allow_yaw);
     }
     _pt_rx_count++;
     return true;
 }
 
-// 50 Hz: contact-entry normal freeze (Def), 2 Hz HUD, M22N log. Display/log only.
+void M22SafetyShield::get_probe_target_for_align(uint32_t now_ms, ProbeTargetAlignView &out) const
+{
+    out = {};
+    const bool pt_fresh = _pt_has_rx && _pt_rx_ms != 0U && int32_t(now_ms - _pt_rx_ms) <= 250;
+    out.fresh = pt_fresh;
+    if (!pt_fresh) {
+        return;
+    }
+    out.seq = _pt.seq;
+    out.cls = _pt.cls;
+    out.d_plane_m = _pt.d_plane_m;
+    out.d_core_m = _pt.d_core_m;
+    out.r_patch_m = _pt.r_patch_m;
+    out.sigma_deg = degrees(_pt.sigma_rad);
+    out.stable = (_pt.flags & M22ShieldMath::PT_FLAG_STABLE) != 0U;
+    out.valid = ((_pt.flags & M22ShieldMath::PT_FLAG_VALID) != 0U) && _pt_delta.valid && _pt_delta.within_35deg;
+    out.dth_rad = _pt_delta.dth_rad;
+    out.dpsi_rad = _pt_delta.dpsi_rad;
+    out.beta_rad = _pt_delta.beta_rad;
+    out.phi_rad = _pt_delta.phi_rad;
+    out.theta_star_rad = _pt_delta.theta_star_rad;
+    out.n_ned_ok = _pt.ned_ok;
+    out.n_ned = _pt.n_ned;
+    out.curv_valid = _pt.curv_valid;
+    out.k1_inv_m = _pt.k1_inv_m;
+    out.k2_inv_m = _pt.k2_inv_m;
+    out.cyl_off_valid = _pt.cyl_off_valid;
+    out.cyl_off_y_m = _pt.cyl_off_y_m;
+    out.cyl_off_z_m = _pt.cyl_off_z_m;
+    out.cyl_allow_yaw = _pt.cyl_allow_yaw;
+}
+
+// 50 Hz: contact-entry normal freeze (Def), 2 Hz HUD, M22N log.
 void M22SafetyShield::update_probe_target_50hz(uint32_t now_ms)
 {
     const bool pt_fresh = _pt_has_rx && _pt_rx_ms != 0U && (now_ms - _pt_rx_ms) <= 200U;
@@ -627,6 +659,24 @@ void M22SafetyShield::update_probe_target_50hz(uint32_t now_ms)
             if (pt_target_valid) {
                 gcs().send_named_float("AlnDP", degrees(_pt_delta.dth_rad));
                 gcs().send_named_float("AlnDY", degrees(_pt_delta.dpsi_rad));
+                if (n_live_ok) {
+                    const float surf_pitch_deg = degrees(atan2f(-n_ned_live.z, norm(n_ned_live.x, n_ned_live.y)));
+                    gcs().send_named_float("AlnAng", surf_pitch_deg);
+                }
+                if (_pt.curv_valid) {
+                    gcs().send_named_float("AlnK1", _pt.k1_inv_m);
+                    gcs().send_named_float("AlnK2", _pt.k2_inv_m);
+                } else if (_pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::PLANE_LARGE) ||
+                           _pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::PLANE_SMALL)) {
+                    gcs().send_named_float("AlnK1", 0.0f);
+                    gcs().send_named_float("AlnK2", 0.0f);
+                }
+                if (_pt.cyl_off_valid) {
+                    gcs().send_named_float("AlnLat", norm(_pt.cyl_off_y_m, _pt.cyl_off_z_m));
+                }
+            }
+            if (isfinite(_pt.d_plane_m) && fabsf(_pt.d_plane_m) < 20.0f) {
+                gcs().send_named_float("AlnDpl", _pt.d_plane_m);
             }
             gcs().send_named_float("AlnSig", degrees(_pt.sigma_rad));
             gcs().send_named_float("AlnCls", float(_pt.cls));
