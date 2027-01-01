@@ -2013,6 +2013,12 @@ public:
     // True while pitch-tilt changes should be locked (CONTACT, or DETACH before force unloads)
     bool tilt_locked() const;
 
+    // Telemetry accessors for M22_CONTACT_STATUS (MAVLink ID 52202)
+    uint8_t contact_state_u8() const { return _plan.active ? uint8_t(_cnt.state) : 255U; }
+    uint8_t contact_substate_u8() const { return _plan.active ? uint8_t(_auto.sub) : 255U; }
+    float   contact_force_des_n() const { return _plan.active ? _cnt.f_des : NAN; }
+    float   contact_pitch_tgt_deg() const { return (_plan.active && _auto.latched && _auto.tgt_valid) ? _auto.tgt_pitch_deg : NAN; }
+
     static const struct AP_Param::GroupInfo var_info[];
 
 protected:

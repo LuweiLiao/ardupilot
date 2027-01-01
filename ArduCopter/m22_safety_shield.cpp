@@ -523,27 +523,23 @@ void M22SafetyShield::update_contact_exit_protect(uint32_t now_ms)
     step_contact_exit_protect(in);
 }
 
-bool M22SafetyShield::handle_probe_target_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms)
+bool M22SafetyShield::accept_probe_target(uint8_t sysid, uint8_t compid,
+                                          const M22ShieldMath::UnpackedProbeTarget &u,
+                                          uint32_t now_ms, bool require_shield_pair)
 {
-    // Same strict companion binding as 221
     if (sysid != mavlink_system.sysid || compid != MAV_COMP_ID_ONBOARD_COMPUTER) {
         _pt_drop_count++;
         return false;
     }
-    M22ShieldMath::UnpackedProbeTarget u {};
-    if (!M22ShieldMath::unpack_probe_target_wire(raw, u)) {   // magic 0xA5, ver 1, class range
-        _pt_drop_count++;
-        return false;
-    }
-    // Strong pairing with the most recently ACCEPTED 221: same seq, same obs stamp, 221 still fresh,
-    // and each 221 frame pairs with at most one 223.
-    FreshTier tier = FreshTier::GUARD_LOST;
-    bool rx_fresh = false;
-    compute_live_freshness(now_ms, tier, rx_fresh);
-    if (!_has_seq || !_has_rx || !rx_fresh || u.shield_seq != _last_seq || u.obs_stamp_ms != _sh.obs_stamp_ms ||
-        (_pt_paired_seq_valid && u.shield_seq == _pt_paired_seq)) {
-        _pt_drop_count++;
-        return false;
+    if (require_shield_pair) {
+        FreshTier tier = FreshTier::GUARD_LOST;
+        bool rx_fresh = false;
+        compute_live_freshness(now_ms, tier, rx_fresh);
+        if (!_has_seq || !_has_rx || !rx_fresh || u.shield_seq != _last_seq || u.obs_stamp_ms != _sh.obs_stamp_ms ||
+            (_pt_paired_seq_valid && u.shield_seq == _pt_paired_seq)) {
+            _pt_drop_count++;
+            return false;
+        }
     }
     // Own 16-bit sequence must advance (watermark reset after > 1000 ms silence)
     if (_pt_has_rx && _pt_rx_ms != 0U && (now_ms - _pt_rx_ms) > 1000U) {
@@ -555,8 +551,10 @@ bool M22SafetyShield::handle_probe_target_wire(uint8_t sysid, uint8_t compid, co
     }
     _pt_has_seq = true;
     _pt_last_seq = u.seq;
-    _pt_paired_seq_valid = true;
-    _pt_paired_seq = u.shield_seq;
+    if (require_shield_pair) {
+        _pt_paired_seq_valid = true;
+        _pt_paired_seq = u.shield_seq;
+    }
     _pt = u;
     _pt_has_rx = true;
     _pt_rx_ms = MAX(now_ms, 1U);
@@ -572,6 +570,63 @@ bool M22SafetyShield::handle_probe_target_wire(uint8_t sysid, uint8_t compid, co
     }
     _pt_rx_count++;
     return true;
+}
+
+bool M22SafetyShield::handle_probe_target_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms)
+{
+    M22ShieldMath::UnpackedProbeTarget u {};
+    if (!M22ShieldMath::unpack_probe_target_wire(raw, u)) {   // magic 0xA5, ver 1, class range
+        _pt_drop_count++;
+        return false;
+    }
+    return accept_probe_target(sysid, compid, u, now_ms, true);
+}
+
+bool M22SafetyShield::handle_m22_surface_target(uint8_t sysid, uint8_t compid,
+                                                const mavlink_m22_surface_target_t &pkt, uint32_t now_ms)
+{
+    if (pkt.surface_class > uint8_t(M22_SURFACE_CLASS_CLUTTER)) {
+        _pt_drop_count++;
+        return false;
+    }
+    M22ShieldMath::UnpackedProbeTarget u {};
+    u.obs_stamp_ms = pkt.obs_stamp_ms;
+    u.seq = pkt.seq;
+    u.shield_seq = pkt.shield_seq;
+    u.cls = pkt.surface_class;
+    u.flags = uint16_t(pkt.flags & 0x000FU);
+    const Vector3f nf(pkt.n_frd[0], pkt.n_frd[1], pkt.n_frd[2]);
+    const float nfl = nf.length();
+    if (!nf.is_nan() && !nf.is_inf() && nfl > 0.5f) {
+        u.n_frd = nf / nfl;
+        u.normal_ok = true;
+    }
+    const Vector3f nn(pkt.n_ned[0], pkt.n_ned[1], pkt.n_ned[2]);
+    const float nnl = nn.length();
+    if ((pkt.flags & M22_SURFACE_FLAG_NED_VALID) != 0U && !nn.is_nan() && !nn.is_inf() && nnl > 0.5f) {
+        u.n_ned = nn / nnl;
+        u.ned_ok = true;
+    }
+    u.d_plane_m = isfinite(pkt.d_plane_m) ? pkt.d_plane_m : 30.0f;
+    u.d_core_m  = isfinite(pkt.d_core_m)  ? pkt.d_core_m  : 30.0f;
+    u.r_patch_m = isfinite(pkt.r_patch_m) ? pkt.r_patch_m : 0.0f;
+    u.sigma_rad = isfinite(pkt.sigma_deg) ? radians(pkt.sigma_deg) : 0.0f;
+    u.rms_m     = pkt.rmse_mm * 0.001f;
+    u.inliers   = pkt.pts_used;
+    u.conf      = pkt.inlier_pct;
+    u.curv_valid = (pkt.flags & M22_SURFACE_FLAG_CURV_VALID) != 0U && isfinite(pkt.k1_inv_m) && isfinite(pkt.k2_inv_m);
+    if (u.curv_valid) {
+        u.k1_inv_m = pkt.k1_inv_m;
+        u.k2_inv_m = pkt.k2_inv_m;
+    }
+    u.cyl_off_valid = (pkt.flags & M22_SURFACE_FLAG_CYL_OFF_VALID) != 0U && isfinite(pkt.cyl_off_y_m) && isfinite(pkt.cyl_off_z_m);
+    if (u.cyl_off_valid) {
+        u.cyl_off_y_m = pkt.cyl_off_y_m;
+        u.cyl_off_z_m = pkt.cyl_off_z_m;
+    }
+    u.cyl_allow_yaw = (pkt.flags & M22_SURFACE_FLAG_CYL_ALLOW_YAW) != 0U;
+    const bool pair_shield = (pkt.shield_seq != 0U) || is_enabled();
+    return accept_probe_target(sysid, compid, u, now_ms, pair_shield);
 }
 
 void M22SafetyShield::get_probe_target_for_align(uint32_t now_ms, ProbeTargetAlignView &out) const
@@ -727,12 +782,108 @@ void M22SafetyShield::update_probe_target_50hz(uint32_t now_ms)
 #endif
 }
 
+void M22SafetyShield::send_m22_contact_status_5hz(uint32_t now_ms)
+{
+    if (_contact_status_ms != 0U && (now_ms - _contact_status_ms) < 200U) {
+        return;
+    }
+    _contact_status_ms = MAX(now_ms, 1U);
+
+    mavlink_m22_contact_status_t cs {};
+    cs.time_boot_ms = now_ms;
+    cs.contact_state = M22_CONTACT_STATE_INACTIVE;
+    cs.contact_substate = M22_CONTACT_SUBSTATE_INACTIVE;
+    cs.force_meas_n = NAN;
+    cs.force_des_n = NAN;
+    cs.pitch_off_deg = copter._tritilt.pitch_off_deg;
+    cs.pitch_tgt_deg = NAN;
+    cs.align_dth_deg = NAN;
+    cs.align_dpsi_deg = NAN;
+    cs.align_sigma_deg = NAN;
+    cs.surface_angle_deg = NAN;
+    cs.horiz_angle_deg = NAN;
+    cs.k1_inv_m = NAN;
+    cs.k2_inv_m = NAN;
+    cs.d_plane_m = NAN;
+    cs.r_patch_m = NAN;
+    cs.pipe_lat_err_m = NAN;
+
+#if AP_M22_FORCE_SENSOR_ENABLED
+    if (copter.force_sensor.healthy() && copter.force_sensor.weight_fresh(250U)) {
+        cs.force_meas_n = copter.force_sensor.get_force_n();
+    }
+#endif
+#if MODE_TILTCONTACT_ENABLED
+    if (copter.flightmode == &copter.mode_tiltcontact) {
+        cs.contact_state = copter.mode_tiltcontact.contact_state_u8();
+        cs.contact_substate = copter.mode_tiltcontact.contact_substate_u8();
+        cs.force_des_n = copter.mode_tiltcontact.contact_force_des_n();
+        cs.pitch_tgt_deg = copter.mode_tiltcontact.contact_pitch_tgt_deg();
+    }
+#endif
+    if (!isfinite(cs.pitch_tgt_deg)) {
+        if (copter._tritilt.state == TriTiltState::State::GOTO_TARGET) {
+            cs.pitch_tgt_deg = copter._tritilt.cmd_value;
+        } else {
+            cs.pitch_tgt_deg = copter._tritilt.pitch_off_deg;
+        }
+    }
+
+    const bool pt_fresh = _pt_has_rx && _pt_rx_ms != 0U && (now_ms - _pt_rx_ms) <= 250U;
+    if (pt_fresh) {
+        cs.surface_class = _pt.cls;
+        uint16_t sflags = uint16_t(_pt.flags & 0x000FU);
+        if (_pt.curv_valid)    sflags |= M22_SURFACE_FLAG_CURV_VALID;
+        if (_pt.cyl_off_valid) sflags |= M22_SURFACE_FLAG_CYL_OFF_VALID;
+        if (_pt.cyl_allow_yaw) sflags |= M22_SURFACE_FLAG_CYL_ALLOW_YAW;
+        if (_pt.ned_ok)        sflags |= M22_SURFACE_FLAG_NED_VALID;
+        cs.surface_flags = sflags;
+        cs.align_sigma_deg = degrees(_pt.sigma_rad);
+        cs.r_patch_m = _pt.r_patch_m;
+        if (isfinite(_pt.d_plane_m) && fabsf(_pt.d_plane_m) < 20.0f) {
+            cs.d_plane_m = _pt.d_plane_m;
+        }
+        const bool pt_target_valid = ((_pt.flags & M22ShieldMath::PT_FLAG_VALID) != 0U) && _pt_delta.valid;
+        if (pt_target_valid) {
+            cs.align_dth_deg = degrees(_pt_delta.dth_rad);
+            cs.align_dpsi_deg = degrees(_pt_delta.dpsi_rad);
+            Vector3f n_ned_live;
+            if (_pt.ned_ok) {
+                n_ned_live = _pt.n_ned;
+            } else if (_pt.normal_ok) {
+                n_ned_live = AP::ahrs().get_rotation_body_to_ned() * _pt.n_frd;
+            }
+            if (!n_ned_live.is_nan() && n_ned_live.length() > 0.5f) {
+                const float surf_elev_deg = degrees(atan2f(-n_ned_live.z, norm(n_ned_live.x, n_ned_live.y)));
+                cs.surface_angle_deg = surf_elev_deg;
+                cs.horiz_angle_deg = constrain_float(90.0f - fabsf(surf_elev_deg), 0.0f, 90.0f);
+            }
+            if (_pt.curv_valid) {
+                cs.k1_inv_m = _pt.k1_inv_m;
+                cs.k2_inv_m = _pt.k2_inv_m;
+            } else if (_pt.cls == M22_SURFACE_CLASS_PLANE_LARGE || _pt.cls == M22_SURFACE_CLASS_PLANE_SMALL) {
+                cs.k1_inv_m = 0.0f;
+                cs.k2_inv_m = 0.0f;
+            }
+            if (_pt.cyl_off_valid) {
+                cs.pipe_lat_err_m = norm(_pt.cyl_off_y_m, _pt.cyl_off_z_m);
+            }
+        }
+    } else {
+        cs.surface_class = M22_SURFACE_CLASS_NONE;
+        cs.surface_flags = 0U;
+    }
+
+    gcs().send_to_active_channels(MAVLINK_MSG_ID_M22_CONTACT_STATUS, (const char *)&cs);
+}
+
 void M22SafetyShield::update_50hz()
 {
     const uint32_t now_ms = AP_HAL::millis();
     sync_ekf_reset_state(now_ms);
     update_contact_exit_protect(now_ms);
     update_probe_target_50hz(now_ms);
+    send_m22_contact_status_5hz(now_ms);
 
     Vector3p pos_now_m;
     if (AP::ahrs().get_relative_position_NED_origin(pos_now_m)) {

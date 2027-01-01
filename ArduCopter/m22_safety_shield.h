@@ -60,6 +60,7 @@ public:
     };
 
     bool handle_probe_target_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms);
+    bool handle_m22_surface_target(uint8_t sysid, uint8_t compid, const mavlink_m22_surface_target_t &pkt, uint32_t now_ms);
     void get_probe_target_for_align(uint32_t now_ms, ProbeTargetAlignView &out) const;
     void update_50hz();
 
@@ -118,7 +119,10 @@ private:
                              const Vector3p &pos_now_m, Vector3p &pos_out_m) const;
     void compute_live_freshness(uint32_t now_ms, FreshTier &tier, bool &rx_fresh) const;
     void update_contact_exit_protect(uint32_t now_ms);
+    bool accept_probe_target(uint8_t sysid, uint8_t compid, const M22ShieldMath::UnpackedProbeTarget &u,
+                             uint32_t now_ms, bool require_shield_pair);
     void update_probe_target_50hz(uint32_t now_ms);
+    void send_m22_contact_status_5hz(uint32_t now_ms);
 
     AP_Int8  _enable;
     AP_Int16 _timeout_ms;
@@ -194,6 +198,7 @@ private:
     bool _pt_new_for_log{false};
     uint32_t _pt_log_ms{0};
     uint32_t _pt_hud_ms{0};
+    uint32_t _contact_status_ms{0};
     bool _pt_hud_live{false};
     bool _pt_contact_prev{false};
     bool _pt_frozen_valid{false};

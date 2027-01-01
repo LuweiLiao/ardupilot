@@ -1372,9 +1372,14 @@ void GCS_MAVLINK_Copter::handle_message(const mavlink_message_t &msg)
                 copter.m22_safety_shield.note_companion_chan(chan, AP_HAL::millis());
             }
         } else if (d64.type == M22ShieldMath::DATA64_TYPE_PROBE_TARGET && d64.len >= 64U) {
-            // Phase A: decode + HUD/log only, never a control input
             (void)copter.m22_safety_shield.handle_probe_target_wire(msg.sysid, msg.compid, d64.data, AP_HAL::millis());
         }
+        break;
+    }
+    case MAVLINK_MSG_ID_M22_SURFACE_TARGET: {
+        mavlink_m22_surface_target_t pkt;
+        mavlink_msg_m22_surface_target_decode(&msg, &pkt);
+        (void)copter.m22_safety_shield.handle_m22_surface_target(msg.sysid, msg.compid, pkt, AP_HAL::millis());
         break;
     }
 #endif
