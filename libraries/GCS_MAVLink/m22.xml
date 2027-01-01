@@ -1,0 +1,215 @@
+﻿<?xml version="1.0"?>
+<mavlink>
+  <!-- ====================================================================== -->
+  <!-- M22 Tricopter Morphing & Autonomous Contact Inspection Dialect         -->
+  <!-- Dedicated vendor message ID range: 52200 - 52299 (conflict-free across -->
+  <!-- minimal, standard, common, development, ardupilotmega, all.xml)        -->
+  <!--                                                                        -->
+  <!-- Wire compatibility rule (MAVLink 2.0):                                 -->
+  <!--   Never reorder/remove existing fields. To extend a message in future  -->
+  <!--   revisions without changing CRC_EXTRA, append <extensions/> followed  -->
+  <!--   by the new fields at the end of the <message> block.                 -->
+  <!-- ====================================================================== -->
+  <include>common.xml</include>
+  <version>1</version>
+  <enums>
+    <enum name="M22_CONTACT_STATE">
+      <description>Mode 30 (TiltContact) top-level contact FSM state.</description>
+      <entry value="0" name="M22_CONTACT_STATE_APPROACH">
+        <description>Approaching target surface (standby, auto-feed, normal alignment, or final dock).</description>
+      </entry>
+      <entry value="1" name="M22_CONTACT_STATE_CONTACT">
+        <description>In active contact with attitude locked and closed-loop axial force control.</description>
+      </entry>
+      <entry value="2" name="M22_CONTACT_STATE_DETACH">
+        <description>Controlled ramped unload and axial retreat from the surface.</description>
+      </entry>
+      <entry value="3" name="M22_CONTACT_STATE_LOST_HOLD">
+        <description>Contact lost or overload hold; awaiting safe pilot reset.</description>
+      </entry>
+      <entry value="4" name="M22_CONTACT_STATE_FAULT_HOLD">
+        <description>Force sensor or safety shield fault hold.</description>
+      </entry>
+      <entry value="255" name="M22_CONTACT_STATE_INACTIVE">
+        <description>Vehicle is not currently in Mode 30 (TiltContact).</description>
+      </entry>
+    </enum>
+
+    <enum name="M22_CONTACT_SUBSTATE">
+      <description>Mode 30 autonomous approach and contact sub-state.</description>
+      <entry value="0" name="M22_CONTACT_SUBSTATE_STANDBY">
+        <description>Hovering in Mode 30 awaiting forward pitch-stick trigger.</description>
+      </entry>
+      <entry value="1" name="M22_CONTACT_SUBSTATE_FEED_FAST">
+        <description>Autonomous body-+X coarse feed (default 0.10 m/s above slowdown distance).</description>
+      </entry>
+      <entry value="2" name="M22_CONTACT_SUBSTATE_ALIGNING">
+        <description>Paused forward feed while aligning surface normal / centering onto pipe crown.</description>
+      </entry>
+      <entry value="3" name="M22_CONTACT_SUBSTATE_FEED_FINE">
+        <description>Autonomous body-+X fine feed (default 0.05 m/s below slowdown distance).</description>
+      </entry>
+      <entry value="4" name="M22_CONTACT_SUBSTATE_FINAL_DOCK">
+        <description>Final straight docking below freeze distance with attitude locked.</description>
+      </entry>
+      <entry value="5" name="M22_CONTACT_SUBSTATE_CONTACT">
+        <description>Contact engaged, attitude locked, axial force control active.</description>
+      </entry>
+      <entry value="6" name="M22_CONTACT_SUBSTATE_DETACH">
+        <description>Ramped force unload and retreat in progress.</description>
+      </entry>
+      <entry value="7" name="M22_CONTACT_SUBSTATE_HOLD_SAFE">
+        <description>Safety hold (lost contact, overload, or sensor/shield fault).</description>
+      </entry>
+      <entry value="255" name="M22_CONTACT_SUBSTATE_INACTIVE">
+        <description>Mode 30 inactive.</description>
+      </entry>
+    </enum>
+
+    <enum name="M22_SURFACE_CLASS">
+      <description>Classified target surface geometry ahead of probe +X axis.</description>
+      <entry value="0" name="M22_SURFACE_CLASS_NONE">
+        <description>No target detected within perception ROI.</description>
+      </entry>
+      <entry value="1" name="M22_SURFACE_CLASS_PLANE_LARGE">
+        <description>Large planar or smooth low-curvature surface (patch radius &gt;= 0.22 m).</description>
+      </entry>
+      <entry value="2" name="M22_SURFACE_CLASS_PLANE_SMALL">
+        <description>Small planar patch (patch radius 0.12 - 0.22 m).</description>
+      </entry>
+      <entry value="3" name="M22_SURFACE_CLASS_EDGE">
+        <description>Step, corner, or edge discontinuity (unsafe for blind docking).</description>
+      </entry>
+      <entry value="4" name="M22_SURFACE_CLASS_CYLINDER">
+        <description>Cylindrical pipe or curved column target.</description>
+      </entry>
+      <entry value="5" name="M22_SURFACE_CLASS_CLUTTER">
+        <description>Unstructured clutter or noisy points (invalid target).</description>
+      </entry>
+    </enum>
+
+    <enum name="M22_SURFACE_FLAGS" bitmask="true">
+      <description>Validity and geometry flags for M22_SURFACE_TARGET and M22_CONTACT_STATUS.</description>
+      <entry value="1" name="M22_SURFACE_FLAG_VALID">
+        <description>Surface normal estimate passed all quality thresholds.</description>
+      </entry>
+      <entry value="2" name="M22_SURFACE_FLAG_STABLE">
+        <description>Surface normal is temporally stable across recent frames.</description>
+      </entry>
+      <entry value="4" name="M22_SURFACE_FLAG_YAW_DEGEN">
+        <description>Yaw alignment degenerate (near +-90 deg pitch or horizontal cylinder).</description>
+      </entry>
+      <entry value="8" name="M22_SURFACE_FLAG_EDGE_NEAR">
+        <description>Target patch is close to a geometric boundary/edge.</description>
+      </entry>
+      <entry value="16" name="M22_SURFACE_FLAG_CURV_VALID">
+        <description>Principal curvatures k1_inv_m and k2_inv_m are valid.</description>
+      </entry>
+      <entry value="32" name="M22_SURFACE_FLAG_CYL_OFF_VALID">
+        <description>Cylinder transverse centering offsets cyl_off_y_m and cyl_off_z_m are valid.</description>
+      </entry>
+      <entry value="64" name="M22_SURFACE_FLAG_CYL_ALLOW_YAW">
+        <description>Cylinder axis is vertical/steep enough to allow yaw-axis alignment.</description>
+      </entry>
+      <entry value="128" name="M22_SURFACE_FLAG_NED_VALID">
+        <description>World-frame normal n_ned is valid.</description>
+      </entry>
+      <entry value="256" name="M22_SURFACE_FLAG_AXIS_VALID">
+        <description>Cylinder axis vector cyl_axis_ned is valid.</description>
+      </entry>
+    </enum>
+
+    <enum name="M22_SHIELD_FLAGS" bitmask="true">
+      <description>Health and interlock flags for M22_SAFETY_SHIELD.</description>
+      <entry value="1" name="M22_SHIELD_FLAG_GUARD_OK">
+        <description>Obstacle guard pipeline healthy and cloud fresh.</description>
+      </entry>
+      <entry value="2" name="M22_SHIELD_FLAG_LIO_OK">
+        <description>Dual-LiDAR LIO2 odometry healthy.</description>
+      </entry>
+      <entry value="4" name="M22_SHIELD_FLAG_IMU_2OO3_OK">
+        <description>2-out-of-3 IMU voting healthy.</description>
+      </entry>
+      <entry value="8" name="M22_SHIELD_FLAG_PTP_OK">
+        <description>PTP hardware clock synchronization locked.</description>
+      </entry>
+      <entry value="16" name="M22_SHIELD_FLAG_FCU_SYNC_OK">
+        <description>Companion-to-FCU clock offset synchronized.</description>
+      </entry>
+      <entry value="32" name="M22_SHIELD_FLAG_ESTOP">
+        <description>Companion emergency stop latched.</description>
+      </entry>
+    </enum>
+  </enums>
+
+  <messages>
+    <message id="52201" name="M22_SURFACE_TARGET">
+      <description>Companion (RK3588S) to FCU real-time target surface normal, principal curvature, and pipe-axis centering perception ahead of the M22 probe +X axis.</description>
+      <field type="uint64_t" name="time_usec" units="us">Companion timestamp (PHC or monotonic UNIX time).</field>
+      <field type="uint32_t" name="obs_stamp_ms" units="ms">Observation timestamp mapped to FCU boot-clock domain.</field>
+      <field type="uint16_t" name="seq">Monotonic surface target packet sequence number.</field>
+      <field type="uint16_t" name="shield_seq">Paired safety shield packet sequence number.</field>
+      <field type="uint8_t" name="surface_class" enum="M22_SURFACE_CLASS">Classified target geometry class.</field>
+      <field type="uint16_t" name="flags" enum="M22_SURFACE_FLAGS" display="bitmask">Validity, stability, curvature, and cylinder flags.</field>
+      <field type="float[3]" name="n_frd">Unit inward surface normal in probe FRD frame (points into target along push direction).</field>
+      <field type="float[3]" name="n_ned">Unit inward surface normal in world NED frame (valid when M22_SURFACE_FLAG_NED_VALID is set).</field>
+      <field type="float" name="d_plane_m" units="m">Axial distance from probe tip to surface along probe +X.</field>
+      <field type="float" name="d_core_m" units="m">Minimum obstacle clearance inside probe core cone.</field>
+      <field type="float" name="r_patch_m" units="m">Effective inlier patch radius.</field>
+      <field type="float" name="sigma_deg" units="deg">Normal vector angular uncertainty / spread.</field>
+      <field type="float" name="k1_inv_m" units="1/m">Primary principal curvature (+ convex/pipe, - concave, 0 flat plane).</field>
+      <field type="float" name="k2_inv_m" units="1/m">Secondary principal curvature (0 for cylinder or flat plane).</field>
+      <field type="float" name="cyl_off_y_m" units="m">Probe-frame +Y (right) shift to align probe ray onto cylinder centerline.</field>
+      <field type="float" name="cyl_off_z_m" units="m">Probe-frame +Z (down) shift to align probe ray onto cylinder centerline.</field>
+      <field type="float[3]" name="cyl_axis_ned">Unit cylinder axis direction in world NED frame (valid when M22_SURFACE_FLAG_AXIS_VALID is set).</field>
+      <field type="uint16_t" name="pts_used">Number of inlier LiDAR points used in surface fit.</field>
+      <field type="uint8_t" name="rmse_mm" units="mm">Plane or quadric surface fit RMS residual.</field>
+      <field type="uint8_t" name="inlier_pct" units="%">Inlier ratio (0..100).</field>
+      <field type="uint8_t" name="cov_pct" units="%">Azimuthal angular coverage around probe axis (0..100).</field>
+      <!-- Append future fields below an <extensions/> tag to preserve MAVLink2 CRC_EXTRA compatibility -->
+    </message>
+
+    <message id="52202" name="M22_CONTACT_STATUS">
+      <description>FCU to GCS atomic telemetry for M22 contact state, axial force control, surface curvature, plane-to-horizontal angle, and normal alignment deltas.</description>
+      <field type="uint32_t" name="time_boot_ms" units="ms">Timestamp (time since FCU boot).</field>
+      <field type="uint8_t" name="contact_state" enum="M22_CONTACT_STATE">Mode 30 top-level contact FSM state (255 if inactive).</field>
+      <field type="uint8_t" name="contact_substate" enum="M22_CONTACT_SUBSTATE">Mode 30 autonomous approach/contact sub-state (255 if inactive).</field>
+      <field type="uint8_t" name="surface_class" enum="M22_SURFACE_CLASS">Active perceived target surface class.</field>
+      <field type="uint16_t" name="surface_flags" enum="M22_SURFACE_FLAGS" display="bitmask">Active target validity/curvature/cylinder flags.</field>
+      <field type="float" name="force_meas_n" units="N">Gravity-compensated measured axial probe force (NaN if sensor fault).</field>
+      <field type="float" name="force_des_n" units="N">Desired axial contact force setpoint (NaN outside Mode 30).</field>
+      <field type="float" name="pitch_off_deg" units="deg">Current tricopter morph pitch offset angle.</field>
+      <field type="float" name="pitch_tgt_deg" units="deg">Active target morph pitch angle.</field>
+      <field type="float" name="align_dth_deg" units="deg">Pitch increment required for normal alignment (NaN if target invalid).</field>
+      <field type="float" name="align_dpsi_deg" units="deg">Yaw increment required for normal alignment (NaN if target invalid).</field>
+      <field type="float" name="align_sigma_deg" units="deg">Surface normal angular uncertainty.</field>
+      <field type="float" name="surface_angle_deg" units="deg">Surface normal elevation in NED [-90,+90] (0=vertical wall, +90=ceiling, -90=floor; NaN if invalid).</field>
+      <field type="float" name="horiz_angle_deg" units="deg">Exact dihedral angle between surface tangent plane and horizontal plane [0,90] (NaN if invalid).</field>
+      <field type="float" name="k1_inv_m" units="1/m">Primary principal curvature (+ convex/pipe, - concave, 0 flat plane; NaN if invalid).</field>
+      <field type="float" name="k2_inv_m" units="1/m">Secondary principal curvature (NaN if invalid).</field>
+      <field type="float" name="d_plane_m" units="m">Axial distance from probe tip to target surface (NaN if unavailable).</field>
+      <field type="float" name="r_patch_m" units="m">Effective inlier patch radius (NaN if unavailable).</field>
+      <field type="float" name="pipe_lat_err_m" units="m">Transverse distance from probe ray to cylinder centerline (NaN if non-pipe).</field>
+      <!-- Append future fields below an <extensions/> tag to preserve MAVLink2 CRC_EXTRA compatibility -->
+    </message>
+
+    <message id="52203" name="M22_SAFETY_SHIELD">
+      <description>Companion (RK3588S) to FCU structured 3D obstacle safety shield and localization health packet (extensible replacement for DATA64 type=221).</description>
+      <field type="uint32_t" name="obs_stamp_ms" units="ms">Observation timestamp mapped to FCU boot-clock domain.</field>
+      <field type="uint16_t" name="seq">Monotonic shield packet sequence number.</field>
+      <field type="uint16_t" name="flags" enum="M22_SHIELD_FLAGS" display="bitmask">Safety shield and localization health bitmask.</field>
+      <field type="uint16_t" name="age_ms" units="ms">LiDAR point-cloud age in PHC domain.</field>
+      <field type="int16_t" name="d_front_mm" units="mm">Minimum clearance along body +X (front).</field>
+      <field type="int16_t" name="d_rear_mm" units="mm">Minimum clearance along body -X (rear).</field>
+      <field type="int16_t" name="d_up_mm" units="mm">Minimum clearance along body -Z (up).</field>
+      <field type="int16_t" name="d_down_mm" units="mm">Minimum clearance along body +Z (down).</field>
+      <field type="int16_t" name="d_left_mm" units="mm">Minimum clearance along body -Y (left).</field>
+      <field type="int16_t" name="d_right_mm" units="mm">Minimum clearance along body +Y (right).</field>
+      <field type="int32_t" name="ptp_offset_us" units="us">Companion-to-FCU/LiDAR PTP clock offset.</field>
+      <field type="uint8_t" name="lio_quality" units="%">LIO2 tracking quality (0..100).</field>
+      <field type="uint8_t" name="imu_healthy_mask">Bitmask of healthy IMUs (bit0..bit2).</field>
+      <!-- Append future fields below an <extensions/> tag to preserve MAVLink2 CRC_EXTRA compatibility -->
+    </message>
+  </messages>
+</mavlink>
+

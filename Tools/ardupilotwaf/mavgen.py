@@ -81,6 +81,28 @@ def process_mavgen(self):
     inputs = self.to_nodes(self.bld.srcnode.find_node(self.source))
     # depend on fixed headers so a rebuild occurs if they change
     mavlink_dir = self.env.get_flat('MAVLINK_DIR')
+    # Auto-sync tracked M22 proprietary dialect (libraries/GCS_MAVLink/m22.xml) into mavlink XML dir
+    _m22_src = os.path.join(self.bld.srcnode.abspath(), 'libraries', 'GCS_MAVLink', 'm22.xml')
+    _m22_xmldir = os.path.join(mavlink_dir, 'message_definitions', 'v1.0')
+    _m22_dst = os.path.join(_m22_xmldir, 'm22.xml')
+    _m22_apm = os.path.join(_m22_xmldir, 'ardupilotmega.xml')
+    if os.path.isfile(_m22_src) and os.path.isdir(_m22_xmldir):
+        with open(_m22_src, 'rb') as _f:
+            _src_bytes = _f.read()
+        _dst_bytes = open(_m22_dst, 'rb').read() if os.path.isfile(_m22_dst) else None
+        if _dst_bytes != _src_bytes:
+            with open(_m22_dst, 'wb') as _f:
+                _f.write(_src_bytes)
+        if os.path.isfile(_m22_apm):
+            _apm_txt = open(_m22_apm, 'r', encoding='utf-8').read()
+            if '<include>m22.xml</include>' not in _apm_txt and '  <include>csAirLink.xml</include>' in _apm_txt:
+                _apm_txt = _apm_txt.replace(
+                    '  <include>csAirLink.xml</include>',
+                    '  <include>csAirLink.xml</include>\n  <include>m22.xml</include>',
+                    1,
+                )
+                with open(_m22_apm, 'w', encoding='utf-8') as _f:
+                    _f.write(_apm_txt)
     headers_dir = mavlink_dir+"/pymavlink/generator/C/include_v2.0"
     headers = self.bld.root.find_node(headers_dir) # expected to be absolute
     inputs.extend(headers.ant_glob("*.h"))
