@@ -2012,6 +2012,7 @@ public:
 
     // True while pitch-tilt changes should be locked (CONTACT, or DETACH before force unloads)
     bool tilt_locked() const;
+    float effective_f_loss() const;
 
     // Telemetry accessors for M22_CONTACT_STATUS (MAVLink ID 52202)
     uint8_t contact_state_u8() const { return _plan.active ? uint8_t(_cnt.state) : 255U; }
@@ -2044,6 +2045,7 @@ private:
     void update_contact(float climb_rate_ms);
     void stop_plan();
     void reset_contact_state();
+    void cancel_auto_approach(bool notify, bool is_warn);
     // T2-1/T2-2: approach snapshot filter + contact-state LESO / rate-I freeze management
     void update_rate_snapshot_filter(float dt);
     void release_contact_freeze();
@@ -2144,6 +2146,7 @@ private:
         // T2-2 two-stage detach
         uint32_t det_stage1_ms;   // != 0 while Stage 1 (hold force, relax pitch) is running
         bool     det_two_stage;   // Stage 2 ramp following Stage 1 (pitch kept at snapshot)
+        bool     detach_req_latched;
         // T2-3 yaw follow
         float    yaw_entry_rad;
         bool     yaw_fol_limited;
@@ -2169,16 +2172,27 @@ private:
         CONTACT    = 5,
         DETACH     = 6,
         HOLD_SAFE  = 7,
+        BLOCKED    = 8,
     };
 
     struct {
         bool         latched;
+        bool         stick_armed;
+        bool         ever_locked;
         bool         align_pause;
         bool         dock_frozen;
         bool         tgt_valid;
+        bool         pilot_yaw_active;
+        bool         speed_fine_latched;
+        bool         pipe_thin_latched;
         uint16_t     last_pt_seq;
         AutoSubState sub;
         Vector3p     start_pos_ned;
+        Vector3p     prev_pos_ned;
+        float        travel_acc_m;
+        float        freeze_travel_m;
+        float        freeze_blind_s;
+        uint32_t     freeze_lost_ms;
         float        start_pitch_deg;
         float        start_yaw_rad;
         float        tgt_pitch_deg;

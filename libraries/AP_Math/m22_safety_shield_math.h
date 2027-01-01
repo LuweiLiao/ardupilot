@@ -624,6 +624,9 @@ struct UnpackedProbeTarget {
     float    cyl_off_y_m;
     float    cyl_off_z_m;
     bool     cyl_allow_yaw;
+    bool     cyl_axis_claimed;
+    bool     cyl_axis_ok;
+    Vector3f cyl_axis_ned;
     uint8_t  ext_flags;
 };
 
@@ -665,8 +668,8 @@ inline bool unpack_probe_target_wire(const uint8_t raw[64], UnpackedProbeTarget 
     out.rk_dth_rad = radians(w.dth_cdeg * 0.01f);
     out.rk_dpsi_rad = radians(w.dpsi_cdeg * 0.01f);
     out.sigma_rad = radians(w.sigma_cdeg * 0.01f);
-    out.d_plane_m = w.d_plane_cm * 0.01f;
-    out.d_core_m = w.d_core_cm * 0.01f;
+    out.d_plane_m = (w.d_plane_cm >= 29999) ? NAN : (w.d_plane_cm * 0.01f);
+    out.d_core_m = (w.d_core_cm >= 29999) ? NAN : (w.d_core_cm * 0.01f);
     out.aim_u_m = w.aim_u_mm * 0.001f;
     out.aim_v_m = w.aim_v_mm * 0.001f;
     out.r_patch_m = w.r_patch_mm * 0.001f;

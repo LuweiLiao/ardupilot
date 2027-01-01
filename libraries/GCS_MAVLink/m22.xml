@@ -1,4 +1,4 @@
-﻿<?xml version="1.0"?>
+<?xml version="1.0"?>
 <mavlink>
   <!-- ====================================================================== -->
   <!-- M22 Tricopter Morphing & Autonomous Contact Inspection Dialect         -->
@@ -61,6 +61,9 @@
       <entry value="7" name="M22_CONTACT_SUBSTATE_HOLD_SAFE">
         <description>Safety hold (lost contact, overload, or sensor/shield fault).</description>
       </entry>
+      <entry value="8" name="M22_CONTACT_SUBSTATE_BLOCKED">
+        <description>Autonomous approach paused/blocked due to lost/invalid target, edge/clutter, thin pipe, concave surface, close-range misalignment, or max travel.</description>
+      </entry>
       <entry value="255" name="M22_CONTACT_SUBSTATE_INACTIVE">
         <description>Mode 30 inactive.</description>
       </entry>
@@ -72,10 +75,10 @@
         <description>No target detected within perception ROI.</description>
       </entry>
       <entry value="1" name="M22_SURFACE_CLASS_PLANE_LARGE">
-        <description>Large planar or smooth low-curvature surface (patch radius &gt;= 0.22 m).</description>
+        <description>Large planar or smooth low-curvature surface (patch radius &gt;= 0.25 m).</description>
       </entry>
       <entry value="2" name="M22_SURFACE_CLASS_PLANE_SMALL">
-        <description>Small planar patch (patch radius 0.12 - 0.22 m).</description>
+        <description>Small planar patch (patch radius 0.10 - 0.25 m).</description>
       </entry>
       <entry value="3" name="M22_SURFACE_CLASS_EDGE">
         <description>Step, corner, or edge discontinuity (unsafe for blind docking).</description>
@@ -117,6 +120,9 @@
       <entry value="256" name="M22_SURFACE_FLAG_AXIS_VALID">
         <description>Cylinder axis vector cyl_axis_ned is valid.</description>
       </entry>
+      <entry value="512" name="M22_SURFACE_FLAG_FRESH">
+        <description>Perception packet from companion is fresh on FCU (distinguishes active NONE from offline/no-signal).</description>
+      </entry>
     </enum>
 
     <enum name="M22_SHIELD_FLAGS" bitmask="true">
@@ -151,7 +157,7 @@
       <field type="uint16_t" name="shield_seq">Paired safety shield packet sequence number.</field>
       <field type="uint8_t" name="surface_class" enum="M22_SURFACE_CLASS">Classified target geometry class.</field>
       <field type="uint16_t" name="flags" enum="M22_SURFACE_FLAGS" display="bitmask">Validity, stability, curvature, and cylinder flags.</field>
-      <field type="float[3]" name="n_frd">Unit inward surface normal in probe FRD frame (points into target along push direction).</field>
+      <field type="float[3]" name="n_frd">Unit inward surface normal in body/LiDAR FRD frame (x forward, y right, z down; points into target; probe-axis calibration M22O_AX_DP/DY is applied on FCU).</field>
       <field type="float[3]" name="n_ned">Unit inward surface normal in world NED frame (valid when M22_SURFACE_FLAG_NED_VALID is set).</field>
       <field type="float" name="d_plane_m" units="m">Axial distance from probe tip to surface along probe +X.</field>
       <field type="float" name="d_core_m" units="m">Minimum obstacle clearance inside probe core cone.</field>
@@ -194,7 +200,7 @@
     </message>
 
     <message id="52203" name="M22_SAFETY_SHIELD">
-      <description>Companion (RK3588S) to FCU structured 3D obstacle safety shield and localization health packet (extensible replacement for DATA64 type=221).</description>
+      <description>[RESERVED — not yet enabled in production; DATA64 type=221 remains active] Companion (RK3588S) to FCU structured 3D obstacle safety shield and localization health packet.</description>
       <field type="uint32_t" name="obs_stamp_ms" units="ms">Observation timestamp mapped to FCU boot-clock domain.</field>
       <field type="uint16_t" name="seq">Monotonic shield packet sequence number.</field>
       <field type="uint16_t" name="flags" enum="M22_SHIELD_FLAGS" display="bitmask">Safety shield and localization health bitmask.</field>

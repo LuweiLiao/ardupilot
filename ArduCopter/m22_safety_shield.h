@@ -48,6 +48,8 @@ public:
         float    beta_rad;
         float    phi_rad;
         float    theta_star_rad;
+        bool     n_frd_ok;
+        Vector3f n_frd;
         bool     n_ned_ok;
         Vector3f n_ned;
         bool     curv_valid;
@@ -57,7 +59,13 @@ public:
         float    cyl_off_y_m;
         float    cyl_off_z_m;
         bool     cyl_allow_yaw;
+        bool     cyl_axis_claimed;
+        bool     cyl_axis_ok;
+        Vector3f cyl_axis_ned;
     };
+
+    float probe_ax_dp_rad() const { return radians(constrain_float(_ax_dp_deg.get(), -5.0f, 5.0f)); }
+    float probe_ax_dy_rad() const { return radians(constrain_float(_ax_dy_deg.get(), -5.0f, 5.0f)); }
 
     bool handle_probe_target_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms);
     bool handle_m22_surface_target(uint8_t sysid, uint8_t compid, const mavlink_m22_surface_target_t &pkt, uint32_t now_ms);
@@ -72,7 +80,10 @@ public:
                               Vector3f &accel_t_mss,
                               bool in_approach,
                               bool in_contact,
-                              bool is_unloading = false);
+                              bool is_unloading = false,
+                              float fwd_vx_cap = 1.0e6f,
+                              bool hmin_active = false,
+                              float hmin_v_down_max = 1.0e6f);
 
     void clamp_final_accel_ned(Vector3f &accel_ned, float &ff_d_mss,
                                bool is_unloading = false,
@@ -193,8 +204,11 @@ private:
     bool _pt_has_seq{false};
     uint16_t _pt_last_seq{0};
     bool _pt_paired_seq_valid{false};
+    bool _pt_current_paired{false};
     uint16_t _pt_paired_seq{0};
     uint32_t _pt_rx_ms{0};
+    bool _pt_unpaired_obs_ok{false};
+    uint32_t _pt_unpaired_obs_ms{0};
     bool _pt_new_for_log{false};
     uint32_t _pt_log_ms{0};
     uint32_t _pt_hud_ms{0};

@@ -95,7 +95,9 @@ def process_mavgen(self):
                 _f.write(_src_bytes)
         if os.path.isfile(_m22_apm):
             _apm_txt = open(_m22_apm, 'r', encoding='utf-8').read()
-            if '<include>m22.xml</include>' not in _apm_txt and '  <include>csAirLink.xml</include>' in _apm_txt:
+            if '<include>m22.xml</include>' not in _apm_txt:
+                if '  <include>csAirLink.xml</include>' not in _apm_txt:
+                    raise RuntimeError('M22 mavgen: csAirLink.xml anchor missing in ' + _m22_apm)
                 _apm_txt = _apm_txt.replace(
                     '  <include>csAirLink.xml</include>',
                     '  <include>csAirLink.xml</include>\n  <include>m22.xml</include>',

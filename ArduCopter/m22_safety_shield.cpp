@@ -551,6 +551,7 @@ bool M22SafetyShield::accept_probe_target(uint8_t sysid, uint8_t compid,
     }
     _pt_has_seq = true;
     _pt_last_seq = u.seq;
+    _pt_current_paired = require_shield_pair;
     if (require_shield_pair) {
         _pt_paired_seq_valid = true;
         _pt_paired_seq = u.shield_seq;
@@ -607,10 +608,17 @@ bool M22SafetyShield::handle_m22_surface_target(uint8_t sysid, uint8_t compid,
         u.n_ned = nn / nnl;
         u.ned_ok = true;
     }
-    u.d_plane_m = isfinite(pkt.d_plane_m) ? pkt.d_plane_m : 30.0f;
-    u.d_core_m  = isfinite(pkt.d_core_m)  ? pkt.d_core_m  : 30.0f;
-    u.r_patch_m = isfinite(pkt.r_patch_m) ? pkt.r_patch_m : 0.0f;
-    u.sigma_rad = isfinite(pkt.sigma_deg) ? radians(pkt.sigma_deg) : 0.0f;
+    u.cyl_axis_claimed = (pkt.flags & M22_SURFACE_FLAG_AXIS_VALID) != 0U;
+    const Vector3f cax(pkt.cyl_axis_ned[0], pkt.cyl_axis_ned[1], pkt.cyl_axis_ned[2]);
+    const float caxl = cax.length();
+    if (u.cyl_axis_claimed && !cax.is_nan() && !cax.is_inf() && caxl > 0.5f) {
+        u.cyl_axis_ned = cax / caxl;
+        u.cyl_axis_ok = true;
+    }
+    u.d_plane_m = isfinite(pkt.d_plane_m) ? pkt.d_plane_m : NAN;
+    u.d_core_m  = isfinite(pkt.d_core_m)  ? pkt.d_core_m  : NAN;
+    u.r_patch_m = isfinite(pkt.r_patch_m) ? pkt.r_patch_m : NAN;
+    u.sigma_rad = isfinite(pkt.sigma_deg) ? radians(pkt.sigma_deg) : NAN;
     u.rms_m     = pkt.rmse_mm * 0.001f;
     u.inliers   = pkt.pts_used;
     u.conf      = pkt.inlier_pct;
@@ -626,13 +634,50 @@ bool M22SafetyShield::handle_m22_surface_target(uint8_t sysid, uint8_t compid,
     }
     u.cyl_allow_yaw = (pkt.flags & M22_SURFACE_FLAG_CYL_ALLOW_YAW) != 0U;
     const bool pair_shield = (pkt.shield_seq != 0U) || is_enabled();
-    return accept_probe_target(sysid, compid, u, now_ms, pair_shield);
+    if (!pair_shield) {
+        const bool claims_valid = (pkt.flags & M22_SURFACE_FLAG_VALID) != 0U;
+        if (claims_valid && pkt.obs_stamp_ms == 0U) {
+            // Unpaired target asserting VALID must carry a synchronized non-zero obs_stamp_ms (R2-W1 #08, R2-W3 P2)
+            _pt_drop_count++;
+            return false;
+        }
+        if (pkt.obs_stamp_ms != 0U) {
+            const int32_t obs_age_ms = int32_t(now_ms - pkt.obs_stamp_ms);
+            if (obs_age_ms > 250 || obs_age_ms < -100) {
+                _pt_drop_count++;
+                return false;
+            }
+            if (_pt_has_rx && _pt_rx_ms != 0U && (now_ms - _pt_rx_ms) > 1000U) {
+                _pt_unpaired_obs_ok = false;
+            }
+            if (claims_valid && _pt_unpaired_obs_ok && int32_t(pkt.obs_stamp_ms - _pt_unpaired_obs_ms) <= 0) {
+                // Replayed non-advancing obs_stamp_ms cannot keep VALID/STABLE alive indefinitely
+                u.flags = uint16_t(u.flags & ~(M22ShieldMath::PT_FLAG_VALID | M22ShieldMath::PT_FLAG_STABLE));
+            }
+        }
+    }
+    const bool accepted = accept_probe_target(sysid, compid, u, now_ms, pair_shield);
+    if (accepted && !pair_shield && pkt.obs_stamp_ms != 0U) {
+        // Monotonic watermark: an older out-of-order timestamp must NEVER rewind _pt_unpaired_obs_ms (R3-W1 3.5)
+        if (!_pt_unpaired_obs_ok || int32_t(pkt.obs_stamp_ms - _pt_unpaired_obs_ms) > 0) {
+            _pt_unpaired_obs_ok = true;
+            _pt_unpaired_obs_ms = pkt.obs_stamp_ms;
+        }
+    }
+    return accepted;
 }
 
 void M22SafetyShield::get_probe_target_for_align(uint32_t now_ms, ProbeTargetAlignView &out) const
 {
     out = {};
-    const bool pt_fresh = _pt_has_rx && _pt_rx_ms != 0U && int32_t(now_ms - _pt_rx_ms) <= 250;
+    // Unsigned short window prevents 24.86-day signed wraparound resurrection (R2-W3 P2)
+    bool pt_fresh = _pt_has_rx && _pt_rx_ms != 0U && (now_ms - _pt_rx_ms) <= 250U;
+    if (pt_fresh && !_pt_current_paired && _pt.obs_stamp_ms != 0U) {
+        const int32_t obs_age_now = int32_t(now_ms - _pt.obs_stamp_ms);
+        if (obs_age_now > 350 || obs_age_now < -100) {
+            pt_fresh = false;
+        }
+    }
     out.fresh = pt_fresh;
     if (!pt_fresh) {
         return;
@@ -644,12 +689,22 @@ void M22SafetyShield::get_probe_target_for_align(uint32_t now_ms, ProbeTargetAli
     out.r_patch_m = _pt.r_patch_m;
     out.sigma_deg = degrees(_pt.sigma_rad);
     out.stable = (_pt.flags & M22ShieldMath::PT_FLAG_STABLE) != 0U;
-    out.valid = ((_pt.flags & M22ShieldMath::PT_FLAG_VALID) != 0U) && _pt_delta.valid && _pt_delta.within_35deg;
+    const bool cls_allowed = (_pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::PLANE_LARGE) ||
+                              _pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::PLANE_SMALL) ||
+                              _pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::CYLINDER));
+    // Guard against foreground core protrusion sticking >15 cm in front of the background plane (R2-W1 #03)
+    const bool core_ok = !isfinite(_pt.d_core_m) ||
+                         (_pt.d_core_m >= -0.05f && (_pt.d_plane_m - _pt.d_core_m) <= 0.15f);
+    const bool dist_ok = isfinite(_pt.d_plane_m) && _pt.d_plane_m >= -0.05f && _pt.d_plane_m < 10.0f && core_ok;
+    out.valid = cls_allowed && dist_ok && ((_pt.flags & M22ShieldMath::PT_FLAG_VALID) != 0U) &&
+                _pt_delta.valid && _pt_delta.within_35deg;
     out.dth_rad = _pt_delta.dth_rad;
     out.dpsi_rad = _pt_delta.dpsi_rad;
     out.beta_rad = _pt_delta.beta_rad;
     out.phi_rad = _pt_delta.phi_rad;
     out.theta_star_rad = _pt_delta.theta_star_rad;
+    out.n_frd_ok = _pt.normal_ok;
+    out.n_frd = _pt.n_frd;
     out.n_ned_ok = _pt.ned_ok;
     out.n_ned = _pt.n_ned;
     out.curv_valid = _pt.curv_valid;
@@ -659,16 +714,22 @@ void M22SafetyShield::get_probe_target_for_align(uint32_t now_ms, ProbeTargetAli
     out.cyl_off_y_m = _pt.cyl_off_y_m;
     out.cyl_off_z_m = _pt.cyl_off_z_m;
     out.cyl_allow_yaw = _pt.cyl_allow_yaw;
+    out.cyl_axis_claimed = _pt.cyl_axis_claimed;
+    out.cyl_axis_ok = _pt.cyl_axis_ok;
+    out.cyl_axis_ned = _pt.cyl_axis_ned;
 }
 
 // 50 Hz: contact-entry normal freeze (Def), 2 Hz HUD, M22N log.
 void M22SafetyShield::update_probe_target_50hz(uint32_t now_ms)
 {
-    const bool pt_fresh = _pt_has_rx && _pt_rx_ms != 0U && (now_ms - _pt_rx_ms) <= 200U;
+    const bool pt_fresh = _pt_has_rx && _pt_rx_ms != 0U && (now_ms - _pt_rx_ms) <= 250U;
     // REV-2 P1-1: only a target the companion marked PT_FLAG_VALID (PLANE / CYLINDER meeting all thresholds)
     // with a valid closed-form increment may drive the alignment HUD or the contact-entry normal freeze.
     // EDGE / CLUTTER / NONE frames still carry a (possibly non-zero) normal, but it is not trustworthy.
-    const bool pt_target_valid = pt_fresh && ((_pt.flags & M22ShieldMath::PT_FLAG_VALID) != 0U) && _pt_delta.valid;
+    const bool pt_cls_ok = (_pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::PLANE_LARGE) ||
+                            _pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::PLANE_SMALL) ||
+                            _pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::CYLINDER));
+    const bool pt_target_valid = pt_fresh && pt_cls_ok && ((_pt.flags & M22ShieldMath::PT_FLAG_VALID) != 0U) && _pt_delta.valid;
     Vector3f n_ned_live;
     bool n_live_ok = false;
     if (pt_target_valid && _pt.normal_ok) {
@@ -721,10 +782,6 @@ void M22SafetyShield::update_probe_target_50hz(uint32_t now_ms)
                 if (_pt.curv_valid) {
                     gcs().send_named_float("AlnK1", _pt.k1_inv_m);
                     gcs().send_named_float("AlnK2", _pt.k2_inv_m);
-                } else if (_pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::PLANE_LARGE) ||
-                           _pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::PLANE_SMALL)) {
-                    gcs().send_named_float("AlnK1", 0.0f);
-                    gcs().send_named_float("AlnK2", 0.0f);
                 }
                 if (_pt.cyl_off_valid) {
                     gcs().send_named_float("AlnLat", norm(_pt.cyl_off_y_m, _pt.cyl_off_z_m));
@@ -809,7 +866,7 @@ void M22SafetyShield::send_m22_contact_status_5hz(uint32_t now_ms)
     cs.pipe_lat_err_m = NAN;
 
 #if AP_M22_FORCE_SENSOR_ENABLED
-    if (copter.force_sensor.healthy() && copter.force_sensor.weight_fresh(250U)) {
+    if (copter.force_sensor.healthy() && copter.force_sensor.weight_fresh(200U)) {
         cs.force_meas_n = copter.force_sensor.get_force_n();
     }
 #endif
@@ -832,18 +889,29 @@ void M22SafetyShield::send_m22_contact_status_5hz(uint32_t now_ms)
     const bool pt_fresh = _pt_has_rx && _pt_rx_ms != 0U && (now_ms - _pt_rx_ms) <= 250U;
     if (pt_fresh) {
         cs.surface_class = _pt.cls;
-        uint16_t sflags = uint16_t(_pt.flags & 0x000FU);
+        const bool cls_allowed = (_pt.cls == M22_SURFACE_CLASS_PLANE_LARGE ||
+                                  _pt.cls == M22_SURFACE_CLASS_PLANE_SMALL ||
+                                  _pt.cls == M22_SURFACE_CLASS_CYLINDER);
+        const bool pt_target_valid = cls_allowed && ((_pt.flags & M22ShieldMath::PT_FLAG_VALID) != 0U) && _pt_delta.valid;
+        uint16_t sflags = uint16_t(_pt.flags & 0x000FU) | M22_SURFACE_FLAG_FRESH;
+        if (!pt_target_valid) {
+            sflags = uint16_t(sflags & ~M22_SURFACE_FLAG_VALID);
+        }
         if (_pt.curv_valid)    sflags |= M22_SURFACE_FLAG_CURV_VALID;
         if (_pt.cyl_off_valid) sflags |= M22_SURFACE_FLAG_CYL_OFF_VALID;
         if (_pt.cyl_allow_yaw) sflags |= M22_SURFACE_FLAG_CYL_ALLOW_YAW;
         if (_pt.ned_ok)        sflags |= M22_SURFACE_FLAG_NED_VALID;
+        if (_pt.cyl_axis_ok)   sflags |= M22_SURFACE_FLAG_AXIS_VALID;
         cs.surface_flags = sflags;
-        cs.align_sigma_deg = degrees(_pt.sigma_rad);
-        cs.r_patch_m = _pt.r_patch_m;
+        if (isfinite(_pt.sigma_rad)) {
+            cs.align_sigma_deg = degrees(_pt.sigma_rad);
+        }
+        if (isfinite(_pt.r_patch_m)) {
+            cs.r_patch_m = _pt.r_patch_m;
+        }
         if (isfinite(_pt.d_plane_m) && fabsf(_pt.d_plane_m) < 20.0f) {
             cs.d_plane_m = _pt.d_plane_m;
         }
-        const bool pt_target_valid = ((_pt.flags & M22ShieldMath::PT_FLAG_VALID) != 0U) && _pt_delta.valid;
         if (pt_target_valid) {
             cs.align_dth_deg = degrees(_pt_delta.dth_rad);
             cs.align_dpsi_deg = degrees(_pt_delta.dpsi_rad);
@@ -861,9 +929,6 @@ void M22SafetyShield::send_m22_contact_status_5hz(uint32_t now_ms)
             if (_pt.curv_valid) {
                 cs.k1_inv_m = _pt.k1_inv_m;
                 cs.k2_inv_m = _pt.k2_inv_m;
-            } else if (_pt.cls == M22_SURFACE_CLASS_PLANE_LARGE || _pt.cls == M22_SURFACE_CLASS_PLANE_SMALL) {
-                cs.k1_inv_m = 0.0f;
-                cs.k2_inv_m = 0.0f;
             }
             if (_pt.cyl_off_valid) {
                 cs.pipe_lat_err_m = norm(_pt.cyl_off_y_m, _pt.cyl_off_z_m);
@@ -1013,7 +1078,10 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
                                                             Vector3f &accel_t_mss,
                                                             bool in_approach,
                                                             bool in_contact,
-                                                            bool is_unloading)
+                                                            bool is_unloading,
+                                                            float fwd_vx_cap,
+                                                            bool hmin_active,
+                                                            float hmin_v_down_max)
 {
     ShieldAction act{};
     const uint32_t now_ms = AP_HAL::millis();
@@ -1051,12 +1119,35 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
     Vector3f a_ned = R_ned_from_tfru * accel_t_mss;
 
     if (act.guard_lost) {
-        const float vx = v_ned * xT_ned;
-        if (vx > 0.0f) {
-            v_ned -= xT_ned * vx;
+        // Jointly enforce v*xT <= 0 AND HMIN (v.z <= hmin_v_down_max) in GUARD_LOST before speed norm cap (R4-W1 3.3)
+        if ((v_ned * xT_ned > 0.0f) || (hmin_active && v_ned.z > hmin_v_down_max)) {
+            for (uint8_t iter = 0; iter < 12; iter++) {
+                const float vx = v_ned * xT_ned;
+                if (vx > 0.0f) {
+                    v_ned -= xT_ned * vx;
+                }
+                if (hmin_active && v_ned.z > hmin_v_down_max) {
+                    v_ned.z = hmin_v_down_max;
+                }
+            }
+            if (!hmin_active || hmin_v_down_max >= 0.0f) {
+                float shrink = 1.0f;
+                if (v_ned * xT_ned > 1.0e-5f) {
+                    shrink = 0.0f;
+                }
+                if (hmin_active && v_ned.z > hmin_v_down_max + 1.0e-5f && v_ned.z > 1.0e-6f) {
+                    shrink = MIN(shrink, MAX(0.0f, hmin_v_down_max) / v_ned.z);
+                }
+                if (shrink < 1.0f) {
+                    v_ned *= constrain_float(shrink, 0.0f, 1.0f);
+                }
+            }
             const float ax = a_ned * xT_ned;
             if (ax > 0.0f) {
                 a_ned -= xT_ned * ax;
+            }
+            if (hmin_active && hmin_v_down_max <= 0.0f && a_ned.z > 0.0f) {
+                a_ned.z = 0.0f;
             }
             act.clamped = true;
         }
@@ -1115,8 +1206,76 @@ M22SafetyShield::ShieldAction M22SafetyShield::apply_shield(const Matrix3f &R_ne
             _last_plane_active[k] = (k < _sh.num_planes && _sh.planes[k].valid && !ev.exempt[k]) &&
                                     ((v_ned * _sh.planes[k].n_ned) >= ev.v_max[k] - 0.05f || ev.v_max[k] <= 0.05f);
         }
-        const bool proj_clamped = M22ShieldMath::project_vel_accel_dykstra(
+        bool proj_clamped = M22ShieldMath::project_vel_accel_dykstra(
             v_ned, a_ned, _sh.planes, _sh.num_planes, ev.v_max, ev.a_max);
+        // Jointly enforce fwd_vx_cap (v*xT <= cap, cap=0 when stopped in STANDBY/BLOCKED/HOLD),
+        // HMIN (v.z <= hmin_v_down_max), and active obstacle half-spaces (R2-W1 #06, R3-W1 3.3).
+        const bool cap_x = (fwd_vx_cap < 1.0e5f);
+        const bool need_joint_x = cap_x && (v_ned * xT_ned > fwd_vx_cap || (fwd_vx_cap <= 0.0f && a_ned * xT_ned > 0.0f));
+        const bool need_joint_z = hmin_active && (v_ned.z > hmin_v_down_max);
+        if (need_joint_x || need_joint_z) {
+            proj_clamped = true;
+            for (uint8_t iter = 0; iter < 16; iter++) {
+                if (cap_x) {
+                    const float vx = v_ned * xT_ned;
+                    if (vx > fwd_vx_cap) {
+                        v_ned -= xT_ned * (vx - fwd_vx_cap);
+                    }
+                }
+                if (hmin_active && v_ned.z > hmin_v_down_max) {
+                    v_ned.z = hmin_v_down_max;
+                }
+                for (uint8_t k = 0; k < _sh.num_planes && k < 4U; k++) {
+                    if (!_sh.planes[k].valid) {
+                        continue;
+                    }
+                    const float vn = v_ned * _sh.planes[k].n_ned;
+                    if (vn > ev.v_max[k]) {
+                        v_ned -= _sh.planes[k].n_ned * (vn - ev.v_max[k]);
+                    }
+                }
+            }
+            // Feasible radial shrink toward origin v=0 whenever all upper bounds >= 0
+            bool all_nonneg = (!cap_x || fwd_vx_cap >= 0.0f) && (!hmin_active || hmin_v_down_max >= 0.0f);
+            for (uint8_t k = 0; k < _sh.num_planes && k < 4U; k++) {
+                if (_sh.planes[k].valid && ev.v_max[k] < 0.0f) {
+                    all_nonneg = false;
+                }
+            }
+            if (all_nonneg) {
+                float shrink = 1.0f;
+                if (cap_x) {
+                    const float vx = v_ned * xT_ned;
+                    if (vx > fwd_vx_cap + 1.0e-5f && vx > 1.0e-6f) {
+                        shrink = MIN(shrink, MAX(0.0f, fwd_vx_cap) / vx);
+                    }
+                }
+                if (hmin_active && v_ned.z > hmin_v_down_max + 1.0e-5f && v_ned.z > 1.0e-6f) {
+                    shrink = MIN(shrink, MAX(0.0f, hmin_v_down_max) / v_ned.z);
+                }
+                for (uint8_t k = 0; k < _sh.num_planes && k < 4U; k++) {
+                    if (!_sh.planes[k].valid) {
+                        continue;
+                    }
+                    const float vn = v_ned * _sh.planes[k].n_ned;
+                    if (vn > ev.v_max[k] + 1.0e-5f && vn > 1.0e-6f) {
+                        shrink = MIN(shrink, MAX(0.0f, ev.v_max[k]) / vn);
+                    }
+                }
+                if (shrink < 1.0f) {
+                    v_ned *= constrain_float(shrink, 0.0f, 1.0f);
+                }
+            }
+            if (cap_x && fwd_vx_cap <= 0.0f) {
+                const float ax_fin = a_ned * xT_ned;
+                if (ax_fin > 0.0f) {
+                    a_ned -= xT_ned * ax_fin;
+                }
+            }
+            if (hmin_active && hmin_v_down_max <= 0.0f && a_ned.z > 0.0f) {
+                a_ned.z = 0.0f;
+            }
+        }
         if (proj_clamped) {
             for (uint8_t k = 0; k < _sh.num_planes && k < 4; k++) {
                 if (_sh.planes[k].valid && !ev.exempt[k] && (v_ned * _sh.planes[k].n_ned) >= ev.v_max[k] - 0.05f) {

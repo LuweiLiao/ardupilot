@@ -68,7 +68,7 @@ const AP_Param::GroupInfo ModeTiltContact::var_info[] = {
     // @DisplayName: Loss-of-contact force threshold
     // @Description: Measured axial force below which contact loss is timed (while F_des >= F_TOUCH) and detach completion is confirmed.
     // @Units: N
-    // @Range: 0.0 2.0
+    // @Range: 0.05 2.0
     // @Increment: 0.05
     // @User: Advanced
     AP_GROUPINFO("F_LOSS", 5, ModeTiltContact, _f_loss, 0.2f),
@@ -288,6 +288,13 @@ bool ModeTiltContact::contact_active() const
     return _plan.active && _cnt.state == ContactState::CONTACT;
 }
 
+float ModeTiltContact::effective_f_loss() const
+{
+    const float f_max_eff = constrain_float(_f_max.get(), 1.0f, 15.0f);
+    const float f_touch_eff = constrain_float(_f_touch.get(), 0.1f, MIN(3.0f, f_max_eff));
+    return constrain_float(_f_loss.get(), 0.05f, MAX(0.05f, f_touch_eff * 0.8f));
+}
+
 bool ModeTiltContact::tilt_locked() const
 {
     if (!_plan.active) {
@@ -296,9 +303,9 @@ bool ModeTiltContact::tilt_locked() const
     if (_cnt.state == ContactState::CONTACT) {
         return true;
     }
-    // Keep tilt locked during DETACH / LOST_HOLD whenever probe still bears load >= f_loss,
-    // and during FAULT_HOLD when sensor dropped while loaded (R1-D P1-3).
-    const float f_loss_min = constrain_float(_f_loss.get(), 0.0f, 2.0f);
+    // Keep tilt locked during DETACH / LOST_HOLD whenever probe still bears load >= effective_f_loss(),
+    // and during FAULT_HOLD when sensor dropped while loaded (R1-D P1-3, R3-W1 3.6).
+    const float f_loss_min = effective_f_loss();
     if (_cnt.state == ContactState::DETACH || _cnt.state == ContactState::LOST_HOLD) {
         return _cnt.unload_ramping || (copter.force_sensor.healthy() && copter.force_sensor.get_force_n() >= f_loss_min);
     }
@@ -343,6 +350,7 @@ void ModeTiltContact::reset_contact_state()
     _cnt.front_max_T = 0.0f;
     _cnt.det_stage1_ms = 0;
     _cnt.det_two_stage = false;
+    _cnt.detach_req_latched = false;
     _cnt.yaw_fol_limited = false;
     _cnt.frz_guard_off = 0;
     _cnt.frz_reset_ms = 0;
@@ -354,6 +362,33 @@ void ModeTiltContact::reset_contact_state()
     copter.tritilt_cancel_align_goto();
     release_contact_freeze();
     _snap_filt.time_s = 0.0f;
+}
+
+void ModeTiltContact::cancel_auto_approach(bool notify, bool is_warn)
+{
+    const bool was_latched = _auto.latched;
+    _auto.latched = false;
+    _auto.stick_armed = false;
+    _auto.ever_locked = false;
+    _auto.align_pause = false;
+    _auto.dock_frozen = false;
+    _auto.tgt_valid = false;
+    _auto.speed_fine_latched = false;
+    _auto.pipe_thin_latched = false;
+    _auto.travel_acc_m = 0.0f;
+    _auto.freeze_travel_m = 0.0f;
+    _auto.freeze_blind_s = 0.0f;
+    _auto.freeze_lost_ms = 0;
+    _auto.yaw_rate_rads = 0.0f;
+    _auto.pivot_vy_ms = 0.0f;
+    _auto.pivot_vz_ms = 0.0f;
+    _auto.center_vy_ms = 0.0f;
+    _auto.center_vz_ms = 0.0f;
+    copter.tritilt_cancel_align_goto();
+    if (notify && was_latched) {
+        gcs().send_text(is_warn ? MAV_SEVERITY_WARNING : MAV_SEVERITY_INFO,
+                        "M22 Contact: auto approach stopped");
+    }
 }
 
 void ModeTiltContact::release_contact_freeze()
@@ -659,6 +694,7 @@ void ModeTiltContact::run()
         break;
 
     case AltHoldModeState::Flying:
+        _auto.pilot_yaw_active = !is_zero(target_yaw_rate_rads);
         update_contact(target_climb_rate_ms);
         {
             const float pilot_yaw_rads = target_yaw_rate_rads;
@@ -741,7 +777,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     const float f_max    = constrain_float(_f_max.get(), 1.0f, 15.0f);
     const float f_min    = constrain_float(_f_min.get(), 0.0f, f_max);
     const float f_touch  = constrain_float(_f_touch.get(), 0.1f, MIN(3.0f, f_max));
-    const float f_loss   = constrain_float(_f_loss.get(), 0.0f, f_touch * 0.8f);
+    const float f_loss   = effective_f_loss();
     const float f_over   = MAX(constrain_float(_f_over.get(), 2.0f, 25.0f), f_max + 2.0f);
     const float f_slew   = constrain_float(_f_slew.get(), 1.0f, 40.0f);
     const float f_filt_hz = constrain_float(_f_filt_hz.get(), 1.0f, 20.0f);
@@ -834,6 +870,31 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     if (ekf_reset_occurred || pos_lost) {
         frz_kill = true;
     }
+    // Highest-priority extreme overload guard (>1.5*f_over) runs BEFORE EKF reset / pos_lost and covers
+    // CONTACT, unloading DETACH, AND unloading FAULT_HOLD (preserving FAULT_HOLD recovery wait) (R3-W1/R4-W1 3.1 P0).
+    if (sensor_ok && f_raw_comp > 1.5f * f_over &&
+        (_cnt.state == ContactState::CONTACT ||
+         ((_cnt.state == ContactState::DETACH || _cnt.state == ContactState::FAULT_HOLD) && _cnt.unload_ramping))) {
+        frz_kill = true;
+        snap_axial_target();
+        if (_cnt.state != ContactState::FAULT_HOLD) {
+            _cnt.state = ContactState::LOST_HOLD;
+            _cnt.lost_clear_ms = 0;
+        }
+        _cnt.overload = true;
+        _cnt.f_des = 0.0f;
+        _cnt.f_ff = 0.0f;
+        _cnt.det_stage1_ms = 0;
+        _cnt.det_two_stage = false;
+        _cnt.unload_ramping = false;
+        _cnt.unload_retract_allow = false;
+        _cnt.unload_to_lost_hold = false;
+        _cnt.detach_req_latched = false;
+        _cnt.loss_ms = 0;
+        _cnt.over_ms = 0;
+        _cnt.warn_overload_ms = now_ms;
+        gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: overload %.1fN! Center stick", (double)f_raw_comp);
+    }
     if (_cnt.state == ContactState::CONTACT && (ekf_reset_occurred || pos_lost)) {
         if (ekf_reset_occurred) {
             snap_axial_target();
@@ -888,10 +949,17 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         }
     }
 
+    // Always clear auto-approach latch whenever leaving APPROACH, disabling AUTO_EN, or on sensor fault (W1-02)
+    const bool auto_enabled = (_auto_en.get() != 0);
+    if (_cnt.state != ContactState::APPROACH || !auto_enabled || !sensor_ok) {
+        cancel_auto_approach(false, false);
+    }
+
     // State machine
     _cnt.overload = false;
     _cnt.lead_clamped = false;
     bool detach_retract_cmd = false;
+    float v_auto_cmd = 0.0f;
 
     switch (_cnt.state) {
 
@@ -901,66 +969,433 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.v_adm = 0.0f;
         _cnt.over_ms = 0;
         _cnt.floor_detach_ms = 0;
+        _cnt.detach_req_latched = false;
         update_rate_snapshot_filter(dt);
-        const bool auto_enabled = (_auto_en.get() != 0);
         const bool shield_fault = copter.m22_safety_shield.guard_fault_active(now_ms);
+        const bool tritilt_busy = (copter._tritilt.state == TriTiltState::State::MANUAL ||
+                                   copter._tritilt.state == TriTiltState::State::RTZ_WAIT ||
+                                   copter._tritilt.state == TriTiltState::State::RTZ_ACTIVE);
         _auto.yaw_rate_rads = 0.0f;
         _auto.pivot_vy_ms = 0.0f;
         _auto.pivot_vz_ms = 0.0f;
         _auto.center_vy_ms = 0.0f;
         _auto.center_vz_ms = 0.0f;
 
+        const bool loaded_at_touch = sensor_ok && f_raw_comp >= f_touch;
+        const bool auto_inhibit = pos_lost || shield_fault || !sensor_ok || tritilt_busy || loaded_at_touch;
+
         if (!auto_enabled) {
-            if (_auto.latched) {
-                _auto.latched = false;
-                _auto.dock_frozen = false;
-                _auto.align_pause = false;
-                copter.tritilt_cancel_align_goto();
-            }
             _auto.sub = AutoSubState::STANDBY;
         } else {
-            // Sharp backward pitch stick (>50%) immediately exits auto-approach and lets pilot retract
+            // Any inhibit clears stick_armed so a held-forward stick cannot auto-launch upon recovery (R2-W1 #05)
+            if (auto_inhibit) {
+                if (!_auto.latched) {
+                    _auto.stick_armed = false;
+                }
+            } else if (!_auto.latched && fabsf(pitch_fwd) <= 0.05f) {
+                _auto.stick_armed = true;
+            }
+            // Sharp backward pitch stick (>50%) immediately exits auto-approach and trims excessive forward lead
             if (pitch_fwd < -0.50f) {
                 if (_auto.latched) {
-                    _auto.latched = false;
-                    _auto.dock_frozen = false;
-                    _auto.align_pause = false;
-                    copter.tritilt_cancel_align_goto();
-                    gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: auto approach stopped");
+                    cancel_auto_approach(true, false);
+                    const float cur_lead_now = (pos_ned_m - pos_act_m).tofloat() * xT;
+                    if (cur_lead_now > 0.05f) {
+                        pos_ned_m -= (xT * (cur_lead_now - 0.05f)).topostype();
+                    }
+                } else {
+                    _auto.stick_armed = false;
                 }
                 _auto.sub = AutoSubState::STANDBY;
-            } else if (!_auto.latched && pitch_fwd > 0.15f && !pos_lost && !shield_fault && sensor_ok) {
-                // Pushing pitch stick forward latches autonomous body-X feed + normal/curvature alignment
+            } else if (!_auto.latched && _auto.stick_armed && pitch_fwd > 0.15f && !auto_inhibit) {
+                // Rising-edge forward pitch stick latches autonomous body-X feed + normal/curvature alignment
                 _auto.latched = true;
+                _auto.stick_armed = false;
+                _auto.ever_locked = false;
                 _auto.dock_frozen = false;
                 _auto.align_pause = false;
                 _auto.tgt_valid = false;
+                _auto.speed_fine_latched = false;
+                _auto.pipe_thin_latched = false;
                 _auto.start_pos_ned = pos_act_m;
+                _auto.prev_pos_ned = pos_act_m;
+                _auto.travel_acc_m = 0.0f;
+                _auto.freeze_travel_m = 0.0f;
+                _auto.freeze_blind_s = 0.0f;
+                _auto.freeze_lost_ms = 0;
                 _auto.start_pitch_deg = copter._tritilt.pitch_off_deg;
                 _auto.start_yaw_rad = psi;
                 _auto.tgt_pitch_deg = _auto.start_pitch_deg;
                 _auto.tgt_yaw_rad = _auto.start_yaw_rad;
                 _auto.sub = AutoSubState::FEED_FAST;
                 gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: auto approach started");
-            } else if (_auto.latched && (pos_lost || shield_fault || !sensor_ok ||
-                       copter._tritilt.state == TriTiltState::State::MANUAL ||
-                       copter._tritilt.state == TriTiltState::State::RTZ_WAIT ||
-                       copter._tritilt.state == TriTiltState::State::RTZ_ACTIVE)) {
-                _auto.latched = false;
-                _auto.dock_frozen = false;
-                _auto.align_pause = false;
-                copter.tritilt_cancel_align_goto();
+            } else if (_auto.latched && (pos_lost || shield_fault || !sensor_ok || tritilt_busy)) {
+                cancel_auto_approach(true, true);
                 _auto.sub = AutoSubState::STANDBY;
-                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: auto approach stopped");
             }
             if (!_auto.latched) {
-                _auto.sub = AutoSubState::STANDBY;
+                if (_auto.sub != AutoSubState::BLOCKED) {
+                    _auto.sub = AutoSubState::STANDBY;
+                }
+                // Clear BLOCKED indicator back to STANDBY once pilot centers stick or pulls back
+                if (_auto.sub == AutoSubState::BLOCKED && pitch_fwd <= 0.05f && _auto.stick_armed) {
+                    _auto.sub = AutoSubState::STANDBY;
+                }
             }
+        }
+
+        // Evaluate auto-approach target/alignment BEFORE touch check so blocked/paused/search states never press into CONTACT (W1-08, R2-W1 #02/#03/#04)
+        bool auto_aligned_for_touch = false;
+        if (_auto.latched && pitch_fwd >= -0.50f) {
+            const float v_fast = constrain_float(_v_fast.get(), 0.03f, 0.30f);
+            const float v_fine = constrain_float(_v_fine.get(), 0.02f, v_fast);
+            const float d_slow = constrain_float(_d_slow.get(), 0.25f, 1.20f);
+            const float d_freeze = constrain_float(_d_freeze.get(), 0.15f, MIN(0.50f, d_slow));
+            const float aln_rate = constrain_float(_aln_rate.get(), 1.0f, 10.0f);
+
+            float step_x = 0.0f;
+            if (ekf_reset_occurred) {
+                _auto.prev_pos_ned = pos_act_m;
+            } else {
+                step_x = (pos_act_m - _auto.prev_pos_ned).tofloat() * xT;
+                _auto.prev_pos_ned = pos_act_m;
+                if (step_x > 0.0f) {
+                    _auto.travel_acc_m += step_x;
+                    if (_auto.dock_frozen) {
+                        // Monotonic freeze-phase axial travel across ALL sub-branches (R2-W1 #04)
+                        _auto.freeze_travel_m += step_x;
+                    }
+                }
+            }
+
+            M22SafetyShield::ProbeTargetAlignView pt {};
+            copter.m22_safety_shield.get_probe_target_for_align(now_ms, pt);
+
+            // Pilot yaw takeover or freeze-phase travel ceiling exceeded cancels auto-approach unconditionally
+            // BEFORE any target/hazard classification so no invalid/fault branch can bypass cancellation (R2-W1 #04, R4-W1 3.2).
+            if (_auto.dock_frozen && _auto.pilot_yaw_active) {
+                v_auto_cmd = 0.0f;
+                cancel_auto_approach(true, true);
+                _auto.sub = AutoSubState::BLOCKED;
+            } else if (_auto.dock_frozen && _auto.freeze_travel_m > d_freeze + 0.05f) {
+                v_auto_cmd = 0.0f;
+                cancel_auto_approach(false, false);
+                _auto.sub = AutoSubState::BLOCKED;
+                if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
+                    _auto.warn_ms = now_ms;
+                    gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: waiting valid target");
+                }
+            } else if (_auto.travel_acc_m > 2.5f) {
+                v_auto_cmd = 0.0f;
+                cancel_auto_approach(false, false);
+                _auto.sub = AutoSubState::BLOCKED;
+                if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
+                    _auto.warn_ms = now_ms;
+                    gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: auto approach max travel");
+                }
+            } else if (pt.fresh && pt.valid) {
+                const bool is_pipe = (pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::CYLINDER));
+                const bool concave_reject = pt.curv_valid && (pt.k1_inv_m < -0.5f);
+                const bool pipe_missing_geom = is_pipe && (!pt.curv_valid || !pt.cyl_off_valid || pt.k1_inv_m <= 0.0f);
+                if (is_pipe && pt.curv_valid) {
+                    if (fabsf(pt.k1_inv_m) > 20.0f) {
+                        _auto.pipe_thin_latched = true;
+                    } else if (fabsf(pt.k1_inv_m) < 18.0f) {
+                        _auto.pipe_thin_latched = false;
+                    }
+                } else {
+                    _auto.pipe_thin_latched = false;
+                }
+
+                // Validate small-pipe decoupled axis geometry up front (project calibrated probe axis p_frd, check orthogonality, R2-W1 #07 & R2-W2 3.3)
+                const float cur_pit = copter._tritilt.pitch_off_deg;
+                const float L_eff = constrain_float(0.68f + MAX(pt.d_plane_m, 0.0f), 0.68f, 2.2f);
+                const float opt_lever = (pt.curv_valid && isfinite(pt.k1_inv_m))
+                    ? constrain_float(1.0f + L_eff * fabsf(pt.k1_inv_m), 1.0f, 20.0f) : 1.0f;
+                const bool pipe_hold_rot = is_pipe && pt.cyl_off_valid && (opt_lever > 3.0f);
+
+                float eff_dth_rad = pt.dth_rad;
+                float eff_dpsi_rad = pt.dpsi_rad;
+                bool lock_pit_for_pipe = false;
+                bool lock_yaw_for_pipe = false;
+                bool axis_geom_fault = false;
+                if (pipe_hold_rot) {
+                    if (pt.cyl_axis_ok) {
+                        const Matrix3f R_b2n = ahrs.get_rotation_body_to_ned();
+                        const Vector3f e_frd = R_b2n.mul_transpose(pt.cyl_axis_ned);
+                        const float elen = e_frd.length();
+                        const float ax_dp = copter.m22_safety_shield.probe_ax_dp_rad();
+                        const float ax_dy = copter.m22_safety_shield.probe_ax_dy_rad();
+                        const Vector3f p_frd(cosf(ax_dp) * cosf(ax_dy), cosf(ax_dp) * sinf(ax_dy), -sinf(ax_dp));
+                        if (!e_frd.is_nan() && elen > 0.5f) {
+                            const Vector3f e_u = e_frd / elen;
+                            const bool ortho_ok = !pt.n_frd_ok || (fabsf(e_u * pt.n_frd) < 0.35f);
+                            Vector3f n_perp = p_frd - e_u * (p_frd * e_u);
+                            const float npl = n_perp.length();
+                            if (ortho_ok && npl > 0.25f) {
+                                n_perp /= npl;
+                                const bool hemi_ok = !pt.n_frd_ok || ((n_perp * pt.n_frd) > 0.0f);
+                                const Vector3f e312 = R_b2n.to_euler312();
+                                const auto d_ax = M22ShieldMath::compute_probe_align_delta(
+                                    n_perp, e312.y, ax_dp, ax_dy,
+                                    uint8_t(M22ShieldMath::ProbeTargetClass::PLANE_LARGE), true);
+                                if (hemi_ok && d_ax.valid) {
+                                    eff_dth_rad = d_ax.dth_rad;
+                                    eff_dpsi_rad = d_ax.dpsi_rad;
+                                } else {
+                                    axis_geom_fault = true;
+                                }
+                            } else {
+                                axis_geom_fault = true;
+                            }
+                        } else {
+                            axis_geom_fault = true;
+                        }
+                    } else if (pt.cyl_axis_claimed) {
+                        // Sender explicitly claimed AXIS_VALID but vector was zero/non-finite -> reject (R3-W1 3.4)
+                        axis_geom_fault = true;
+                    } else {
+                        lock_pit_for_pipe = !pt.cyl_allow_yaw;
+                        lock_yaw_for_pipe = pt.cyl_allow_yaw;
+                    }
+                }
+
+                if (_auto.pipe_thin_latched || pipe_missing_geom || concave_reject || axis_geom_fault) {
+                    // Explicit geometric hazard: latch ever_locked (prevent blind FEED_FAST on later drop, R2-W1 #03)
+                    // and revoke dock_frozen (prevent blind FINAL_DOCK on later NONE, R2-W1 #04)
+                    _auto.ever_locked = true;
+                    _auto.dock_frozen = false;
+                    v_auto_cmd = 0.0f;
+                    copter.tritilt_cancel_align_goto();
+                    _auto.sub = AutoSubState::BLOCKED;
+                    if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
+                        _auto.warn_ms = now_ms;
+                        gcs().send_text(MAV_SEVERITY_WARNING,
+                                        _auto.pipe_thin_latched ? "M22 Contact: pipe too thin"
+                                                                : "M22 Contact: waiting valid target");
+                    }
+                } else {
+                    _auto.ever_locked = true;
+
+                    // Freeze target setpoints once dock_frozen is active (W1-17)
+                    if (!_auto.dock_frozen && (!_auto.tgt_valid || pt.seq != _auto.last_pt_seq)) {
+                        _auto.tgt_valid = true;
+                        _auto.last_pt_seq = pt.seq;
+                        const float dth_pkt_deg = degrees(eff_dth_rad);
+                        _auto.tgt_pitch_deg = constrain_float(cur_pit + dth_pkt_deg,
+                                                              _auto.start_pitch_deg - 20.0f,
+                                                              _auto.start_pitch_deg + 20.0f);
+                        const float yaw_delta_from_start = constrain_float(
+                            wrap_PI((psi + eff_dpsi_rad) - _auto.start_yaw_rad),
+                            -radians(20.0f), radians(20.0f));
+                        _auto.tgt_yaw_rad = wrap_PI(_auto.start_yaw_rad + yaw_delta_from_start);
+                    }
+
+                    const float rem_pit_deg = _auto.tgt_pitch_deg - cur_pit;
+                    const float rem_yaw_rad = wrap_PI(_auto.tgt_yaw_rad - psi);
+                    const float rem_yaw_deg = degrees(rem_yaw_rad);
+                    const float cmd_err_deg = norm(lock_pit_for_pipe ? 0.0f : rem_pit_deg,
+                                                   lock_yaw_for_pipe ? 0.0f : rem_yaw_deg);
+                    const float true_phi_deg = isfinite(pt.phi_rad) ? degrees(pt.phi_rad) : 90.0f;
+                    const float lat_m = (is_pipe && pt.cyl_off_valid) ? norm(pt.cyl_off_y_m, pt.cyl_off_z_m) : 0.0f;
+                    const float lat_tol_freeze = is_pipe
+                        ? constrain_float(0.055f / MAX(pt.k1_inv_m, 1.0f), 0.006f, 0.020f) : 0.020f;
+                    // Real incidence angle governs non-pipe planes/curves; for small pipes circumferential angle is governed by lat_m
+                    const float gate_err_deg = pipe_hold_rot ? cmd_err_deg : MAX(cmd_err_deg, true_phi_deg);
+
+                    // Below D_FREEZE, freeze attitude ONLY when genuinely aligned (NO blind forced dock at <=0.18 m! W1-07/W2-03)
+                    if (!_auto.dock_frozen && pt.d_plane_m <= d_freeze &&
+                        gate_err_deg <= 3.5f && lat_m <= lat_tol_freeze && true_phi_deg <= 5.5f) {
+                        _auto.dock_frozen = true;
+                        _auto.align_pause = false;
+                        _auto.freeze_lost_ms = 0;
+                        _auto.freeze_blind_s = 0.0f;
+                        _auto.freeze_travel_m = 0.0f;
+                        copter.tritilt_cancel_align_goto();
+                        gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: final dock (attitude locked)");
+                    }
+
+                    if (_auto.dock_frozen) {
+                        // Abort final dock if freeze travel ceiling exceeded -> cancel auto (no 1-tick re-freeze, R3-W1 3.2)
+                        if (_auto.freeze_travel_m > d_freeze + 0.05f) {
+                            v_auto_cmd = 0.0f;
+                            cancel_auto_approach(false, false);
+                            _auto.sub = AutoSubState::BLOCKED;
+                            if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
+                                _auto.warn_ms = now_ms;
+                                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: waiting valid target");
+                            }
+                        } else if (true_phi_deg > 7.0f || (is_pipe && lat_m > MAX(0.035f, 2.0f * lat_tol_freeze))) {
+                            _auto.dock_frozen = false;
+                            _auto.align_pause = true;
+                            v_auto_cmd = 0.0f;
+                            _auto.sub = AutoSubState::BLOCKED;
+                            if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
+                                _auto.warn_ms = now_ms;
+                                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: waiting valid target");
+                            }
+                        } else {
+                            _auto.sub = AutoSubState::FINAL_DOCK;
+                            v_auto_cmd = v_fine;
+                            auto_aligned_for_touch = true;
+                            if (is_pipe && pt.cyl_off_valid && pt.d_plane_m > 0.03f) {
+                                _auto.center_vy_ms = (fabsf(pt.cyl_off_y_m) > 0.002f)
+                                    ? constrain_float(pt.cyl_off_y_m * 0.65f, -0.05f, 0.05f) : 0.0f;
+                                _auto.center_vz_ms = (fabsf(pt.cyl_off_z_m) > 0.002f)
+                                    ? constrain_float(-pt.cyl_off_z_m * 0.65f, -0.05f, 0.05f) : 0.0f;
+                            }
+                        }
+                    } else {
+                        const bool close_misaligned = (pt.d_plane_m <= 0.18f) &&
+                            (gate_err_deg > 3.5f || lat_m > lat_tol_freeze || true_phi_deg > 5.5f);
+                        if (gate_err_deg > 5.0f || lat_m > MAX(0.035f, 2.0f * lat_tol_freeze) || close_misaligned) {
+                            _auto.align_pause = true;
+                        } else if (gate_err_deg < 2.2f && lat_m < lat_tol_freeze && true_phi_deg < 4.5f) {
+                            _auto.align_pause = false;
+                        }
+
+                        if (pt.d_plane_m <= d_slow) {
+                            _auto.speed_fine_latched = true;
+                        } else if (pt.d_plane_m > d_slow + 0.08f) {
+                            _auto.speed_fine_latched = false;
+                        }
+
+                        const float base_rate_lim = _auto.speed_fine_latched ? MIN(aln_rate, 2.5f) : aln_rate;
+                        const float kp_ang = (pipe_hold_rot && pt.cyl_axis_ok) ? 1.5f : (1.5f / opt_lever);
+                        const float rate_lim = (pipe_hold_rot && pt.cyl_axis_ok)
+                            ? base_rate_lim
+                            : constrain_float(base_rate_lim / sqrtf(opt_lever), 0.6f, base_rate_lim);
+                        const float pivot_scale = (is_pipe && pt.cyl_off_valid)
+                            ? constrain_float(1.0f / opt_lever, 0.0f, 1.0f) : 1.0f;
+
+                        // 1) Internal FCU pitch alignment
+                        if (!lock_pit_for_pipe && fabsf(rem_pit_deg) > 0.5f) {
+                            const float cmd_rate = constrain_float(fabsf(rem_pit_deg) * kp_ang, 0.4f, rate_lim);
+                            copter.tritilt_request_align_goto(_auto.tgt_pitch_deg, cmd_rate);
+                        } else {
+                            copter.tritilt_cancel_align_goto();
+                        }
+                        // 2) Internal FCU yaw alignment (also faded near current +-90 deg pitch, W1-15)
+                        const float cur_yaw_w = M22ShieldMath::probe_align_yaw_weight(th);
+                        if (!lock_yaw_for_pipe && fabsf(rem_yaw_deg) > 0.5f && cur_yaw_w > 0.01f) {
+                            _auto.yaw_rate_rads = constrain_float(rem_yaw_rad * kp_ang * cur_yaw_w,
+                                                                  -radians(rate_lim), radians(rate_lim));
+                        }
+                        // 3) Aim-point pivot compensation uses arbitrated yaw rate only (W1-10)
+                        const float eff_yaw_rads = _auto.pilot_yaw_active
+                            ? 0.0f
+                            : copter.m22_safety_shield.clamp_yaw_rate_rads(_auto.yaw_rate_rads);
+                        const float w_pit = radians(copter.tritilt_last_pitch_rate_dps());
+                        _auto.pivot_vy_ms = constrain_float(-pivot_scale * L_eff * cosf(th) * eff_yaw_rads, -0.18f, 0.18f);
+                        _auto.pivot_vz_ms = constrain_float(-pivot_scale * L_eff * w_pit, -0.18f, 0.18f);
+                        // 4) Pipe lateral centering in T_FRU (+y_FRU = +y_FRD, +z_FRU = -z_FRD)
+                        if (is_pipe && pt.cyl_off_valid) {
+                            _auto.center_vy_ms = (fabsf(pt.cyl_off_y_m) > 0.002f)
+                                ? constrain_float(pt.cyl_off_y_m * 0.75f, -0.10f, 0.10f) : 0.0f;
+                            _auto.center_vz_ms = (fabsf(pt.cyl_off_z_m) > 0.002f)
+                                ? constrain_float(-pt.cyl_off_z_m * 0.75f, -0.10f, 0.10f) : 0.0f;
+                        }
+
+                        if (close_misaligned) {
+                            _auto.sub = AutoSubState::BLOCKED;
+                            v_auto_cmd = 0.0f;
+                            if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
+                                _auto.warn_ms = now_ms;
+                                gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: waiting valid target");
+                            }
+                        } else if (_auto.align_pause) {
+                            _auto.sub = AutoSubState::ALIGNING;
+                            v_auto_cmd = 0.0f;
+                        } else if (_auto.speed_fine_latched) {
+                            _auto.sub = AutoSubState::FEED_FINE;
+                            v_auto_cmd = v_fine;
+                            auto_aligned_for_touch = (gate_err_deg <= 5.0f && true_phi_deg <= 6.0f && lat_m <= MAX(0.025f, 1.5f * lat_tol_freeze));
+                        } else {
+                            _auto.sub = AutoSubState::FEED_FAST;
+                            v_auto_cmd = v_fast;
+                        }
+                    }
+                }
+            } else {
+                // Invalid or absent target: separate genuine radar blind-zone (!fresh || NONE) from explicit hazard! (R2-W1 #03/#04)
+                const bool cls_edge_or_clutter = pt.fresh &&
+                    (pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::EDGE) ||
+                     pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::CLUTTER));
+                const bool explicit_non_none = pt.fresh && (pt.cls != uint8_t(M22ShieldMath::ProbeTargetClass::NONE));
+                const bool near_core_hazard = pt.fresh && isfinite(pt.d_core_m) && pt.d_core_m < 0.65f;
+                const bool frozen_surface_hazard = pt.fresh && explicit_non_none &&
+                    (cls_edge_or_clutter ||
+                     (isfinite(pt.phi_rad) && degrees(pt.phi_rad) > 7.0f) ||
+                     (isfinite(pt.d_plane_m) && (pt.d_plane_m > 0.10f || pt.d_plane_m < -0.05f)) ||
+                     (isfinite(pt.d_core_m) && pt.d_core_m < -0.05f) ||
+                     (isfinite(pt.d_plane_m) && isfinite(pt.d_core_m) && (pt.d_plane_m - pt.d_core_m) > 0.15f));
+                const bool explicit_hazard = _auto.dock_frozen ? frozen_surface_hazard
+                                                               : (explicit_non_none || near_core_hazard);
+
+                if (explicit_hazard) {
+                    // Explicit EDGE / CLUTTER / >35 deg invalid plane / close foreground core:
+                    // immediately revoke dock_frozen AND latch ever_locked so subsequent drops NEVER resume blind feed!
+                    _auto.ever_locked = true;
+                    _auto.dock_frozen = false;
+                    v_auto_cmd = 0.0f;
+                    copter.tritilt_cancel_align_goto();
+                    _auto.sub = AutoSubState::BLOCKED;
+                    if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
+                        _auto.warn_ms = now_ms;
+                        gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: waiting valid target");
+                    }
+                } else if (_auto.dock_frozen) {
+                    // Bounded final blind-zone docking after verified freeze (cumulative <= 4.0 s and <= d_freeze + 5 cm, R2-W1 #04)
+                    copter.tritilt_cancel_align_goto();
+                    _auto.freeze_blind_s += dt;
+                    const bool freeze_expired = (_auto.freeze_blind_s >= 4.0f) ||
+                                                (_auto.freeze_travel_m > d_freeze + 0.05f);
+                    if (freeze_expired) {
+                        v_auto_cmd = 0.0f;
+                        cancel_auto_approach(false, false);
+                        _auto.sub = AutoSubState::BLOCKED;
+                        if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
+                            _auto.warn_ms = now_ms;
+                            gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: waiting valid target");
+                        }
+                    } else {
+                        _auto.sub = AutoSubState::FINAL_DOCK;
+                        v_auto_cmd = v_fine;
+                        auto_aligned_for_touch = true;
+                    }
+                } else if (_auto.ever_locked) {
+                    // Target lost after lock or after prior hazard: NEVER resume blind V_FAST! (W1-01/W2-02/R2-W1 #03)
+                    v_auto_cmd = 0.0f;
+                    copter.tritilt_cancel_align_goto();
+                    _auto.sub = AutoSubState::BLOCKED;
+                    if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
+                        _auto.warn_ms = now_ms;
+                        gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: waiting valid target");
+                    }
+                } else {
+                    // Far-field open-space search (>1.5 m, never locked, no near obstacle): slow forward feed, NO touch engage!
+                    copter.tritilt_cancel_align_goto();
+                    _auto.sub = AutoSubState::FEED_FAST;
+                    v_auto_cmd = v_fast;
+                }
+            }
+        }
+
+        // Only allow automatic CONTACT engagement during verified aligned terminal approach, never during blind search or retreat (R2-W1 #02)
+        const bool auto_allow_touch = _auto.latched && _auto.ever_locked && (pitch_fwd >= 0.0f) && auto_aligned_for_touch;
+        const bool manual_allow_touch = (!auto_enabled) && (pitch_fwd > 0.0f);
+
+        if (_auto.latched && !auto_allow_touch && pitch_fwd >= 0.0f && sensor_ok && f_raw_comp >= f_touch) {
+            // Unexpected bump while searching/paused/blocked: zero axial lead and abort auto-approach (W1-08, R2-W1 #02/#06)
+            v_auto_cmd = 0.0f;
+            snap_axial_target();
+            cancel_auto_approach(true, true);
+            _auto.sub = AutoSubState::BLOCKED;
         }
 
         if (!pos_lost &&
             !shield_fault &&
-            sensor_ok && f_raw_comp >= f_touch && (pitch_fwd > 0.0f || _auto.latched)) {
+            sensor_ok && f_raw_comp >= f_touch && (manual_allow_touch || auto_allow_touch)) {
             const uint32_t seq = copter.force_sensor.weight_seq();
             if (_cnt.touch_ms == 0) {
                 _cnt.touch_ms = MAX(now_ms, 1U);
@@ -975,12 +1410,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             if (int32_t(now_ms - _cnt.touch_ms) >= 25 && _cnt.touch_samples >= 2U) {
                 // Engage CONTACT bumplessly: discard any approach lead, cancel auto-align and lock attitude!
                 snap_axial_target();
-                _auto.latched = false;
-                _auto.dock_frozen = false;
-                _auto.align_pause = false;
-                _auto.yaw_rate_rads = 0.0f;
+                cancel_auto_approach(false, false);
                 _auto.sub = AutoSubState::CONTACT;
-                copter.tritilt_cancel_align_goto();
                 _cnt.state = ContactState::CONTACT;
                 _cnt.f_des = constrain_float(_cnt.f_filt, f_min, f_max);
                 _cnt.engage_ms = MAX(now_ms, 1U);
@@ -996,6 +1427,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                 _cnt.snap_i = _snap_filt.i;
                 _cnt.det_stage1_ms = 0;
                 _cnt.det_two_stage = false;
+                _cnt.detach_req_latched = false;
                 _cnt.hr_since_ms = 0;
                 _cnt.hr_perp_ms = 0;
                 // T2-3: contact-entry heading reference for the +-8 deg yaw-follow band
@@ -1017,33 +1449,10 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     }
 
     case ContactState::CONTACT:
-        // T1-5 / T2-2: pilot detach (large pull > 50 %, or gentle pull held 350 ms at F_MIN) never steps
-        // the force to zero in one tick any more. Non-emergency detach is two-stage when a pre-contact
-        // rate snapshot exists: Stage 1 holds the contact force for <= 0.35 s while ONLY the pitch LESO/I
-        // relax back to the snapshot (spin/yaw untouched); Stage 2 ramps the force down at
-        // MAX(2 * F_SLEW, 30) N/s with -xT retract allowed. Without a snapshot Stage 2 starts directly.
-        // A real wall loss (f_raw < f_loss, below) keeps its immediate one-tick zero.
-        if (_cnt.det_stage1_ms == 0) {
-            bool pilot_detach = (pitch_fwd < -0.50f);
-            if (!pilot_detach && pitch_fwd < -0.05f && _cnt.f_des <= f_min + 0.05f) {
-                if (_cnt.floor_detach_ms == 0) {
-                    _cnt.floor_detach_ms = MAX(now_ms, 1U);
-                }
-                pilot_detach = int32_t(now_ms - _cnt.floor_detach_ms) >= 350;
-            } else if (!pilot_detach) {
-                _cnt.floor_detach_ms = 0;
-            }
-            if (pilot_detach) {
-                _cnt.floor_detach_ms = 0;
-                Vector3f z2_now, i_now;
-                if (_det_2st.get() != 0 && _cnt.snap_valid && attitude_control->get_rate_observer_snapshot(z2_now, i_now)) {
-                    _cnt.det_stage1_ms = MAX(now_ms, 1U);
-                    gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: detaching (pitch relax)");
-                } else {
-                    start_ramped_unload(true, false, "detaching", true, false);
-                    break;
-                }
-            }
+        // Latch large backward pilot pull first, then run safety guards (wall loss & extreme/sustained overload)
+        // BEFORE non-emergency detach transitions so overload protection can NEVER be bypassed (R2-W1 #01 P0).
+        if (pitch_fwd < -0.50f) {
+            _cnt.detach_req_latched = true;
         }
 
         // Loss-of-contact guard: surface slipped or vanished while actively commanding push force.
@@ -1059,6 +1468,22 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                 _cnt.f_ff = 0.0f;
                 _cnt.v_adm = 0.0f;
                 _cnt.over_ms = 0;
+                if (_cnt.detach_req_latched) {
+                    // Already unloaded off wall while pilot pulled back -> immediate zero-force DETACH
+                    snap_axial_target();
+                    _cnt.f_des = 0.0f;
+                    _cnt.f_ff = 0.0f;
+                    _cnt.loss_ms = 0;
+                    _cnt.floor_detach_ms = 0;
+                    _cnt.detach_req_latched = false;
+                    _cnt.state = ContactState::DETACH;
+                    _cnt.unload_ramping = false;
+                    _cnt.unload_retract_allow = false;
+                    _cnt.unload_to_lost_hold = false;
+                    _cnt.detach_clear_ms = 0;
+                    gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: detaching");
+                    break;
+                }
                 if (_cnt.loss_ms == 0) {
                     _cnt.loss_ms = MAX(now_ms, 1U);
                 }
@@ -1098,9 +1523,10 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         // Two-tier overload guard with hysteresis (0.90 * f_over release threshold):
         //   1. Instant hardware protection: zero feedforward immediately, back off f_des toward
         //      <= 0.5*f_max (preventing recovery kick), and actively yield backward on ANY peak > f_over.
-        //   2. Hysteresis prevents 1 noisy sample <= f_over from resetting the 200 ms latch timer.
-        //   3. Brief (<200 ms) impact spikes yield smoothly and resume force control; sustained
-        //      overload (>=200 ms above 0.90*f_over) or extreme impact (>1.5*f_over) latches LOST_HOLD.
+        //   2. Extreme (>1.5*f_over) or sustained (>=200 ms) overload ALWAYS cuts force to 0 and enters LOST_HOLD
+        //      even if pilot also pulled back on the same tick (R2-W1 #01 P0).
+        //   3. Transient (<200 ms) overload with active pilot detach pull zeros feedforward immediately and
+        //      transitions to ramped unload with f_ff clamped at 0 (no positive feedforward rebuild!).
         if ((f_raw_comp > f_over) || (_cnt.over_ms != 0 && f_raw_comp > 0.90f * f_over)) {
             frz_kill = true;
             _cnt.det_stage1_ms = 0;
@@ -1118,11 +1544,19 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                 _cnt.state = ContactState::LOST_HOLD;
                 _cnt.f_des = 0.0f;
                 _cnt.f_ff = 0.0f;
+                _cnt.detach_req_latched = false;
                 _cnt.lost_clear_ms = 0;
                 _cnt.loss_ms = 0;
                 _cnt.over_ms = 0;
                 _cnt.warn_overload_ms = now_ms;
                 gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: overload %.1fN! Center stick", (double)f_raw_comp);
+                break;
+            }
+            if (_cnt.detach_req_latched) {
+                // Transient spike while pilot is actively pulling back -> detach immediately with ZERO feedforward
+                _cnt.detach_req_latched = false;
+                start_ramped_unload(true, false, "detaching", true, false);
+                _cnt.f_ff = 0.0f;
                 break;
             }
             if (int32_t(now_ms - _cnt.warn_overload_ms) >= 1000) {
@@ -1135,6 +1569,30 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             break;
         } else {
             _cnt.over_ms = 0;
+            // Normal non-overloaded, non-lost contact: handle pilot two-stage / ramped detach
+            if (_cnt.det_stage1_ms == 0) {
+                bool pilot_detach = _cnt.detach_req_latched;
+                if (!pilot_detach && pitch_fwd < -0.05f && _cnt.f_des <= f_min + 0.05f) {
+                    if (_cnt.floor_detach_ms == 0) {
+                        _cnt.floor_detach_ms = MAX(now_ms, 1U);
+                    }
+                    pilot_detach = int32_t(now_ms - _cnt.floor_detach_ms) >= 350;
+                } else if (!pilot_detach) {
+                    _cnt.floor_detach_ms = 0;
+                }
+                if (pilot_detach) {
+                    _cnt.floor_detach_ms = 0;
+                    Vector3f z2_now, i_now;
+                    if (_det_2st.get() != 0 && _cnt.snap_valid && attitude_control->get_rate_observer_snapshot(z2_now, i_now)) {
+                        _cnt.det_stage1_ms = MAX(now_ms, 1U);
+                        gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: detaching (pitch relax)");
+                    } else {
+                        _cnt.detach_req_latched = false;
+                        start_ramped_unload(true, false, "detaching", true, false);
+                        break;
+                    }
+                }
+            }
         }
 
         {
@@ -1218,6 +1676,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                                      fabsf(z2_now.y - _cnt.snap_z2.y) < 0.10f &&
                                      fabsf(i_now.y - _cnt.snap_i.y) < 0.005f;
                 if (!obs_ok || settled || st1_age >= 350U) {
+                    _cnt.detach_req_latched = false;
                     start_ramped_unload(true, false, "detaching", true, obs_ok);
                     break;
                 }
@@ -1253,9 +1712,10 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         }
         if (_cnt.unload_ramping) {
             // Smooth controlled force ramp down at max(2*f_slew, 30 N/s) -> ZERO 1-tick force step! (AGY Redline #9)
+            // Monotonic cap prevents positive feedforward rebuild if f_ff was already cut to 0 by overload (R2-W1 #01).
             const float unload_rate = MAX(2.0f * f_slew, 30.0f);
             _cnt.f_des = MAX(0.0f, _cnt.f_des - unload_rate * dt);
-            _cnt.f_ff = ff_gain * _cnt.f_des;
+            _cnt.f_ff = MIN(_cnt.f_ff, ff_gain * _cnt.f_des);
             // Decay axial lead_m proportionally with f_des so stored position spring unwinds smoothly without jump
             const float frac = constrain_float(_cnt.f_des / MAX(_cnt.unload_start_f, 0.1f), 0.0f, 1.0f);
             const float target_lead = _cnt.unload_start_lead * frac;
@@ -1374,7 +1834,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         if (_cnt.unload_ramping) {
             const float unload_rate = MAX(2.0f * f_slew, 30.0f);
             _cnt.f_des = MAX(0.0f, _cnt.f_des - unload_rate * dt);
-            _cnt.f_ff = ff_gain * _cnt.f_des;
+            _cnt.f_ff = MIN(_cnt.f_ff, ff_gain * _cnt.f_des);
             const float frac = constrain_float(_cnt.f_des / MAX(_cnt.unload_start_f, 0.1f), 0.0f, 1.0f);
             const float target_lead = _cnt.unload_start_lead * frac;
             const float cur_lead = (pos_ned_m - pos_act_m).tofloat() * xT;
@@ -1414,170 +1874,25 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     if (!in_contact) {
         if (_cnt.state == ContactState::APPROACH) {
             if (_auto.latched && pitch_fwd >= -0.50f) {
-                const float v_fast = constrain_float(_v_fast.get(), 0.03f, 0.30f);
-                const float v_fine = constrain_float(_v_fine.get(), 0.02f, v_fast);
-                const float d_slow = constrain_float(_d_slow.get(), 0.25f, 1.20f);
-                const float d_freeze = constrain_float(_d_freeze.get(), 0.15f, MIN(0.50f, d_slow));
-                const float aln_rate = constrain_float(_aln_rate.get(), 1.0f, 10.0f);
-
-                const float travel_m = (pos_act_m - _auto.start_pos_ned).tofloat() * xT;
-                M22SafetyShield::ProbeTargetAlignView pt {};
-                copter.m22_safety_shield.get_probe_target_for_align(now_ms, pt);
-
-                float v_auto = 0.0f;
-                if (travel_m > 2.5f) {
-                    v_auto = 0.0f;
-                    copter.tritilt_cancel_align_goto();
-                    _auto.sub = AutoSubState::STANDBY;
-                    if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
-                        _auto.warn_ms = now_ms;
-                        gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: auto approach max travel");
-                    }
-                } else if (pt.fresh && pt.valid) {
-                    const bool is_pipe = (pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::CYLINDER));
-                    const bool pipe_too_thin = is_pipe && pt.curv_valid && (fabsf(pt.k1_inv_m) > 20.0f);
-                    if (pipe_too_thin) {
-                        v_auto = 0.0f;
-                        copter.tritilt_cancel_align_goto();
-                        _auto.sub = AutoSubState::ALIGNING;
-                        if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
-                            _auto.warn_ms = now_ms;
-                            gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: pipe too thin");
-                        }
-                    } else {
-                        const float cur_pit = copter._tritilt.pitch_off_deg;
-                        if (!_auto.tgt_valid || pt.seq != _auto.last_pt_seq) {
-                            _auto.tgt_valid = true;
-                            _auto.last_pt_seq = pt.seq;
-                            const float dth_pkt_deg = degrees(pt.dth_rad);
-                            _auto.tgt_pitch_deg = constrain_float(cur_pit + dth_pkt_deg,
-                                                                  _auto.start_pitch_deg - 20.0f,
-                                                                  _auto.start_pitch_deg + 20.0f);
-                            const float yaw_delta_from_start = constrain_float(
-                                wrap_PI((psi + pt.dpsi_rad) - _auto.start_yaw_rad),
-                                -radians(20.0f), radians(20.0f));
-                            _auto.tgt_yaw_rad = wrap_PI(_auto.start_yaw_rad + yaw_delta_from_start);
-                        }
-                        const float rem_pit_deg = _auto.tgt_pitch_deg - cur_pit;
-                        const float rem_yaw_rad = wrap_PI(_auto.tgt_yaw_rad - psi);
-                        const float rem_yaw_deg = degrees(rem_yaw_rad);
-                        const float L_eff = constrain_float(0.68f + MAX(pt.d_plane_m, 0.0f), 0.68f, 2.2f);
-                        const float opt_lever = (pt.curv_valid && isfinite(pt.k1_inv_m))
-                            ? constrain_float(1.0f + L_eff * fabsf(pt.k1_inv_m), 1.0f, 20.0f) : 1.0f;
-                        const bool pipe_hold_rot = is_pipe && pt.cyl_off_valid && (opt_lever > 3.0f);
-                        const bool lock_pit_for_pipe = pipe_hold_rot && !pt.cyl_allow_yaw;
-                        const bool lock_yaw_for_pipe = pipe_hold_rot && pt.cyl_allow_yaw;
-                        // For small pipes, circumferential incidence is controlled by lateral centering (lat_m),
-                        // so only non-locked rotation axes gate angular pause/freeze.
-                        const float err_deg = norm(lock_pit_for_pipe ? 0.0f : rem_pit_deg,
-                                                   lock_yaw_for_pipe ? 0.0f : rem_yaw_deg);
-                        const float lat_m = (is_pipe && pt.cyl_off_valid) ? norm(pt.cyl_off_y_m, pt.cyl_off_z_m) : 0.0f;
-
-                        // Below D_FREEZE, freeze attitude for clean straight final docking
-                        if (!_auto.dock_frozen && isfinite(pt.d_plane_m) && pt.d_plane_m <= d_freeze &&
-                            ((err_deg <= 3.0f && lat_m <= 0.020f) || pt.d_plane_m <= 0.18f)) {
-                            _auto.dock_frozen = true;
-                            _auto.align_pause = false;
-                            copter.tritilt_cancel_align_goto();
-                            gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: final dock (attitude locked)");
-                        }
-
-                        if (_auto.dock_frozen) {
-                            _auto.sub = AutoSubState::FINAL_DOCK;
-                            v_auto = v_fine;
-                            // Attitude stays frozen, but keep gentle lateral pipe centering against wind/tether
-                            // until the last 8 cm so small pipes stay centered on the crown at touchdown.
-                            if (is_pipe && pt.cyl_off_valid && pt.d_plane_m > 0.08f) {
-                                _auto.center_vy_ms = (fabsf(pt.cyl_off_y_m) > 0.004f)
-                                    ? constrain_float(pt.cyl_off_y_m * 1.0f, -0.06f, 0.06f) : 0.0f;
-                                _auto.center_vz_ms = (fabsf(pt.cyl_off_z_m) > 0.004f)
-                                    ? constrain_float(-pt.cyl_off_z_m * 1.0f, -0.06f, 0.06f) : 0.0f;
-                            }
-                        } else {
-                            if (err_deg > 5.0f || lat_m > 0.04f) {
-                                _auto.align_pause = true;
-                            } else if (err_deg < 2.0f && lat_m < 0.02f) {
-                                _auto.align_pause = false;
-                            }
-
-                            const float base_rate_lim = (pt.d_plane_m <= d_slow) ? MIN(aln_rate, 2.5f) : aln_rate;
-                            const float kp_ang = 1.5f / opt_lever;
-                            const float rate_lim = constrain_float(base_rate_lim / sqrtf(opt_lever), 0.6f, base_rate_lim);
-                            const float pivot_scale = (is_pipe && pt.cyl_off_valid)
-                                ? constrain_float(1.0f / opt_lever, 0.0f, 1.0f) : 1.0f;
-
-                            // 1) Internal FCU pitch alignment (latched per DATA64 seq, bounded +-20 deg)
-                            if (!lock_pit_for_pipe && fabsf(rem_pit_deg) > 0.5f) {
-                                const float cmd_rate = constrain_float(fabsf(rem_pit_deg) * kp_ang, 0.4f, rate_lim);
-                                copter.tritilt_request_align_goto(_auto.tgt_pitch_deg, cmd_rate);
-                            } else {
-                                copter.tritilt_cancel_align_goto();
-                            }
-                            // 2) Internal FCU yaw alignment (latched per DATA64 seq, bounded +-20 deg)
-                            if (!lock_yaw_for_pipe && fabsf(rem_yaw_deg) > 0.5f) {
-                                _auto.yaw_rate_rads = constrain_float(rem_yaw_rad * kp_ang, -radians(rate_lim), radians(rate_lim));
-                            }
-                            // 3) Aim-point pivot compensation in T_FRU: v_y = -L*cos(th)*w_yaw, v_z = -L*w_pit
-                            const float w_pit = radians(copter.tritilt_last_pitch_rate_dps());
-                            _auto.pivot_vy_ms = constrain_float(-pivot_scale * L_eff * cosf(th) * _auto.yaw_rate_rads, -0.18f, 0.18f);
-                            _auto.pivot_vz_ms = constrain_float(-pivot_scale * L_eff * w_pit, -0.18f, 0.18f);
-                            // 4) Pipe lateral centering in T_FRU (+y_FRU = +y_FRD, +z_FRU = -z_FRD)
-                            if (is_pipe && pt.cyl_off_valid) {
-                                _auto.center_vy_ms = (fabsf(pt.cyl_off_y_m) > 0.004f)
-                                    ? constrain_float(pt.cyl_off_y_m * 1.2f, -0.12f, 0.12f) : 0.0f;
-                                _auto.center_vz_ms = (fabsf(pt.cyl_off_z_m) > 0.004f)
-                                    ? constrain_float(-pt.cyl_off_z_m * 1.2f, -0.12f, 0.12f) : 0.0f;
-                            }
-
-                            if (_auto.align_pause) {
-                                _auto.sub = AutoSubState::ALIGNING;
-                                v_auto = 0.0f;
-                            } else if (pt.d_plane_m <= d_slow) {
-                                _auto.sub = AutoSubState::FEED_FINE;
-                                v_auto = v_fine;
-                            } else {
-                                _auto.sub = AutoSubState::FEED_FAST;
-                                v_auto = v_fast;
-                            }
-                        }
-                    }
-                } else if (pt.fresh &&
-                           (pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::EDGE) ||
-                            pt.cls == uint8_t(M22ShieldMath::ProbeTargetClass::CLUTTER)) &&
-                           (pt.d_plane_m < 0.65f || pt.d_core_m < 0.65f)) {
-                    // Do not blindly press into an edge/step/clutter at close range
-                    v_auto = 0.0f;
-                    copter.tritilt_cancel_align_goto();
-                    _auto.sub = AutoSubState::ALIGNING;
-                    if (int32_t(now_ms - _auto.warn_ms) >= 2000) {
-                        _auto.warn_ms = now_ms;
-                        gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: waiting valid target");
-                    }
-                } else if (_auto.dock_frozen) {
-                    _auto.sub = AutoSubState::FINAL_DOCK;
-                    v_auto = v_fine;
-                } else {
-                    // Target not yet inside ROI (>1.5 m): feed slowly at V_FAST without rotating attitude
-                    _auto.sub = AutoSubState::FEED_FAST;
-                    v_auto = v_fast;
-                }
-
                 float app_scale = 1.0f;
                 if (sensor_ok && f_raw_comp > 0.30f * f_touch) {
                     app_scale = constrain_float((f_touch - f_raw_comp) / MAX(0.70f * f_touch, 0.05f), 0.20f, 1.0f);
                 }
-                v_x_cmd = (pitch_fwd < 0.0f) ? (pitch_fwd * (2.0f * v_app)) : (v_auto * app_scale);
+                v_x_cmd = (pitch_fwd < 0.0f) ? (pitch_fwd * (2.0f * v_app)) : (v_auto_cmd * app_scale);
                 v_y_cmd = constrain_float(v_y_cmd + _auto.pivot_vy_ms + _auto.center_vy_ms, -tang_lim, tang_lim);
                 v_z_cmd = constrain_float(v_z_cmd + _auto.pivot_vz_ms + _auto.center_vz_ms, -tang_lim, tang_lim);
-            } else if (pitch_fwd >= 0.0f) {
+            } else if (!auto_enabled && pitch_fwd >= 0.0f) {
                 float app_scale = 1.0f;
                 // Pre-contact cushion during approach so the probe kisses the surface softly without overshoot
                 if (sensor_ok && f_raw_comp > 0.30f * f_touch) {
                     app_scale = constrain_float((f_touch - f_raw_comp) / MAX(0.70f * f_touch, 0.05f), 0.20f, 1.0f);
                 }
                 v_x_cmd = pitch_fwd * v_app * app_scale;
-            } else {
+            } else if (pitch_fwd < 0.0f) {
                 v_x_cmd = pitch_fwd * (2.0f * v_app);
+            } else {
+                // Auto-approach enabled in STANDBY/BLOCKED: never creep forward before rising-edge trigger (W1-03)
+                v_x_cmd = 0.0f;
             }
         } else {
             // DETACH, LOST_HOLD, FAULT_HOLD: block forward approach, allow immediate retreat (and feed bounded -xT retract into shaper)
@@ -1649,8 +1964,13 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     const float hmin = copter._tritilt.bf_hmin;
     const bool hmin_active = is_positive(hmin) && fabsf(th) > radians(5.0f);
     _plan.hmin_extra_m = M22Route2::hmin_extra_drop_m(ahrs.get_rotation_body_to_ned());
+    // Record pre-projection axial forward velocity ceiling when forward motion is forbidden (R2-W1 #06, R3-W1 3.3).
+    // Preserves smooth shaper braking when decelerating, while capping at 0.0 m/s once stopped so HMIN / shield
+    // projections can NEVER induce positive forward creep from pure tangential motion!
+    const float fwd_vx_cap = (!in_contact && v_x_cmd <= 0.0f) ? MAX(0.0f, _plan.vel_t_ms.x) : 1.0e6f;
     float h_target = 0.0f;
     float h_low = 0.0f;
+    float hmin_v_down_max = 1.0e6f;
     if (hmin_active) {
         float est_d_home;
         ahrs.get_relative_position_D_home(est_d_home);
@@ -1660,20 +1980,20 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         const Vector3f down_t = Rt * down;
         const float v_down = _plan.vel_t_ms * down_t;
         const float kp = 2.0f;
-        float v_down_max = sqrt_controller(MAX(h_low - hmin, 0.0f), kp, acc, 0.0f);
+        hmin_v_down_max = sqrt_controller(MAX(h_low - hmin, 0.0f), kp, acc, 0.0f);
         const bool detach_peel_allow = (_cnt.state == ContactState::DETACH) &&
                                        (detach_retract_cmd || (sensor_ok && f_raw_comp >= f_loss)) &&
                                        (sth > 0.0f) && (h_low > 0.20f);
         if (detach_peel_allow) {
-            v_down_max = MAX(v_down_max, 0.20f * sth);
+            hmin_v_down_max = MAX(hmin_v_down_max, 0.20f * sth);
         }
-        if (v_down > v_down_max) {
-            _plan.vel_t_ms -= down_t * (v_down - v_down_max);
+        if (v_down > hmin_v_down_max) {
+            _plan.vel_t_ms -= down_t * (v_down - hmin_v_down_max);
             if (in_contact) {
                 _cnt.v_adm = _plan.vel_t_ms.x;
             }
             const float a_down = _plan.accel_t_mss * down_t;
-            const float a_down_max = -MIN(kp * v_down_max, acc);
+            const float a_down_max = -MIN(kp * hmin_v_down_max, acc);
             if (a_down > a_down_max) {
                 _plan.accel_t_mss -= down_t * (a_down - a_down_max);
             }
@@ -1687,12 +2007,53 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         }
     }
 
-    // Track-3 M22SafetyShield post-shaper projection + Mode 30 CONTACT hard-intrusion / GUARD_LOST ramped unload
+    // Track-3 M22SafetyShield post-shaper projection + joint HMIN / fwd_vx_cap constraint enforcement (R3-W1 3.3)
     {
         const bool is_approach = (_cnt.state == ContactState::APPROACH);
         const bool is_unloading_pre = (_cnt.state == ContactState::DETACH || _cnt.state == ContactState::FAULT_HOLD) && _cnt.unload_ramping;
         const auto sact = copter.m22_safety_shield.apply_shield(
-            R, xT, pos_act_m, pos_ned_m, _plan.vel_t_ms, _plan.accel_t_mss, is_approach, in_contact, is_unloading_pre);
+            R, xT, pos_act_m, pos_ned_m, _plan.vel_t_ms, _plan.accel_t_mss,
+            is_approach, in_contact, is_unloading_pre, fwd_vx_cap, hmin_active, hmin_v_down_max);
+        // Also enforce joint (v*xT <= fwd_vx_cap AND v.z <= hmin_v_down_max) when shield is disabled (R3-W1 3.3)
+        if (!sact.enabled && fwd_vx_cap < 1.0e5f) {
+            Vector3f v_ned = R * _plan.vel_t_ms;
+            Vector3f a_ned = R * _plan.accel_t_mss;
+            if ((v_ned * xT > fwd_vx_cap) || (hmin_active && v_ned.z > hmin_v_down_max)) {
+                for (uint8_t iter = 0; iter < 12; iter++) {
+                    const float vx = v_ned * xT;
+                    if (vx > fwd_vx_cap) {
+                        v_ned -= xT * (vx - fwd_vx_cap);
+                    }
+                    if (hmin_active && v_ned.z > hmin_v_down_max) {
+                        v_ned.z = hmin_v_down_max;
+                    }
+                }
+                if (fwd_vx_cap >= 0.0f && (!hmin_active || hmin_v_down_max >= 0.0f)) {
+                    float shrink = 1.0f;
+                    const float vx = v_ned * xT;
+                    if (vx > fwd_vx_cap + 1.0e-5f && vx > 1.0e-6f) {
+                        shrink = MIN(shrink, MAX(0.0f, fwd_vx_cap) / vx);
+                    }
+                    if (hmin_active && v_ned.z > hmin_v_down_max + 1.0e-5f && v_ned.z > 1.0e-6f) {
+                        shrink = MIN(shrink, MAX(0.0f, hmin_v_down_max) / v_ned.z);
+                    }
+                    if (shrink < 1.0f) {
+                        v_ned *= constrain_float(shrink, 0.0f, 1.0f);
+                    }
+                }
+                if (fwd_vx_cap <= 0.0f) {
+                    const float ax = a_ned * xT;
+                    if (ax > 0.0f) {
+                        a_ned -= xT * ax;
+                    }
+                }
+                if (hmin_active && hmin_v_down_max <= 0.0f && a_ned.z > 0.0f) {
+                    a_ned.z = 0.0f;
+                }
+                _plan.vel_t_ms = Rt * v_ned;
+                _plan.accel_t_mss = Rt * a_ned;
+            }
+        }
         if (in_contact) {
             _cnt.v_adm = _plan.vel_t_ms.x;
             if (sact.enabled && (sact.hard_intrusion || sact.guard_lost)) {
@@ -1704,13 +2065,38 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     }
 
     const bool contact_or_unloading = in_contact || _cnt.unload_ramping;
+    // If start_ramped_unload() or contact_or_unloading zeroed axial x velocity after HMIN/shield projection,
+    // re-clamp tangential v_z so neither position integration nor velocity feedforward can violate HMIN (R5-W1 3.3).
+    auto clamp_tang_hmin = [&](Vector3f &vt) {
+        if (!hmin_active) {
+            return;
+        }
+        const float vz_ned = (R * vt).z;
+        if (vz_ned > hmin_v_down_max) {
+            const float up_z = R.c.z; // R(2, 2) = up.z
+            if (fabsf(up_z) > 0.05f) {
+                vt.z -= (vz_ned - hmin_v_down_max) / up_z;
+            } else {
+                vt.z = 0.0f;
+            }
+        }
+    };
+    if (hmin_active && _cnt.unload_ramping) {
+        clamp_tang_hmin(_plan.vel_t_ms);
+    }
     // Virtual target velocity (drives pos_ned_m; includes axial admittance v_adm in CONTACT)
     const Vector3f vel_ned_pos = R * _plan.vel_t_ms;
     // Inner velocity-loop feedforward: zero axial velocity feedforward during CONTACT and unload_ramping
     // so the 400 Hz velocity controller acts as a passive damper during smooth force ramp-down (AGY Redline #9).
-    const Vector3f vel_t_ctrl {contact_or_unloading ? 0.0f : _plan.vel_t_ms.x, _plan.vel_t_ms.y, _plan.vel_t_ms.z};
+    Vector3f vel_t_ctrl {contact_or_unloading ? 0.0f : _plan.vel_t_ms.x, _plan.vel_t_ms.y, _plan.vel_t_ms.z};
+    if (hmin_active && contact_or_unloading) {
+        clamp_tang_hmin(vel_t_ctrl);
+    }
     const Vector3f vel_ned = R * vel_t_ctrl;
     Vector3f accel_ned = R * _plan.accel_t_mss;
+    if (hmin_active && contact_or_unloading && hmin_v_down_max <= 0.0f && accel_ned.z > 0.0f) {
+        accel_ned.z = 0.0f;
+    }
 
     // Horizontal aerodynamic drag feedforward
     const float drag = loiter_nav->get_m22_drag();
@@ -1795,7 +2181,9 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     // horizontal/vertical velocity integrators frozen so force cannot wind up uncontrollably.
     const bool probe_loaded_in_hold =
         ((_cnt.state == ContactState::LOST_HOLD || _cnt.state == ContactState::FAULT_HOLD) ||
-         (_cnt.state == ContactState::APPROACH && pitch_fwd <= 0.0f)) &&
+         (_cnt.state == ContactState::APPROACH &&
+          (pitch_fwd <= 0.0f ||
+           (_auto_en.get() != 0 && _auto.sub != AutoSubState::FEED_FINE && _auto.sub != AutoSubState::FINAL_DOCK)))) &&
         sensor_ok && (_cnt.f_filt >= f_loss || f_raw_comp >= f_loss);
     if (probe_loaded_in_hold && !is_unloading_final && lead_m > 0.0f) {
         pos_ned_m -= (xT * lead_m).topostype();
