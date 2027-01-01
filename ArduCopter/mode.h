@@ -2038,6 +2038,14 @@ private:
     void update_contact(float climb_rate_ms);
     void stop_plan();
     void reset_contact_state();
+    // T2-1/T2-2: approach snapshot filter + contact-state LESO / rate-I freeze management
+    void update_rate_snapshot_filter(float dt);
+    void release_contact_freeze();
+    void apply_contact_freeze(uint32_t now_ms, float dt, bool kill);
+    // T2-3: slow yaw-target follow while pressing (returns added yaw rate, rad/s)
+    float contact_yaw_follow_rate_rads(float pilot_yaw_rate_rads);
+    // Wall-stiffness guard for the contact freeze / yaw follow (runs every update_contact() tick)
+    void update_contact_hold_guard(uint32_t now_ms, float dt);
 
     AP_Float _mass;
     AP_Float _f_min;
@@ -2055,6 +2063,11 @@ private:
     AP_Float _v_adm_max;
     AP_Float _lead_max;
     AP_Int16 _loss_ms;
+    AP_Int8  _hr_en;          // TCNT_HR_EN: allocator headroom interlock (T1-2)
+    AP_Int8  _att_frz;        // TCNT_ATT_FRZ: contact LESO + rate-I freeze axis mask (T2-1)
+    AP_Float _frz_max_s;      // TCNT_FRZ_MAX_S: max freeze duration before 5 s slow release
+    AP_Float _yaw_fol;        // TCNT_YAW_FOL: contact yaw-target follow time constant (T2-3)
+    AP_Int8  _det_2st;        // TCNT_DET_2ST: two-stage pilot detach (pitch snapshot relax + hold), REV-1 P1-4
 
     struct {
         bool active;
@@ -2067,6 +2080,9 @@ private:
         bool clamp_reported;
         uint16_t ne_reset_cnt;
         uint32_t log_ms;
+        uint32_t log_d_ms;
+        float hmin_ff_k;          // T1-3 slew-limited HMIN downward-FF scale (0..1)
+        float hmin_extra_m;       // T1-4 extra clearance from airframe lowest point (m)
     } _plan;
 
     struct {
@@ -2100,7 +2116,44 @@ private:
         uint32_t sensor_ok_ms;
         uint32_t warn_overload_ms;
         uint32_t gcs_ms;
+        // T1-2 allocator headroom interlock
+        uint32_t hr_since_ms;
+        uint32_t hr_perp_ms;
+        uint32_t hr_warn_ms;
+        uint8_t  hr_flags;        // bit0 trig, bit1 hold growth, bit2 back-off, bit3 perp trip, bit4 snapshot valid
+        float    front_max_T;
+        // T2-1 freeze snapshot
+        Vector3f snap_z2;         // x diff, y pitch, z spin (rad/s/s)
+        Vector3f snap_i;
+        bool     snap_valid;
+        uint32_t frz_start_ms;
+        uint8_t  frz_req_mask;    // contract bits currently requested (0 = released)
+        bool     frz_slow_released;
+        // T2-2 two-stage detach
+        uint32_t det_stage1_ms;   // != 0 while Stage 1 (hold force, relax pitch) is running
+        bool     det_two_stage;   // Stage 2 ramp following Stage 1 (pitch kept at snapshot)
+        // T2-3 yaw follow
+        float    yaw_entry_rad;
+        bool     yaw_fol_limited;
+        // Wall-stiffness guard: contract axis bits whose freeze / yaw follow was dropped for the rest of
+        // this contact because the wall did not hold the attitude (slippery wall: the axial push acting at
+        // the probe arm is a negative stiffness F*L that only live observers/integrators can fight)
+        uint8_t  frz_guard_off;
+        uint32_t frz_reset_ms;        // rate-loop reset stamp latched at contact entry (P2-1)
+        bool     frz_reset_killed;    // a deliberate rate observer / I reset ended the freeze for this contact
+        bool     guard_init;
+        float    guard_psi_ref_rad;   // contact-entry heading + integrated pilot yaw command (follow excluded)
+        float    guard_dev_prev[3];   // [0] spin heading deviation, [1] diff 312 roll error, [2] 312 pitch error (rad)
+        float    guard_rate_f[3];     // low-passed deviation rate (rad/s)
+        uint32_t guard_ms[3];
     } _cnt;
+
+    // T2-1 approach-phase rate observer snapshot low-pass (tau 0.5 s)
+    struct {
+        Vector3f z2;
+        Vector3f i;
+        float    time_s;
+    } _snap_filt;
 };
 #endif
 

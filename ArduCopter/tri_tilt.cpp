@@ -1,5 +1,6 @@
 #include "Copter.h"
 #include <AP_InertialSensor/AP_InertialSensor_rate_config.h>
+#include <AP_Math/m22_route2_math.h>
 
 #if AP_MOTORS_TRI_M22_ENABLED && AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
 
@@ -208,22 +209,46 @@ void Copter::tritilt_update()
     }
     if (!motors->armed() || ap.land_complete) {
         m22_safety_shield.clear_contact_exit_protect();
+        _tritilt.exit_slow_level = false;
     }
+    const bool on_land_path = motors->armed() && !ap.land_complete &&
+                              (flightmode->is_landing() || flightmode->mode_number() == Mode::Number::LAND ||
+                               flightmode->mode_number() == Mode::Number::RTL || flightmode->mode_number() == Mode::Number::SMART_RTL);
 #if MODE_TILTCONTACT_ENABLED
-    float exit_force_n = 0.0f;
-    bool exit_force_ok = false;
-#if AP_M22_FORCE_SENSOR_ENABLED
-    exit_force_n = force_sensor.get_force_n();
-    exit_force_ok = force_sensor.healthy();
-#endif
-    const bool contact_exit_protect = motors->armed() && !ap.land_complete &&
-        m22_safety_shield.contact_exit_unload_protect_active(now_ms, exit_force_n, exit_force_ok);
+    // T1-1 / P0-1: loaded Mode 30 exit tilt lock, evaluated once per loop with the pilot's override inputs.
+    bool contact_exit_protect = false;
+    if (motors->armed() && !ap.land_complete && m22_safety_shield.contact_exit_protect_pending()) {
+        M22ShieldMath::ExitProtectInput xin {};
+        xin.now_ms = now_ms;
+        xin.rtz_valid = return_zero_valid;
+        xin.rtz_high = rtz_trigger;
+        const bool r_mid = (channel_roll == nullptr) || fabsf(channel_roll->norm_input_dz()) < 0.10f;
+        const bool p_mid = (channel_pitch == nullptr) || fabsf(channel_pitch->norm_input_dz()) < 0.10f;
+        const bool y_mid = (channel_yaw == nullptr) || fabsf(channel_yaw->norm_input_dz()) < 0.10f;
+        xin.sticks_centred = r_mid && p_mid && y_mid;
+        xin.lever_valid = pitch_ctrl_valid;
+        xin.lever_norm = pitch_norm;
+        xin.land_path = on_land_path;
+        xin.pitch_off_deg = pitch_off_deg;
+        using M22ShieldMath::ExitProtectDecision;
+        const ExitProtectDecision xdec = m22_safety_shield.step_contact_exit_protect(xin);
+        contact_exit_protect = (xdec == ExitProtectDecision::HOLD);
+        if ((xdec == ExitProtectDecision::RELEASE_PILOT || xdec == ExitProtectDecision::RELEASE_LAND) &&
+            !is_zero(pitch_off_deg)) {
+            // explicit override / forced level: slow (<= 10 deg/s) return to 0 deg
+            _tritilt.exit_slow_level = true;
+            _tritilt.exit_slow_level_ms = MAX(now_ms, 1U);
+            _tritilt.cmd_pending = false;
+            _tritilt.state = State::RTZ_ACTIVE;
+        }
+    }
 #else
     const bool contact_exit_protect = false;
 #endif
-    const bool landing_level = motors->armed() && !ap.land_complete && !is_zero(pitch_off_deg) &&
-                               (flightmode->is_landing() || flightmode->mode_number() == Mode::Number::LAND ||
-                                flightmode->mode_number() == Mode::Number::RTL || flightmode->mode_number() == Mode::Number::SMART_RTL);
+    if (_tritilt.exit_slow_level && (is_zero(pitch_off_deg) || _tritilt.state != State::RTZ_ACTIVE)) {
+        _tritilt.exit_slow_level = false;
+    }
+    const bool landing_level = on_land_path && !is_zero(pitch_off_deg);
     const bool fs_level = motors->armed() && !ap.land_complete && !is_zero(pitch_off_deg) && _tritilt.fs_level_active;
     const bool auto_level = landing_level || fs_level;
     if (landing_level) {
@@ -234,7 +259,10 @@ void Copter::tritilt_update()
     } else {
         _tritilt.level_start_ms = 0;
     }
-    // Hold tilt briefly (up to 350 ms or until probe load < 0.5 N) on loaded Mode 30 exit so the 0.68 m boom never pries under load
+    // T1-1: on a loaded Mode 30 exit, hold tilt (no auto-level / RTZ) while the healthy force sensor reads >= 0.5 N,
+    // so the 0.68 m boom never pries under load. Released by F < 0.5 N for 60 ms, 350 ms of sensor fault, a
+    // >= 0.15 m retreat along -xT(exit), a pilot override (RTZ high 2 s / double flick with sticks centred, or the
+    // tilt lever > 30 % for 1.5 s), a landing path after MAX(M22O_EXIT_MAX_MS, 5 s), disarm or touchdown.
     if (auto_level && !contact_exit_protect) {
         _tritilt.cmd_pending = false;
         _tritilt.state = State::RTZ_ACTIVE;
@@ -308,11 +336,14 @@ void Copter::tritilt_update()
                 _tritilt.zero_position_reported = true;
                 gcs().send_text(MAV_SEVERITY_NOTICE, "Tilt servo pitch at zero");
             }
-        } else if (rtz_reset && !auto_level) {
+        } else if (rtz_reset && !auto_level && !_tritilt.exit_slow_level) {
             _tritilt.state = State::HOLD;
             gcs().send_text(MAV_SEVERITY_NOTICE, "Tilt servo return to zero cancelled");
         } else {
-            const float rate = auto_level ? MAX(_tritilt.rtz_rate.get(), MAX(_tritilt.rate_max.get(), 5.0f)) : _tritilt.rtz_rate.get();
+            float rate = auto_level ? MAX(_tritilt.rtz_rate.get(), MAX(_tritilt.rate_max.get(), 5.0f)) : _tritilt.rtz_rate.get();
+            if (_tritilt.exit_slow_level) {
+                rate = MIN(rate, M22ShieldMath::EXIT_SLOW_LEVEL_DPS);
+            }
             pitch_rate = (pitch_off_deg > 0.0f) ? -rate : rate;
         }
         break;
@@ -387,6 +418,48 @@ void Copter::tritilt_update()
         }
     }
 #endif
+
+    // P1-3: low-altitude HMIN tilt gate (Mode 29 / 30 in flight). Tilting changes which part of the airframe is
+    // lowest (at +90 deg the tail-rotor disc rim is 0.436 m below the level-hover gear reference). Do not keep
+    // tilting in a direction that lowers the airframe below TTLT_BF_HMIN; tilting back toward 0 deg is always allowed.
+    {
+        bool hmin_mode = false;
+#if MODE_TILTPOS_ENABLED
+        hmin_mode = hmin_mode || (flightmode == &mode_tiltpos);
+#endif
+#if MODE_TILTCONTACT_ENABLED
+        hmin_mode = hmin_mode || (flightmode == &mode_tiltcontact);
+#endif
+        const float hmin = _tritilt.bf_hmin.get();
+        bool limited = false;
+        if (hmin_mode && motors->armed() && !ap.land_complete && is_positive(hmin) && !is_zero(pitch_rate)) {
+            const float th_next = constrain_float(pitch_off_deg + pitch_rate * dt, min_pitch_off, max_pitch_off);
+            const bool away_from_zero = fabsf(th_next) > fabsf(pitch_off_deg);
+            if (away_from_zero) {
+                Matrix3f R_cur, R_next;
+                R_cur.from_euler312(0.0f, radians(pitch_off_deg), 0.0f);
+                R_next.from_euler312(0.0f, radians(th_next), 0.0f);
+                const float drop_cur = M22Route2::hmin_extra_drop_m(R_cur);
+                const float drop_next = M22Route2::hmin_extra_drop_m(R_next);
+                float d_home = 0.0f;
+                ahrs.get_relative_position_D_home(d_home);
+                const float h_cg = -d_home;
+                if (isfinite(h_cg) && drop_next > drop_cur + 1.0e-5f && (h_cg - drop_next) < hmin) {
+                    limited = true;
+                    pitch_rate = 0.0f;
+                    if (_tritilt.state == State::GOTO_TARGET) {
+                        _tritilt.state = State::HOLD;
+                    }
+                    if (now_ms - _tritilt.warn_hmin_tilt_ms >= 1000U) {
+                        _tritilt.warn_hmin_tilt_ms = now_ms;
+                        gcs().send_text(MAV_SEVERITY_WARNING, "M22: Tilt limited by low alt HMIN (%.2fm)",
+                                        (double)(h_cg - drop_next));
+                    }
+                }
+            }
+        }
+        _tritilt.hmin_tilt_limited = limited;
+    }
 
     // -----------------------------------------------------------------------
     // Integrate rate → angle, with clamping and RTZ snap-to-zero
@@ -533,21 +606,26 @@ void Copter::tritilt_update()
 bool Copter::tritilt_level_before_landing() const
 {
     const uint32_t now_ms = AP_HAL::millis();
+    if (!motors->armed() || ap.land_complete || ap.land_complete_maybe) {
+        return false;
+    }
 #if MODE_TILTCONTACT_ENABLED
-    float f_n = 0.0f;
-    bool f_ok = false;
-#if AP_M22_FORCE_SENSOR_ENABLED
-    f_n = force_sensor.get_force_n();
-    f_ok = force_sensor.healthy();
-#endif
-    if (motors->armed() && !ap.land_complete && !ap.land_complete_maybe &&
-        fabsf(_tritilt.pitch_off_deg) > 1.0f &&
-        m22_safety_shield.contact_exit_unload_protect_active(now_ms, f_n, f_ok)) {
+    // P0-1: pause the descent while the loaded-exit tilt lock holds. With |pitch| > 10 deg the lock itself is
+    // force-released after MAX(M22O_EXIT_MAX_MS, 5 s) on a landing path (tritilt_update()), so a stuck force
+    // reading can never make the airframe touch down tilted (tail rotor first at +90, probe first at -50).
+    // The 40 s cap only remains for the small-tilt case (1..10 deg), where touching down is safe.
+    if (fabsf(_tritilt.pitch_off_deg) > 1.0f && m22_safety_shield.contact_exit_protect_pending() &&
+        (fabsf(_tritilt.pitch_off_deg) > M22ShieldMath::EXIT_LAND_PITCH_DEG ||
+         m22_safety_shield.contact_exit_protect_age_ms(now_ms) < 40000U)) {
         return true;
     }
 #endif
+    // Slow (<= 10 deg/s) level after a pilot override or a forced release: never descend until level
+    if (_tritilt.exit_slow_level && fabsf(_tritilt.pitch_off_deg) > 1.0f) {
+        return true;
+    }
     return _tritilt.level_start_ms != 0 && fabsf(_tritilt.pitch_off_deg) > 1.0f &&
-           !ap.land_complete_maybe && now_ms - _tritilt.level_start_ms < 40000U;
+           now_ms - _tritilt.level_start_ms < 40000U;
 }
 
 // Handle companion NAMED_VALUE_FLOAT (compid == LIO2_COMPID) to maintain FCU-level calibration arming interlock.

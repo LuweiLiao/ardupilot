@@ -26,7 +26,22 @@ public:
 
     void reset();
     float relax(float gyro_rads, float u_eff_prev, float dt, float tc, float b0_scale = 1.0f);
-    float update(float gyro_rads, float u_eff_prev, float dt, bool active, bool saturated, float b0_scale = 1.0f);
+    // l2_scale (0..1) scales only the disturbance-state innovation gain; 1 = nominal observer.
+    // Used by the M22 contact-freeze timeout release (gain ramps 0 -> 1, see AC_AttitudeControl_Multi).
+    float update(float gyro_rads, float u_eff_prev, float dt, bool active, bool saturated, float b0_scale = 1.0f,
+                 float l2_scale = 1.0f);
+
+    // M22 contact-state snapshot hold: _z1 keeps tracking the gyro through the normal
+    // predictor/corrector (so un-freezing is bumpless), _z2 is pinned to z2_snap (no
+    // innovation integration). A non-finite z2_snap pins _z2 at its current value.
+    // Output obeys MAX_COMP_OUT, the f_limit state clamp and the ramp-in gain.
+    float hold_at_snapshot(float gyro_rads, float u_eff_prev, float dt, float z2_snap, float b0_scale = 1.0f);
+
+    // Same _z1 tracking as hold_at_snapshot(), but _z2 relaxes exponentially toward
+    // z2_target with time constant tc (s): z2 += (z2_target - z2) * (1 - exp(-dt / tc)).
+    // tc <= 0 (or non-finite) snaps in one step. Used by M22 two-stage detach and freeze timeout.
+    float relax_toward(float gyro_rads, float u_eff_prev, float dt, float z2_target, float tc, float b0_scale = 1.0f);
+
 
     bool enabled() const;
     float omega_hat() const { return _z1; }
@@ -37,17 +52,22 @@ public:
 
 private:
     bool read_params(float &wo, float &b0, float &tau, float &lam) const;
+    // Shared _z1/_u_lag predictor-corrector step with a caller-imposed _z2 (hold / relax paths).
+    // Returns false (after reset()) on invalid parameters or inputs.
+    bool step_tracking(float gyro_rads, float u_eff_prev, float dt, float b0_scale,
+                       float &b0_eff, float &lam, float &f_limit);
+    float finish_output(float b0_eff, float lam);
 
     AP_Float _wo;     // Observer bandwidth omega_o (rad/s), 0 disables
     AP_Float _b0;     // Nominal control effectiveness (rad/s^2 per unit normalized input)
     AP_Float _tau;    // First-order actuator lag time constant (s), 0 disables lag sync
     AP_Float _lam;    // Compensation scale factor lambda [0..1], 0 = shadow observer-only mode
 
-    float _z1;
-    float _z2;
-    float _u_lag;
-    float _ramp_gain;
-    float _last_u_eff;
-    float _last_u_eso;
-    bool  _initialized;
+    float _z1{0.0f};
+    float _z2{0.0f};
+    float _u_lag{0.0f};
+    float _ramp_gain{0.0f};
+    float _last_u_eff{0.0f};
+    float _last_u_eso{0.0f};
+    bool  _initialized{false};
 };

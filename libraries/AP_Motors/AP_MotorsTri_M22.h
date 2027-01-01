@@ -57,6 +57,8 @@ public:
         float s_rp;           // roll/pitch allocator scaling (0..1)
         float s_y;            // yaw allocator scaling (0..1)
         uint8_t lim_mask;     // bit0=wrench_active, bit1=any_limited, bit2=thr_lim, bit3=rp_scaled, bit4=yaw_scaled, bit5=rear_clip, bit6=joint_clip
+        float beta_qsplit;    // applied left/right coax spin split (MOT_ALC_QSPLIT)
+        float front_max_T;    // max raw front motor thrust (0..1, >1 means clipped)
         bool wrench_active;
         bool any_limited;
     };
@@ -78,6 +80,19 @@ public:
         bool failsafe_active;
         bool valid;
     };
+
+    // Allocator headroom snapshot for Mode 30 contact-force interlock (T1-2), updated every
+    // output_armed_wrench_alloc_body() tick under _achieved_sem. valid is false when the Route-2
+    // body-frame allocator is not running or the snapshot is older than 100 ms.
+    struct ContactHeadroom {
+        float front_max_T;    // max raw front motor thrust (normalized 0..1)
+        float s_par;          // spin/yaw (parallel torque) scaling 0..1
+        float s_perp;         // diff-lift/pitch (perpendicular torque) scaling 0..1
+        float beta_qsplit;    // applied left/right spin split
+        bool rear_sat;        // rear prop command or curve saturated
+        bool valid;
+    };
+    ContactHeadroom get_contact_headroom() const;
 
     void set_body_frame_active(bool active);
     bool get_body_frame_active() const { return _body_frame_active.load(std::memory_order_acquire); }
@@ -206,6 +221,7 @@ private:
     AP_Float _cg_y;                   // 相对名义质心的 Y 偏移（右为正，m）
     AP_Float _cg_z;                   // 相对名义质心的 Z 偏移（下为正，m）
     AP_Float _rear_expo;              // 后桨独立推力曲线指数（<0 沿用 MOT_THST_EXPO，0~0.95 独立生效）
+    AP_Float _alloc_qsplit;           // 左右臂共轴自旋分摊上限 beta_max（0 关闭，0~0.5）
 
     float apply_rear_thrust_curve(float thrust_mag) const;
     float remove_rear_thrust_curve(float throttle_mag) const;
@@ -294,9 +310,15 @@ private:
     bool _t2_prev_valid{false};
     float _arm_pitch_prev_rad[2]{0.0f, 0.0f};
     bool _arm_pitch_prev_valid{false};
+    // MOT_ALC_QSPLIT output stage (P2-7): gate hysteresis 3.0/2.5 deg, 0.20/0.17 and beta slew <= 2 /s
+    float _qsplit_beta_prev{0.0f};
+    bool  _qsplit_gate_off_prev{true};
+    bool  _qsplit_prev_valid{false};
     float _tilt_clamped_phys_rad[TiltIndex_COUNT]{};
     BodyAllocCtx _body_ctx{};
     BodyDiag _body_diag{};
+    ContactHeadroom _headroom{};      // guarded by _achieved_sem
+    uint32_t _headroom_ms{0};         // guarded by _achieved_sem
 };
 
 #endif  // AP_MOTORS_TRI_M22_ENABLED

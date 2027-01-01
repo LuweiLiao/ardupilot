@@ -166,6 +166,37 @@ public:
     virtual void Write_LESO() {}
 #endif
 
+    // ---------------------------------------------------------------------------------
+    // M22 Mode 30 contact-state rate observer / integrator snapshot freeze (T2-1, T2-2).
+    // axis_mask bits (locked contract TCNT_ATT_FRZ): bit0 = pitch, bit1 = spin/yaw, bit2 = diff/roll.
+    // Vector3f arguments are ordered x = diff/roll, y = pitch, z = spin/yaw (rate-PID / LESO axes).
+    // Requests are consumed by the rate loop (main thread or rate thread) and expire automatically
+    // if not refreshed for CONTACT_HOLD_EXPIRE_MS, so a freeze can never outlive its caller.
+    // Default implementations are no-ops (vehicles/frames without LESO).
+    // ---------------------------------------------------------------------------------
+    static constexpr uint8_t CONTACT_AXIS_PITCH = (1U << 0);
+    static constexpr uint8_t CONTACT_AXIS_SPIN  = (1U << 1);
+    static constexpr uint8_t CONTACT_AXIS_DIFF  = (1U << 2);
+    static constexpr uint8_t CONTACT_AXIS_ALL   = 0x07U;
+    static constexpr uint32_t CONTACT_HOLD_EXPIRE_MS = 250U;
+
+    // hold = true: pin LESO z2 and PID I of the masked axes to the snapshot (P and D unaffected).
+    // hold = false: release the masked axes immediately (normal integration resumes bumplessly).
+    virtual void set_contact_rate_hold(uint8_t axis_mask, bool hold, const Vector3f &leso_z2_snap, const Vector3f &pid_i_snap) {}
+    // Masked axes stay non-integrating while LESO z2 / PID I relax exponentially (time constant tc)
+    // toward the given targets. dt is the caller's loop period (validated only; the rate loop uses its own dt).
+    virtual void relax_contact_rate_toward(uint8_t axis_mask, float dt, float tc, const Vector3f &leso_z2_tgt, const Vector3f &pid_i_tgt) {}
+    // Slow release after TCNT_FRZ_MAX_S: integration gain of the masked axes ramps 0 -> 1 with time constant tc.
+    virtual void release_contact_rate_hold_slowly(uint8_t axis_mask, float tc) {}
+    // Latest LESO z2 (rad/s/s) and rate-PID integrators published by the rate loop.
+    // Returns false if LESO is not active (z2 then reads as zero); pid_i_out is always filled.
+    virtual bool get_rate_observer_snapshot(Vector3f &leso_z2_out, Vector3f &pid_i_out) const { leso_z2_out.zero(); pid_i_out.zero(); return false; }
+    // Axes (contract bit order) the rate loop actually held or relaxed on its last run.
+    virtual uint8_t get_contact_rate_hold_mask() const { return 0; }
+    // Time (ms) of the last deliberate rate observer / integrator reset seen by the rate loop (0 = never).
+    // A contact freeze requester treats a change as a kill for the rest of its contact (P2-1).
+    virtual uint32_t get_contact_reset_ms() const { return 0; }
+
     // Sets the attitude and angular rate targets to the current vehicle state.
     // If reset_rate is false, only the attitude target is reset and current rate targets are preserved.
     virtual void reset_target_and_rate(bool reset_rate = true);

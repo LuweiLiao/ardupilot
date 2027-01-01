@@ -32,6 +32,8 @@ public:
 
     void note_companion_chan(mavlink_channel_t chan, uint32_t now_ms);
     bool handle_shield_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms);
+    // DATA64 type = 223 (locked contract, Phase A): HUD + M22N log only, ZERO control output.
+    bool handle_probe_target_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms);
     void update_50hz();
 
     ShieldAction apply_shield(const Matrix3f &R_ned_from_tfru,
@@ -61,9 +63,16 @@ public:
     void note_contact_live_state(bool tilt_locked, bool is_unloading, bool in_fault_hold, float f_des, float lead_m);
     void clear_contact_live_state();
     bool contact_live_loaded() const;
-    void note_contact_exit_loaded(uint32_t now_ms);
-    bool contact_exit_unload_protect_active(uint32_t now_ms, float force_n, bool force_healthy) const;
+    // Loaded Mode 30 exit: latch the tilt lock with the exit point and the exit probe axis xT (NED)
+    void note_contact_exit_loaded(uint32_t now_ms, const Vector3p &exit_pos_ned_m, const Vector3f &exit_xT_ned, bool pos_ok);
+    // Evaluate the lock once (Copter::tritilt_update() every main loop; update_50hz() only as a fallback).
+    // The caller fills the pilot / landing fields of `in`; force, retreat and timing fields are filled here.
+    // Clears the lock and sends the matching GCS text on any release.
+    M22ShieldMath::ExitProtectDecision step_contact_exit_protect(M22ShieldMath::ExitProtectInput in);
     void clear_contact_exit_protect();
+    bool contact_exit_protect_pending() const { return _xp.start_ms != 0U; }
+    uint32_t contact_exit_protect_age_ms(uint32_t now_ms) const { return (_xp.start_ms != 0U) ? (now_ms - _xp.start_ms) : 0U; }
+    uint32_t contact_exit_land_max_ms() const;
 
 private:
     static constexpr uint8_t POS_RING_SIZE = 20U; // 20 x 20 ms = 400 ms FCU NED position history
@@ -81,6 +90,8 @@ private:
     bool lookup_pos_at_stamp(uint32_t obs_stamp_ms, uint32_t now_ms,
                              const Vector3p &pos_now_m, Vector3p &pos_out_m) const;
     void compute_live_freshness(uint32_t now_ms, FreshTier &tier, bool &rx_fresh) const;
+    void update_contact_exit_protect(uint32_t now_ms);
+    void update_probe_target_50hz(uint32_t now_ms);
 
     AP_Int8  _enable;
     AP_Int16 _timeout_ms;
@@ -90,6 +101,10 @@ private:
     AP_Float _app_phi_max_deg;
     AP_Float _d_min_ceil_m;
     AP_Int8  _witness_hz;
+    AP_Int16 _exit_max_ms;     // M22O_EXIT_MAX_MS
+    AP_Int8  _aln_hud;         // M22O_ALN_HUD
+    AP_Float _ax_dp_deg;       // M22O_AX_DP
+    AP_Float _ax_dy_deg;       // M22O_AX_DY
 
     mavlink_channel_t _companion_chan{MAVLINK_COMM_0};
     uint32_t _companion_seen_ms{0};
@@ -130,8 +145,35 @@ private:
     bool _contact_in_fault_hold{false};
     float _contact_f_des{0.0f};
     float _contact_lead_m{0.0f};
-    uint32_t _contact_exit_start_ms{0};
-    uint32_t _contact_exit_until_ms{0};
+    // T1-1 loaded-exit tilt lock (main thread only)
+    M22ShieldMath::ExitProtectTimers _xp{};
+    uint32_t _xp_eval_ms{0};              // last step_contact_exit_protect() call
+    Vector3p _xp_exit_pos_ned_m{};        // EKF NED position at the loaded exit
+    Vector3f _xp_exit_xT_ned{};           // probe axis (unit, NED) at the loaded exit
+    bool     _xp_exit_pos_ok{false};
+    uint16_t _xp_ne_reset_cnt{0};
+    uint16_t _xp_d_reset_cnt{0};
+    uint32_t _contact_exit_crit_ms{0};
+
+    // DATA64 type = 223 ProbeTarget (Phase A)
+    M22ShieldMath::UnpackedProbeTarget _pt{};
+    M22ShieldMath::ProbeAlignDelta _pt_delta{};
+    bool _pt_has_rx{false};
+    bool _pt_has_seq{false};
+    uint16_t _pt_last_seq{0};
+    bool _pt_paired_seq_valid{false};
+    uint16_t _pt_paired_seq{0};
+    uint32_t _pt_rx_ms{0};
+    bool _pt_new_for_log{false};
+    uint32_t _pt_log_ms{0};
+    uint32_t _pt_hud_ms{0};
+    bool _pt_hud_live{false};
+    bool _pt_contact_prev{false};
+    bool _pt_frozen_valid{false};
+    Vector3f _pt_frozen_n_ned{};
+    float _pt_def_deg{0.0f};
+    uint32_t _pt_rx_count{0};
+    uint32_t _pt_drop_count{0};
 
     bool _pilot_enable{true};
     bool _last_clamped{false};

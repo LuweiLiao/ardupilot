@@ -66,6 +66,14 @@ public:
     void Write_LESO() override;
 #endif
 
+    // M22 contact-state LESO / rate-I snapshot freeze (see AC_AttitudeControl.h)
+    void set_contact_rate_hold(uint8_t axis_mask, bool hold, const Vector3f &leso_z2_snap, const Vector3f &pid_i_snap) override;
+    void relax_contact_rate_toward(uint8_t axis_mask, float dt, float tc, const Vector3f &leso_z2_tgt, const Vector3f &pid_i_tgt) override;
+    void release_contact_rate_hold_slowly(uint8_t axis_mask, float tc) override;
+    bool get_rate_observer_snapshot(Vector3f &leso_z2_out, Vector3f &pid_i_out) const override;
+    uint8_t get_contact_rate_hold_mask() const override { return _contact_applied_mask.load(std::memory_order_relaxed); }
+    uint32_t get_contact_reset_ms() const override;
+
     // Update Alt_Hold angle maximum
     void update_althold_lean_angle_max(float throttle_in) override;
 
@@ -197,6 +205,37 @@ protected:
 
     void reset_rate_observers() override;
     void relax_rate_observers(float dt, float tc) override;
+
+    // M22 contact freeze request (written by the flight mode, consumed by the rate loop).
+    // Per-axis index order: 0 = diff/roll, 1 = pitch, 2 = spin/yaw.
+    enum class ContactAxisMode : uint8_t {
+        NORMAL = 0,   // normal LESO update / PID integration
+        HOLD   = 1,   // z2 and I pinned to target
+        RELAX  = 2,   // z2 and I relax toward target with tc, no integration
+        RAMP   = 3,   // integration resumes with gain ramp 0 -> 1 (tc)
+    };
+    struct ContactHoldReq {
+        ContactAxisMode mode[3];
+        float z2_tgt[3];
+        float i_tgt[3];
+        float tc[3];
+        uint32_t refresh_ms[3];
+        uint32_t reset_ms;        // last deliberate observer / I reset seen by the rate loop (P2-1)
+    };
+    static uint8_t contact_mask_to_axes(uint8_t contract_mask);
+    void contact_req_set(uint8_t axis_mask, ContactAxisMode mode, float tc,
+                         const Vector3f &z2_tgt, const Vector3f &i_tgt);
+
+    mutable HAL_Semaphore _contact_sem;
+    ContactHoldReq        _contact_req {};          // guarded by _contact_sem
+    Vector3f              _obs_pub_z2;              // guarded by _contact_sem
+    Vector3f              _obs_pub_i;               // guarded by _contact_sem
+    bool                  _obs_pub_leso_valid{false}; // guarded by _contact_sem
+    // rate-loop owned
+    ContactAxisMode       _contact_mode_prev[3] {ContactAxisMode::NORMAL, ContactAxisMode::NORMAL, ContactAxisMode::NORMAL};
+    float                 _contact_ramp_g[3] {1.0f, 1.0f, 1.0f};
+    bool                  _contact_ramp_done[3] {false, false, false};
+    std::atomic<uint8_t>  _contact_applied_mask{0};
 
     // per-loop sysid and gain scale modifiers recorded for the rate controller, which may run several times per main loop on the rate thread
     struct {

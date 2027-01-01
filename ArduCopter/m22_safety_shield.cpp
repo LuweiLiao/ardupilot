@@ -59,6 +59,37 @@ const AP_Param::GroupInfo M22SafetyShield::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("WITNESS_HZ", 8, M22SafetyShield, _witness_hz, 50),
 
+    // @Param: EXIT_MAX_MS
+    // @DisplayName: M22 loaded Mode 30 exit tilt-hold alarm time
+    // @Description: After leaving Mode 30 while the probe is loaded, automatic return-to-level / RTZ / landing levelling stays locked while the force sensor is healthy and reads >= 0.5 N. It is released only after the force stays below 0.5 N for 60 ms, on disarm or on landing. If the probe is still loaded after this time the lock is KEPT and a CRITICAL "probe still loaded - pull back!" is sent every second. With an unhealthy force sensor the lock is released after 350 ms (WARNING).
+    // @Units: ms
+    // @Range: 500 10000
+    // @User: Advanced
+    AP_GROUPINFO("EXIT_MAX_MS", 9, M22SafetyShield, _exit_max_ms, 3000),
+
+    // @Param: ALN_HUD
+    // @DisplayName: M22 probe target alignment HUD (DATA64 type 223, phase A)
+    // @Description: 1 = when a valid paired DATA64 type 223 probe target is received, send AlnDP/AlnDY/AlnSig/AlnCls/AlnRp NAMED_VALUE_FLOAT at 2 Hz and log M22N at up to 25 Hz. Display and logging only: zero control intervention.
+    // @Values: 0:Disabled,1:Enabled
+    // @User: Advanced
+    AP_GROUPINFO("ALN_HUD", 10, M22SafetyShield, _aln_hud, 1),
+
+    // @Param: AX_DP
+    // @DisplayName: M22 probe axis pitch calibration in LiDAR FRD
+    // @Description: Nose-up pitch of the probe axis relative to LiDAR/base_link +X.
+    // @Units: deg
+    // @Range: -5 5
+    // @User: Advanced
+    AP_GROUPINFO("AX_DP", 11, M22SafetyShield, _ax_dp_deg, 0.0f),
+
+    // @Param: AX_DY
+    // @DisplayName: M22 probe axis yaw calibration in LiDAR FRD
+    // @Description: Clockwise (right) yaw of the probe axis relative to LiDAR/base_link +X.
+    // @Units: deg
+    // @Range: -5 5
+    // @User: Advanced
+    AP_GROUPINFO("AX_DY", 12, M22SafetyShield, _ax_dy_deg, 0.0f),
+
     AP_GROUPEND
 };
 
@@ -359,37 +390,299 @@ bool M22SafetyShield::contact_live_loaded() const
     return _contact_tilt_locked || _contact_is_unloading || (_contact_f_des > 0.5f) || (_contact_lead_m > 0.01f);
 }
 
-void M22SafetyShield::note_contact_exit_loaded(uint32_t now_ms)
+void M22SafetyShield::note_contact_exit_loaded(uint32_t now_ms, const Vector3p &exit_pos_ned_m,
+                                               const Vector3f &exit_xT_ned, bool pos_ok)
 {
-    const uint32_t t = MAX(now_ms, 1U);
-    _contact_exit_start_ms = t;
-    _contact_exit_until_ms = t + 350U;
-}
-
-bool M22SafetyShield::contact_exit_unload_protect_active(uint32_t now_ms, float force_n, bool force_healthy) const
-{
-    if (_contact_exit_until_ms == 0U) {
-        return false;
-    }
-    if (int32_t(now_ms - _contact_exit_until_ms) >= 0) {
-        return false;
-    }
-    if (force_healthy && force_n < 0.5f && int32_t(now_ms - _contact_exit_start_ms) >= 60) {
-        return false;
-    }
-    return true;
+    _xp = {};
+    _xp.start_ms = MAX(now_ms, 1U);
+    _xp_eval_ms = 0U;
+    _contact_exit_crit_ms = 0U;
+    const float xl = exit_xT_ned.length();
+    _xp_exit_pos_ok = pos_ok && !exit_pos_ned_m.is_nan() && !exit_pos_ned_m.is_inf() && isfinite(xl) && xl > 0.5f;
+    _xp_exit_pos_ned_m = exit_pos_ned_m;
+    _xp_exit_xT_ned = _xp_exit_pos_ok ? exit_xT_ned / xl : Vector3f();
+    _xp_ne_reset_cnt = AP::ahrs().get_position_NE_reset_count();
+    _xp_d_reset_cnt = AP::ahrs().get_position_D_reset_count();
 }
 
 void M22SafetyShield::clear_contact_exit_protect()
 {
-    _contact_exit_start_ms = 0U;
-    _contact_exit_until_ms = 0U;
+    _xp = {};
+    _xp_eval_ms = 0U;
+    _xp_exit_pos_ok = false;
+    _contact_exit_crit_ms = 0U;
+}
+
+uint32_t M22SafetyShield::contact_exit_land_max_ms() const
+{
+    return MAX(uint32_t(constrain_int16(_exit_max_ms.get(), 500, 10000)), M22ShieldMath::EXIT_LAND_MIN_MS);
+}
+
+// T1-1 / P0-1: loaded Mode 30 exit tilt lock. See M22ShieldMath::eval_contact_exit_protect() for the release
+// rules (unloaded, sensor fault, >= 0.15 m retreat along -xT(exit), explicit pilot override, landing timeout).
+// M22O_EXIT_MAX_MS: while healthy F >= 0.5 N, a 1 Hz CRITICAL starts after this time; a landing path waits
+// MAX(EXIT_MAX_MS, 5 s) and then forces a slow level before descending.
+M22ShieldMath::ExitProtectDecision M22SafetyShield::step_contact_exit_protect(M22ShieldMath::ExitProtectInput in)
+{
+    using M22ShieldMath::ExitProtectDecision;
+    if (_xp.start_ms == 0U) {
+        return ExitProtectDecision::INACTIVE;
+    }
+    if (!copter.motors->armed() || copter.ap.land_complete) {
+        clear_contact_exit_protect();
+        return ExitProtectDecision::INACTIVE;
+    }
+    const uint32_t now_ms = in.now_ms;
+    _xp_eval_ms = MAX(now_ms, 1U);
+    in.force_n = 0.0f;
+    in.force_healthy = false;
+#if AP_M22_FORCE_SENSOR_ENABLED
+    in.force_n = copter.force_sensor.get_force_n();
+    in.force_healthy = copter.force_sensor.healthy();
+#endif
+    in.land_max_ms = contact_exit_land_max_ms();
+    in.retreat_valid = false;
+    in.retreat_m = 0.0f;
+    if (_xp_exit_pos_ok && AP::ahrs().get_position_NE_reset_count() == _xp_ne_reset_cnt &&
+        AP::ahrs().get_position_D_reset_count() == _xp_d_reset_cnt) {
+        Vector3p pos_now_m;
+        if (AP::ahrs().get_relative_position_NED_origin(pos_now_m)) {
+            const Vector3f d = (pos_now_m - _xp_exit_pos_ned_m).tofloat();
+            const float r = -(d * _xp_exit_xT_ned);
+            if (isfinite(r)) {
+                in.retreat_valid = true;
+                in.retreat_m = r;
+            }
+        }
+    }
+    const ExitProtectDecision dec = M22ShieldMath::eval_contact_exit_protect(_xp, in);
+    switch (dec) {
+    case ExitProtectDecision::INACTIVE:
+        break;
+    case ExitProtectDecision::HOLD:
+        if (in.force_healthy && isfinite(in.force_n) && in.force_n >= M22ShieldMath::EXIT_F_UNLOADED_N &&
+            int32_t(now_ms - _xp.start_ms) >= int32_t(constrain_int16(_exit_max_ms.get(), 500, 10000)) &&
+            (_contact_exit_crit_ms == 0U || int32_t(now_ms - _contact_exit_crit_ms) >= 1000)) {
+            _contact_exit_crit_ms = MAX(now_ms, 1U);
+            gcs().send_text(MAV_SEVERITY_CRITICAL, "M22: probe still loaded - pull back or RTZ 2s");
+        }
+        break;
+    case ExitProtectDecision::RELEASE_UNLOADED:
+        gcs().send_text(MAV_SEVERITY_INFO, "M22: probe unloaded - tilt released");
+        break;
+    case ExitProtectDecision::RELEASE_SENSOR:
+        gcs().send_text(MAV_SEVERITY_WARNING, "M22: force sensor lost - exit tilt hold released");
+        break;
+    case ExitProtectDecision::RELEASE_RETREAT:
+        gcs().send_text(MAV_SEVERITY_WARNING, "M22: exit lock auto-released (retreat >15cm)");
+        break;
+    case ExitProtectDecision::RELEASE_PILOT:
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "M22: exit lock overridden by pilot");
+        break;
+    case ExitProtectDecision::RELEASE_LAND:
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "M22: LAND forcing slow level");
+        break;
+    }
+#if HAL_LOGGING_ENABLED
+    if (dec >= ExitProtectDecision::RELEASE_UNLOADED) {
+        // @LoggerMessage: M22X
+        // @Description: M22 loaded Mode 30 exit tilt lock release event
+        // @Field: TimeUS: Time since system startup
+        // @Field: Why: 2 unloaded, 3 sensor fault, 4 retreat, 5 pilot override, 6 landing forced level
+        // @Field: Age: lock age at release (ms)
+        // @Field: F: force reading (N)
+        // @Field: Ret: retreat along -xT since exit (m)
+        // @Field: Th: pitch offset (deg)
+        AP::logger().Write("M22X", "TimeUS,Why,Age,F,Ret,Th", "QBIfff",
+                           AP_HAL::micros64(), uint8_t(dec), uint32_t(now_ms - _xp.start_ms),
+                           in.force_n, in.retreat_valid ? in.retreat_m : 0.0f, in.pitch_off_deg);
+    }
+#endif
+    if (dec >= ExitProtectDecision::RELEASE_UNLOADED) {
+        clear_contact_exit_protect();
+    }
+    return dec;
+}
+
+void M22SafetyShield::update_contact_exit_protect(uint32_t now_ms)
+{
+    if (_xp.start_ms == 0U) {
+        return;
+    }
+    if (!copter.motors->armed() || copter.ap.land_complete) {
+        clear_contact_exit_protect();
+        return;
+    }
+    // Normally evaluated by Copter::tritilt_update() every main loop with pilot inputs. This is only a
+    // fallback (TTLT_ENABLE = 0 etc.): no pilot input, no landing field.
+    if (_xp_eval_ms != 0U && int32_t(now_ms - _xp_eval_ms) < 100) {
+        return;
+    }
+    M22ShieldMath::ExitProtectInput in {};
+    in.now_ms = now_ms;
+    step_contact_exit_protect(in);
+}
+
+bool M22SafetyShield::handle_probe_target_wire(uint8_t sysid, uint8_t compid, const uint8_t raw[64], uint32_t now_ms)
+{
+    // Same strict companion binding as 221
+    if (sysid != mavlink_system.sysid || compid != MAV_COMP_ID_ONBOARD_COMPUTER) {
+        _pt_drop_count++;
+        return false;
+    }
+    M22ShieldMath::UnpackedProbeTarget u {};
+    if (!M22ShieldMath::unpack_probe_target_wire(raw, u)) {   // magic 0xA5, ver 1, class range
+        _pt_drop_count++;
+        return false;
+    }
+    // Strong pairing with the most recently ACCEPTED 221: same seq, same obs stamp, 221 still fresh,
+    // and each 221 frame pairs with at most one 223.
+    FreshTier tier = FreshTier::GUARD_LOST;
+    bool rx_fresh = false;
+    compute_live_freshness(now_ms, tier, rx_fresh);
+    if (!_has_seq || !_has_rx || !rx_fresh || u.shield_seq != _last_seq || u.obs_stamp_ms != _sh.obs_stamp_ms ||
+        (_pt_paired_seq_valid && u.shield_seq == _pt_paired_seq)) {
+        _pt_drop_count++;
+        return false;
+    }
+    // Own 16-bit sequence must advance (watermark reset after > 1000 ms silence)
+    if (_pt_has_rx && _pt_rx_ms != 0U && (now_ms - _pt_rx_ms) > 1000U) {
+        _pt_has_seq = false;
+    }
+    if (_pt_has_seq && int16_t(u.seq - _pt_last_seq) <= 0) {
+        _pt_drop_count++;
+        return false;
+    }
+    _pt_has_seq = true;
+    _pt_last_seq = u.seq;
+    _pt_paired_seq_valid = true;
+    _pt_paired_seq = u.shield_seq;
+    _pt = u;
+    _pt_has_rx = true;
+    _pt_rx_ms = MAX(now_ms, 1U);
+    _pt_new_for_log = true;
+
+    // Closed-form alignment increment at the CURRENT body 312 pitch (the normal is measured in body FRD)
+    _pt_delta = {};
+    if (_pt.normal_ok) {
+        const Vector3f e312 = AP::ahrs().get_rotation_body_to_ned().to_euler312();
+        const float ax_dp = radians(constrain_float(_ax_dp_deg.get(), -5.0f, 5.0f));
+        const float ax_dy = radians(constrain_float(_ax_dy_deg.get(), -5.0f, 5.0f));
+        _pt_delta = M22ShieldMath::compute_probe_align_delta(_pt.n_frd, e312.y, ax_dp, ax_dy, _pt.cls);
+    }
+    _pt_rx_count++;
+    return true;
+}
+
+// 50 Hz: contact-entry normal freeze (Def), 2 Hz HUD, M22N log. Display/log only.
+void M22SafetyShield::update_probe_target_50hz(uint32_t now_ms)
+{
+    const bool pt_fresh = _pt_has_rx && _pt_rx_ms != 0U && (now_ms - _pt_rx_ms) <= 200U;
+    // REV-2 P1-1: only a target the companion marked PT_FLAG_VALID (PLANE / CYLINDER meeting all thresholds)
+    // with a valid closed-form increment may drive the alignment HUD or the contact-entry normal freeze.
+    // EDGE / CLUTTER / NONE frames still carry a (possibly non-zero) normal, but it is not trustworthy.
+    const bool pt_target_valid = pt_fresh && ((_pt.flags & M22ShieldMath::PT_FLAG_VALID) != 0U) && _pt_delta.valid;
+    Vector3f n_ned_live;
+    bool n_live_ok = false;
+    if (pt_target_valid && _pt.normal_ok) {
+        if (_pt.ned_ok) {
+            n_ned_live = _pt.n_ned;
+        } else {
+            n_ned_live = AP::ahrs().get_rotation_body_to_ned() * _pt.n_frd;
+        }
+        n_live_ok = !n_ned_live.is_nan() && n_ned_live.length() > 0.5f;
+    }
+
+    bool in_contact = false;
+#if MODE_TILTCONTACT_ENABLED
+    in_contact = (copter.flightmode == &copter.mode_tiltcontact) && copter.mode_tiltcontact.contact_active();
+#endif
+    if (in_contact && !_pt_contact_prev) {
+        // Latch the entry normal at the first loaded tick (from the latest fresh pre-contact frame)
+        _pt_frozen_valid = n_live_ok;
+        if (n_live_ok) {
+            _pt_frozen_n_ned = n_ned_live.normalized();
+        }
+    } else if (!in_contact) {
+        _pt_frozen_valid = false;
+    }
+    _pt_contact_prev = in_contact;
+    _pt_def_deg = 0.0f;
+    if (in_contact && _pt_frozen_valid && n_live_ok) {
+        _pt_def_deg = degrees(acosf(constrain_float(n_ned_live.normalized() * _pt_frozen_n_ned, -1.0f, 1.0f)));
+    }
+
+    if (_aln_hud.get() == 0) {
+        _pt_hud_live = false;
+        _pt_new_for_log = false;
+        return;
+    }
+
+    if (pt_fresh) {
+        if (now_ms - _pt_hud_ms >= 500U) {
+            _pt_hud_ms = now_ms;
+            _pt_hud_live = true;
+            // Never publish 0.0 for an invalid target (a pilot would read it as "aligned"): AlnDP / AlnDY are
+            // sent only for a valid target; AlnCls / AlnRp / AlnSig always show what the companion sees.
+            if (pt_target_valid) {
+                gcs().send_named_float("AlnDP", degrees(_pt_delta.dth_rad));
+                gcs().send_named_float("AlnDY", degrees(_pt_delta.dpsi_rad));
+            }
+            gcs().send_named_float("AlnSig", degrees(_pt.sigma_rad));
+            gcs().send_named_float("AlnCls", float(_pt.cls));
+            gcs().send_named_float("AlnRp", _pt.r_patch_m);
+        }
+    } else if (_pt_hud_live) {
+        // Stream went stale: publish an explicit "no target" marker once so the HUD never freezes on old data
+        _pt_hud_live = false;
+        gcs().send_named_float("AlnCls", -1.0f);
+    }
+
+#if HAL_LOGGING_ENABLED
+    if (_pt_new_for_log && (now_ms - _pt_log_ms >= 38U)) {
+        _pt_new_for_log = false;
+        _pt_log_ms = now_ms;
+        const uint8_t ok_bits = (_pt_delta.valid ? 1U : 0U) |
+                                (_pt.normal_ok ? 2U : 0U) |
+                                (_pt_frozen_valid ? 4U : 0U) |
+                                (in_contact ? 8U : 0U) |
+                                (_pt_delta.within_35deg ? 16U : 0U) |
+                                (pt_target_valid ? 32U : 0U);
+        // @LoggerMessage: M22N
+        // @Description: M22 probe target surface normal and alignment increment (DATA64 type 223, phase A display only)
+        // @Field: TimeUS: Time since system startup
+        // @Field: Cl: Target class (0 none,1 plane large,2 plane small,3 edge,4 cylinder,5 clutter)
+        // @Field: Fl: PT_FLAG_* bitmask
+        // @Field: Dt: FCU closed-form pitch increment theta*-theta (deg, nose up +)
+        // @Field: Dp: FCU closed-form yaw increment after 75-85 deg fade (deg, CW +, 0 for cylinder)
+        // @Field: Bet: Side misalignment asin(n.y_probe) (deg)
+        // @Field: Sig: RK filtered normal uncertainty (deg)
+        // @Field: Rp: Patch clearance radius around aim point (m)
+        // @Field: Rms: Planar fit RMS (m)
+        // @Field: N: Planar inlier count
+        // @Field: Dpl: Probe tip to plane axial distance (m)
+        // @Field: Def: Board deflection: angle between contact-entry frozen normal and live normal (deg)
+        // @Field: RDt: RK-computed pitch increment (deg)
+        // @Field: RDp: RK-computed yaw increment (deg)
+        // @Field: Cf: RK confidence (0..100)
+        // @Field: Ok: bit0 delta valid (< 60 deg display cone), bit1 normal ok, bit2 entry normal frozen, bit3 in contact, bit4 within 35 deg control cone, bit5 PT_FLAG_VALID and delta valid (HUD shown)
+        // Labels kept short (57 chars, limit 64) so fields can still be appended safely.
+        AP::logger().WriteStreaming("M22N", "TimeUS,Cl,Fl,Dt,Dp,Bet,Sig,Rp,Rms,N,Dpl,Def,RDt,RDp,Cf,Ok",
+                                    "QBHffffffHffffBB",
+                                    AP_HAL::micros64(), _pt.cls, _pt.flags,
+                                    degrees(_pt_delta.dth_rad), degrees(_pt_delta.dpsi_rad), degrees(_pt_delta.beta_rad),
+                                    degrees(_pt.sigma_rad), _pt.r_patch_m, _pt.rms_m, _pt.inliers, _pt.d_plane_m,
+                                    _pt_def_deg, degrees(_pt.rk_dth_rad), degrees(_pt.rk_dpsi_rad), _pt.conf, ok_bits);
+    }
+#endif
 }
 
 void M22SafetyShield::update_50hz()
 {
     const uint32_t now_ms = AP_HAL::millis();
     sync_ekf_reset_state(now_ms);
+    update_contact_exit_protect(now_ms);
+    update_probe_target_50hz(now_ms);
 
     Vector3p pos_now_m;
     if (AP::ahrs().get_relative_position_NED_origin(pos_now_m)) {
@@ -781,14 +1074,10 @@ bool M22SafetyShield::handle_aux_avoid_switch(RC_Channel::AuxSwitchPos ch_flag, 
     if (force_healthy && force_n >= 0.2f) {
         loaded_contact_state = true;
     }
-    if (contact_exit_unload_protect_active(now_ms, force_n, force_healthy)) {
-        loaded_contact_state = true;
-    }
-#else
-    if (contact_exit_unload_protect_active(now_ms, 0.0f, false)) {
-        loaded_contact_state = true;
-    }
 #endif
+    if (contact_exit_protect_pending()) {
+        loaded_contact_state = true;
+    }
     const bool lock1_not_contact = !loaded_contact_state;
     const bool lock2_clear = !_last_clamped && (_last_min_clear_m > 0.50f);
     const bool lock3_sticks = (_sticks_centered_since_ms != 0U) && ((now_ms - _sticks_centered_since_ms) >= 200U);

@@ -485,6 +485,14 @@ struct BodyAllocGeom {
     float coax_dw;
     float roll_joint_max_deg;
     float pitch_joint_max_deg;
+    // MOT_ALC_QSPLIT: max left/right coax spin split beta (0 = off, legacy equal split).
+    // Not part of valid(): out-of-range or non-finite values are clamped to 0..0.5 inside the solver.
+    float qsplit_max;
+    // P2-7: output-stage beta hysteresis / slew from the previous cycle (zero-init = no hysteresis, no slew window)
+    bool  qsplit_gate_hyst;    // previous cycle gated off: re-open only below 2.5 deg / 0.17
+    bool  qsplit_win;          // constrain beta to [qsplit_win_lo, qsplit_win_hi] (rate limit)
+    float qsplit_win_lo;
+    float qsplit_win_hi;
 
     bool valid() const {
         return !r_right_b.is_nan() && !r_right_b.is_inf() &&
@@ -525,7 +533,133 @@ struct BodyAllocResult {
     bool rear_cmd_sat;
     bool roll_joint_sat;
     float min_eig_M;
+    float beta_qsplit;     // applied left/right spin split beta (q_r = q(1+beta), q_l = q(1-beta))
+    float front_max_T;     // max of the 4 raw (pre-clamp) front motor thrusts actually commanded
+    bool  qsplit_gate_off; // QSPLIT gate closed at the final allocation (feeds next cycle's hysteresis)
 };
+
+// ==============================================================================
+// Left/right coax spin split (MOT_ALC_QSPLIT, T2-5)
+// Per-arm thrusts with spin share q_r = q (1 + beta), q_l = q (1 - beta):
+//   T_RU = h_r + q_r (1+dw), T_RD = h_r - q_r (1-dw), T_LU = h_l - q_l (1+dw), T_LD = h_l + q_l (1-dw)
+// Each arm's effective lift (1-dw) T_U + (1+dw) T_D = 2 h is independent of q, and the reaction torques
+// -km (T_RU - T_RD) e_R - km (T_LD - T_LU) e_L = -2 km (q_r e_R + q_l e_L). Since q_r + q_l = 2 q, total spin
+// torque is exactly conserved when e_R == e_L; the residual leak 2 km |q beta| |e_R - e_L| is bounded by
+// QSPLIT_LEAK_TOL (normalized torque) by shrinking beta. Wrench u (and therefore B u) never changes.
+// ==============================================================================
+static constexpr float QSPLIT_ROLL_DIFF_MAX_RAD = radians(3.0f);
+static constexpr float QSPLIT_DY_MAX = 0.20f;
+static constexpr float QSPLIT_LEAK_TOL = 8.0e-5f;
+
+inline void coax_split_thrusts(float half_r, float half_l, float q, float beta,
+                               float coax_up, float coax_dn, float m[4])
+{
+    const float q_r = q * (1.0f + beta);
+    const float q_l = q * (1.0f - beta);
+    m[0] = half_r + q_r * coax_up;
+    m[1] = half_r - q_r * coax_dn;
+    m[2] = half_l - q_l * coax_up;
+    m[3] = half_l + q_l * coax_dn;
+}
+
+// Roll-difference gate without atan2f (P1-5 hot path): for unit arm directions e.y = sin(roll), so
+// |sin(roll_R) - sin(roll_L)| > sin(3 deg) is the same 3 deg gate to within cos(roll) <= 12 deg joint cone
+// (< 2.2 % tighter at 12 deg, never looser). The full arm-direction mismatch is still bounded by de_len below.
+static constexpr float QSPLIT_ROLL_SIN_DIFF_MAX = 0.052335956f;   // sinf(radians(3.0f))
+// Output-stage gate hysteresis (AP_MotorsTri_M22): beta re-enables only below 2.5 deg / 0.17.
+static constexpr float QSPLIT_ROLL_SIN_DIFF_ON = 0.043619387f;    // sinf(radians(2.5f))
+static constexpr float QSPLIT_DY_ON = 0.17f;
+
+// Gate of the split (true = split allowed). hyst = previous cycle was gated off -> tighter re-open thresholds.
+inline bool qsplit_gate_open(const Vector3f &e_r, const Vector3f &e_l, float d_hat_y, bool roll_cone_clamped, bool hyst)
+{
+    const float dy_max = hyst ? QSPLIT_DY_ON : QSPLIT_DY_MAX;
+    const float sroll_max = hyst ? QSPLIT_ROLL_SIN_DIFF_ON : QSPLIT_ROLL_SIN_DIFF_MAX;
+    if (roll_cone_clamped || !(fabsf(d_hat_y) <= dy_max) || !(fabsf(e_r.y - e_l.y) <= sroll_max)) {
+        return false;
+    }
+    // Any arm-direction mismatch (roll or pitch) larger than the roll gate also disables the split.
+    const Vector3f de = e_r - e_l;
+    // chord of the 3.0 / 2.5 deg arm-direction cone: 2 sin(1.5 deg), 2 sin(1.25 deg)
+    const float de_max = hyst ? 0.043629770f : 0.052353897f;
+    return de.length_squared() <= de_max * de_max;
+}
+
+// Optional output-stage control: hysteresis of the gate and a rate-limit window for beta.
+struct QSplitCtl {
+    bool  hyst;
+    bool  win;
+    float win_lo;
+    float win_hi;
+};
+
+// Exact minimizer of max(T_1..T_4) over beta in [-beta_max, beta_max] (convex piecewise-linear in beta),
+// subject to all four thrusts staying >= 0 when they are >= 0 at beta = 0. Returns 0 if gated off.
+// e_r / e_l: unit arm thrust directions (body).
+// With ctl.win the target is constrained to the rate-limit window, so a gated-off beta decays toward 0 at the
+// window rate instead of stepping (P2-7); the non-negativity interval always applies. During that decay
+// (<= 0.25 s at 2/s) the leak bound is not applied: a transient leak 2 km |q beta| |e_R - e_L| is seen by the
+// rate LESO through the achieved-torque reconstruction, a one-tick step of four motors is not. No window: plain optimum.
+inline float optimal_qsplit_beta(float half_r, float half_l, float q, float coax_up, float coax_dn,
+                                 float beta_max, float km,
+                                 const Vector3f &e_r, const Vector3f &e_l,
+                                 float d_hat_y, bool roll_cone_clamped,
+                                 const QSplitCtl &ctl = QSplitCtl {false, false, 0.0f, 0.0f})
+{
+    const bool use_win = ctl.win && isfinite(ctl.win_lo) && isfinite(ctl.win_hi) && ctl.win_lo <= ctl.win_hi;
+    const float aq = fabsf(q);
+    if (!isfinite(q) || !isfinite(half_r) || !isfinite(half_l) || aq < 1.0e-6f) {
+        return 0.0f;
+    }
+    const bool enabled = (beta_max > 0.0f) && isfinite(beta_max);
+    const bool gate = enabled && qsplit_gate_open(e_r, e_l, d_hat_y, roll_cone_clamped, ctl.hyst);
+    if (!gate && !use_win) {
+        return 0.0f;
+    }
+    // Feasibility interval (always applied, also while a gated-off beta decays through the rate window)
+    float bmax = enabled ? MIN(beta_max, 0.5f) : 0.5f;
+    if (gate) {
+        const float de_len = (e_r - e_l).length();
+        if (!isfinite(de_len)) {
+            return 0.0f;
+        }
+        const float leak_per_beta = 2.0f * km * aq * de_len;
+        if (leak_per_beta > 1.0e-9f) {
+            bmax = MIN(bmax, QSPLIT_LEAK_TOL / leak_per_beta);
+        }
+    }
+    // Right arm: larger-thrust motor coefficient c_r_hi, smaller c_r_lo (both scale with (1+beta)).
+    const float c_r_hi = (q > 0.0f) ? coax_up : coax_dn;
+    const float c_r_lo = (q > 0.0f) ? coax_dn : coax_up;
+    const float c_l_hi = (q > 0.0f) ? coax_dn : coax_up;
+    const float c_l_lo = (q > 0.0f) ? coax_up : coax_dn;
+    float lo = -bmax;
+    float hi = bmax;
+    // Lower bounds (no motor driven below 0 that was >= 0 at beta = 0)
+    if (half_r - aq * c_r_lo >= 0.0f && c_r_lo > 0.0f) {
+        hi = MIN(hi, half_r / (aq * c_r_lo) - 1.0f);
+    }
+    if (half_l - aq * c_l_lo >= 0.0f && c_l_lo > 0.0f) {
+        lo = MAX(lo, 1.0f - half_l / (aq * c_l_lo));
+    }
+    if (!(lo <= 0.0f && hi >= 0.0f)) {
+        return 0.0f;
+    }
+    float target = 0.0f;
+    if (gate) {
+        // max(T) = max(R(beta), L(beta)), R = half_r + aq (1+beta) c_r_hi (increasing), L = half_l + aq (1-beta) c_l_hi (decreasing)
+        const float den = aq * (c_r_hi + c_l_hi);
+        if (den >= 1.0e-9f) {
+            target = (half_l - half_r + aq * (c_l_hi - c_r_hi)) / den;
+        }
+    }
+    if (use_win) {
+        target = constrain_float(target, ctl.win_lo, ctl.win_hi);
+    }
+    // the hard feasibility / leak interval always wins over the rate window
+    const float b = constrain_float(target, lo, hi);
+    return isfinite(b) ? b : 0.0f;
+}
 
 // Physical thrust-direction torque authority scales (closes R1-B P0 & R1-E P0-1):
 // At 0 deg (d_hat=(0,0,-1)): k_x=2*arm_y, k_z=2*km*yaw_fac (1:1 identical to legacy!).
@@ -1041,21 +1175,41 @@ inline BodyAllocResult solve_body_wrench(
         bool roll_over;
         bool ok() const { return !upper && !lower && !roll_over; }
     };
+    const float qsplit_max = isfinite(g.qsplit_max) ? constrain_float(g.qsplit_max, 0.0f, 0.5f) : 0.0f;
+    const QSplitCtl qs_ctl { g.qsplit_gate_hyst, g.qsplit_win, g.qsplit_win_lo, g.qsplit_win_hi };
+    // Per-candidate optimal left/right spin split. Evaluated inside every feasibility test so the
+    // s_par / s_perp / k bisections all see the reduced front-motor peak (max(T_i) never increases).
+    auto split_for = [&](const float *u_in, float m_out[4]) -> float {
+        const Vector3f f_r(u_in[0], u_in[1], u_in[2]);
+        const Vector3f f_l(u_in[3], u_in[4], u_in[5]);
+        const float fr_len = f_r.length();
+        const float fl_len = f_l.length();
+        const float half_r = 0.5f * fr_len;
+        const float half_l = 0.5f * fl_len;
+        const float q = u_in[7] * q_scale;
+        float beta = 0.0f;
+        if (qsplit_max > 0.0f && fr_len > 0.02f && fl_len > 0.02f) {
+            // Pure vector gate (no atan2f: split_for() runs inside every bisection feasibility test)
+            const Vector3f e_r = f_r / fr_len;
+            const Vector3f e_l = f_l / fl_len;
+            beta = optimal_qsplit_beta(half_r, half_l, q, coax_up, coax_dn, qsplit_max, g.km,
+                                       e_r, e_l, d_hat_B.y, roll_cone_clamped, qs_ctl);
+        }
+        coax_split_thrusts(half_r, half_l, q, beta, coax_up, coax_dn, m_out);
+        return beta;
+    };
     auto evaluate = [&](float k_val, float sp_perp, float sp_par, float *u_out) -> Eval {
         for (uint8_t j = 0; j < BODY_NU; j++) {
             u_out[j] = k_val * (u_F_ns[j] + sp_par * u_F_sp[j]) + sp_perp * u_perp[j] + sp_par * u_par[j];
         }
         const Vector3f f_r(u_out[0], u_out[1], u_out[2]);
         const Vector3f f_l(u_out[3], u_out[4], u_out[5]);
-        const float half_r = 0.5f * f_r.length();
-        const float half_l = 0.5f * f_l.length();
-        const float q = u_out[7] * q_scale;
-        const float q_up = q * coax_up;
-        const float q_dn = q * coax_dn;
-        const float t_ru = half_r + q_up;
-        const float t_rd = half_r - q_dn;
-        const float t_lu = half_l - q_up;
-        const float t_ld = half_l + q_dn;
+        float mt[4];
+        split_for(u_out, mt);
+        const float t_ru = mt[0];
+        const float t_rd = mt[1];
+        const float t_lu = mt[2];
+        const float t_ld = mt[3];
         Eval e;
         e.front_upper = (MAX(MAX(t_ru, t_rd), MAX(t_lu, t_ld)) > 1.0f);
         e.rear_upper = (fabsf(u_out[6]) > 1.0f);
@@ -1219,13 +1373,17 @@ inline BodyAllocResult solve_body_wrench(
     compute_arm(1, f_l_b, res.tilt_rad[2], res.tilt_rad[3]);
     arm_pitch_prev_valid = true;
 
-    // 5. Final per-motor normalized thrusts
-    const float q = u[7] * q_scale;
-    const float q_up = q * coax_up;
-    const float q_dn = q * coax_dn;
-    const float half_r = 0.5f * f_r_b.length();
-    const float half_l = 0.5f * f_l_b.length();
-    const float raw_m[4] { half_r + q_up, half_r - q_dn, half_l - q_up, half_l + q_dn };
+    // 5. Final per-motor normalized thrusts (with the same optimal left/right spin split used above)
+    float raw_m[4];
+    res.beta_qsplit = split_for(u, raw_m);
+    {
+        const Vector3f f_r_fin(u[0], u[1], u[2]);
+        const Vector3f f_l_fin(u[3], u[4], u[5]);
+        const float lr = f_r_fin.length(), ll = f_l_fin.length();
+        res.qsplit_gate_off = !(qsplit_max > 0.0f && lr > 0.02f && ll > 0.02f &&
+                                qsplit_gate_open(f_r_fin / lr, f_l_fin / ll, d_hat_B.y, roll_cone_clamped, g.qsplit_gate_hyst));
+    }
+    res.front_max_T = MAX(MAX(raw_m[0], raw_m[1]), MAX(raw_m[2], raw_m[3]));
     res.front_cmd_sat = false;
     for (uint8_t i = 0; i < 4; i++) {
         if (raw_m[i] < -1.0e-4f || raw_m[i] > 1.0f + 1.0e-4f) {
@@ -1329,6 +1487,68 @@ inline bool body_envelope_check(const BodyAllocGeom &g, float *worst_sigma_out =
     return true;
 }
 
+
+// ============================================================================
+// Mode 30 HMIN airframe lowest-point envelope (T1-4)
+// Body FRD points relative to CG (m). The probe tip is deliberately NOT part of the floor envelope:
+// in -90 deg downward work it is the element that must touch the target surface.
+//   - rear rotor disc: centre (-0.536, 0, +0.086), radius 0.12, disc normal = body z
+//   - front coax rotors: hub (0.054, +-0.360, -0.034) + 0.115 coax half-height below hub; arms are
+//     servo-levelled so the disc normal stays near world-vertical; a 10 deg residual arm tilt is allowed
+//     for (0.245 * sin 10 deg of disc-edge drop)
+//   - landing gear feet: (-0.25, 0, +0.22) and (+0.20, 0, +0.22)
+// extra_drop = max(0, z_low - 0.22): 0 at level hover (gear feet define the existing HMIN reference),
+// so the 0 deg TTLT_BF_HMIN semantics are unchanged while +90 deg adds ~0.44 m of tail-rotor clearance.
+// ============================================================================
+// Source of every dimension (REV-1 P1-3). MUST be tape-measured on the aircraft before any +90 deg low-altitude work:
+//   rear_hub_b x/z (-0.536, +0.086)   CAD (MOT_REAR_X / MOT_REAR_Z + CG offset)            -> measure hub to CG
+//   rear_radius_m 0.12                ASSUMED (not in CAD export)                           -> MEASURE prop radius
+//   front_hub_r_b (0.054, 0.360, -0.034), front_half_h_m 0.115, front_radius_m 0.245   CAD  -> measure coax stack
+//   front_tilt_allow_rad 10 deg       ASSUMED residual arm tilt                              -> check in flight logs
+//   gear_aft_b / gear_fwd_b x (-0.25 / +0.20), z 0.22   ASSUMED feet positions / CAD gear height -> MEASURE feet
+// HMIN_GEAR_REF_DOWN_M 0.22 is the gear-foot depth below the CG at level; the TTLT_BF_HMIN reference.
+static constexpr float HMIN_GEAR_REF_DOWN_M = 0.22f;
+
+struct BodyLowPointCfg {
+    Vector3f rear_hub_b {-0.536f, 0.0f, 0.086f};
+    float rear_radius_m {0.12f};
+    Vector3f front_hub_r_b {0.054f, 0.360f, -0.034f};
+    float front_half_h_m {0.115f};
+    float front_radius_m {0.245f};
+    float front_tilt_allow_rad {radians(10.0f)};
+    Vector3f gear_aft_b {-0.25f, 0.0f, 0.22f};
+    Vector3f gear_fwd_b {0.20f, 0.0f, 0.22f};
+};
+
+// Lowest point of a thin disc (centre c, unit normal n, radius r): c_down + r * sqrt(1 - (n . down)^2)
+inline float disc_lowest_down(const Matrix3f &R_ned_from_body, const Vector3f &c_b, const Vector3f &n_b, float r)
+{
+    const Vector3f down_in_b(R_ned_from_body.c.x, R_ned_from_body.c.y, R_ned_from_body.c.z);
+    const float nd = constrain_float(n_b * down_in_b, -1.0f, 1.0f);
+    return (c_b * down_in_b) + r * safe_sqrt(1.0f - nd * nd);
+}
+
+// Maximum downward (NED +z) offset of the airframe envelope below the CG.
+inline float body_lowest_down_m(const Matrix3f &R_ned_from_body, const BodyLowPointCfg &cfg = BodyLowPointCfg())
+{
+    const Vector3f down_in_b(R_ned_from_body.c.x, R_ned_from_body.c.y, R_ned_from_body.c.z);
+    float z_low = disc_lowest_down(R_ned_from_body, cfg.rear_hub_b, Vector3f(0.0f, 0.0f, 1.0f), cfg.rear_radius_m);
+    const float front_edge = cfg.front_radius_m * sinf(cfg.front_tilt_allow_rad);
+    for (float side : { 1.0f, -1.0f }) {
+        const Vector3f hub(cfg.front_hub_r_b.x, side * cfg.front_hub_r_b.y, cfg.front_hub_r_b.z);
+        z_low = MAX(z_low, hub * down_in_b + cfg.front_half_h_m + front_edge);
+    }
+    z_low = MAX(z_low, cfg.gear_aft_b * down_in_b);
+    z_low = MAX(z_low, cfg.gear_fwd_b * down_in_b);
+    return z_low;
+}
+
+// Additional HMIN clearance required at the current attitude beyond the level-hover gear reference (>= 0).
+inline float hmin_extra_drop_m(const Matrix3f &R_ned_from_body, const BodyLowPointCfg &cfg = BodyLowPointCfg())
+{
+    const float z_low = body_lowest_down_m(R_ned_from_body, cfg);
+    return isfinite(z_low) ? MAX(0.0f, z_low - HMIN_GEAR_REF_DOWN_M) : 0.0f;
+}
 
 // ============================================================================
 // Inner closed-loop RPM controller for M22 rear VESC (CAN SET_DUTY)

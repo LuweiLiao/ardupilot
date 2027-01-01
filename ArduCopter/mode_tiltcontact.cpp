@@ -171,6 +171,43 @@ const AP_Param::GroupInfo ModeTiltContact::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("LOSS_MS", 16, ModeTiltContact, _loss_ms, 100),
 
+    // @Param: HR_EN
+    // @DisplayName: Allocator headroom interlock
+    // @Description: 1 = while pressing (CONTACT), read the Route-2 allocator headroom. If any front motor exceeds 0.90 thrust, spin scaling s_par < 0.98 or torque scaling s_perp < 0.999: after 50 ms the desired force stops growing, after 200 ms it backs off at 2 N/s (not below F_MIN) until front < 0.87, s_par >= 0.99 and s_perp >= 0.999. s_perp < 0.95 for 100 ms triggers a ramped unload.
+    // @Values: 0:Disabled,1:Enabled
+    // @User: Advanced
+    AP_GROUPINFO("HR_EN", 17, ModeTiltContact, _hr_en, 1),
+
+    // @Param: ATT_FRZ
+    // @DisplayName: Contact rate observer and integrator freeze axes
+    // @Description: Bitmask of rate axes whose LESO disturbance estimate and rate-PID integrator are frozen at the pre-contact (1 s, tau 0.5 s low-pass) snapshot while pressing. P and D, tangential position stiffness and TTLT_BF_DLAM tangential ESO are unchanged. Released on the first tick of wall loss, overload, position loss, EKF reset, force sensor fault, mode exit or unload completion, and per axis by the wall-stiffness guard. 0 = no freeze while pressing (the two-stage pilot detach is controlled separately by TCNT_DET_2ST). Recommended first flights 1.
+    // @Bitmask: 0:Pitch,1:Spin/Yaw,2:Diff/Roll
+    // @User: Advanced
+    AP_GROUPINFO("ATT_FRZ", 18, ModeTiltContact, _att_frz, 0),
+
+    // @Param: FRZ_MAX_S
+    // @DisplayName: Contact freeze maximum duration
+    // @Description: Longest single-contact freeze. After this the frozen axes resume integration with a 5 s time-constant gain ramp.
+    // @Units: s
+    // @Range: 5 120
+    // @User: Advanced
+    AP_GROUPINFO("FRZ_MAX_S", 19, ModeTiltContact, _frz_max_s, 30.0f),
+
+    // @Param: YAW_FOL
+    // @DisplayName: Contact yaw target follow time constant
+    // @Description: 0 = off. > 0: while pressing with the yaw stick centred, the yaw target follows the measured heading with this time constant, limited to +-8 deg from the contact-entry heading (follow stops and a notice is sent at the limit). Recommended 0 (REV-1: 1.5 made S0 diverge and S1 yaw peak-to-peak worse).
+    // @Units: s
+    // @Range: 0 10
+    // @User: Advanced
+    AP_GROUPINFO("YAW_FOL", 20, ModeTiltContact, _yaw_fol, 0.0f),
+
+    // @Param: DET_2ST
+    // @DisplayName: Two-stage pilot detach
+    // @Description: 1 = a pilot detach from the wall is two-stage when a >= 1 s pre-contact rate snapshot exists: Stage 1 holds the contact force for <= 0.35 s while only the pitch rate LESO z2 and rate-PID I relax to the snapshot, Stage 2 ramps the force down with the pitch kept at the snapshot. 0 = single-stage ramped detach and the pitch LESO/I are never touched by the detach. With TCNT_ATT_FRZ = 0 and TCNT_DET_2ST = 0 the rate observers and integrators behave exactly as before the freeze feature.
+    // @Values: 0:Disabled,1:Enabled
+    // @User: Advanced
+    AP_GROUPINFO("DET_2ST", 21, ModeTiltContact, _det_2st, 1),
+
     AP_GROUPEND
 };
 
@@ -253,6 +290,222 @@ void ModeTiltContact::reset_contact_state()
     _cnt.filt_init = false;
     _cnt.f_filt = 0.0f;
     _cnt.warn_overload_ms = 0;
+    _cnt.hr_since_ms = 0;
+    _cnt.hr_perp_ms = 0;
+    _cnt.hr_flags = 0;
+    _cnt.front_max_T = 0.0f;
+    _cnt.det_stage1_ms = 0;
+    _cnt.det_two_stage = false;
+    _cnt.yaw_fol_limited = false;
+    _cnt.frz_guard_off = 0;
+    _cnt.frz_reset_ms = 0;
+    _cnt.frz_reset_killed = false;
+    _cnt.guard_init = false;
+    _cnt.guard_ms[0] = _cnt.guard_ms[1] = _cnt.guard_ms[2] = 0;
+    release_contact_freeze();
+    _snap_filt.time_s = 0.0f;
+}
+
+void ModeTiltContact::release_contact_freeze()
+{
+    if (_cnt.frz_req_mask != 0) {
+        attitude_control->set_contact_rate_hold(AC_AttitudeControl::CONTACT_AXIS_ALL, false, Vector3f(), Vector3f());
+    }
+    _cnt.frz_req_mask = 0;
+    _cnt.frz_start_ms = 0;
+    _cnt.frz_slow_released = false;
+    _cnt.snap_valid = false;
+}
+
+// T2-1: approach-phase snapshot = first-order low-pass (tau 0.5 s) of rate LESO z2 and rate-PID I.
+// Valid only after >= 1.0 s of continuous approach samples with an active LESO.
+void ModeTiltContact::update_rate_snapshot_filter(float dt)
+{
+    Vector3f z2, i_rate;
+    const bool ok = attitude_control->get_rate_observer_snapshot(z2, i_rate);
+    if (!ok || z2.is_nan() || z2.is_inf() || i_rate.is_nan() || i_rate.is_inf()) {
+        _snap_filt.time_s = 0.0f;
+        return;
+    }
+    if (_snap_filt.time_s <= 0.0f) {
+        _snap_filt.z2 = z2;
+        _snap_filt.i = i_rate;
+        _snap_filt.time_s = dt;
+        return;
+    }
+    const float a = dt / (0.5f + dt);
+    _snap_filt.z2 += (z2 - _snap_filt.z2) * a;
+    _snap_filt.i += (i_rate - _snap_filt.i) * a;
+    _snap_filt.time_s = MIN(_snap_filt.time_s + dt, 100.0f);
+}
+
+// T2-1 / T2-2 freeze request, refreshed every update_contact() tick (rate loop expires it after 250 ms).
+void ModeTiltContact::apply_contact_freeze(uint32_t now_ms, float dt, bool kill)
+{
+    constexpr uint8_t PITCH = AC_AttitudeControl::CONTACT_AXIS_PITCH;
+    const uint8_t mask = uint8_t(_att_frz.get()) & AC_AttitudeControl::CONTACT_AXIS_ALL &
+                         uint8_t(~_cnt.frz_guard_off);
+    // REV-1 P1-4: the two-stage detach pitch relax / hold has its own switch (TCNT_DET_2ST). With
+    // TCNT_ATT_FRZ = 0 and TCNT_DET_2ST = 0 nothing is ever requested from the rate loop (baseline behaviour).
+    const bool det2 = _det_2st.get() != 0;
+    const bool stage1 = det2 && (_cnt.state == ContactState::CONTACT) && (_cnt.det_stage1_ms != 0);
+    const bool two_stage_ramp = det2 && (_cnt.state == ContactState::DETACH) && _cnt.det_two_stage && _cnt.unload_ramping;
+    const bool hold_phase = (_cnt.state == ContactState::CONTACT) || two_stage_ramp;
+    // P2-1: a deliberate rate observer / integrator reset during this contact ends the freeze for good
+    if (hold_phase && !_cnt.frz_reset_killed && attitude_control->get_contact_reset_ms() != _cnt.frz_reset_ms) {
+        _cnt.frz_reset_killed = true;
+    }
+    kill = kill || _cnt.frz_reset_killed;
+
+    if (kill || !_cnt.snap_valid || !hold_phase) {
+        if (kill && _cnt.frz_req_mask != 0) {
+            gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: attitude freeze released");
+        }
+        // A killed freeze stays released for the rest of this contact (no re-freeze chatter).
+        release_contact_freeze();
+        return;
+    }
+    if (_cnt.frz_start_ms == 0) {
+        _cnt.frz_start_ms = MAX(now_ms, 1U);
+    }
+    const float frz_max_s = constrain_float(_frz_max_s.get(), 5.0f, 120.0f);
+    const bool timed_out = (now_ms - _cnt.frz_start_ms) >= uint32_t(frz_max_s * 1000.0f);
+    if (timed_out && !_cnt.frz_slow_released) {
+        _cnt.frz_slow_released = true;
+        gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: freeze %.0fs - slow release", (double)frz_max_s);
+    }
+
+    uint8_t others = mask;
+    uint8_t req = 0;
+    if (stage1 || two_stage_ramp) {
+        others = uint8_t(mask & ~PITCH);
+        if (stage1) {
+            // Stage 1: pitch only relaxes back to the pre-contact snapshot (tc 0.15 s); spin/yaw untouched.
+            attitude_control->relax_contact_rate_toward(PITCH, dt, 0.15f, _cnt.snap_z2, _cnt.snap_i);
+        } else {
+            attitude_control->set_contact_rate_hold(PITCH, true, _cnt.snap_z2, _cnt.snap_i);
+        }
+        req |= PITCH;
+    }
+    if (others != 0) {
+        if (_cnt.frz_slow_released) {
+            attitude_control->release_contact_rate_hold_slowly(others, 5.0f);
+        } else {
+            attitude_control->set_contact_rate_hold(others, true, _cnt.snap_z2, _cnt.snap_i);
+        }
+        req |= others;
+    }
+    // Axes no longer requested go back to normal immediately.
+    const uint8_t dropped = uint8_t(_cnt.frz_req_mask & ~req);
+    if (dropped != 0) {
+        attitude_control->set_contact_rate_hold(dropped, false, Vector3f(), Vector3f());
+    }
+    _cnt.frz_req_mask = req;
+}
+
+// T2-3: slow yaw-target follow while pressing with the yaw stick centred.
+float ModeTiltContact::contact_yaw_follow_rate_rads(float pilot_yaw_rate_rads)
+{
+    const float tau = constrain_float(_yaw_fol.get(), 0.0f, 10.0f);
+    if (!contact_active() || !is_positive(tau) || _cnt.yaw_fol_limited || !is_zero(pilot_yaw_rate_rads) ||
+        _cnt.det_stage1_ms != 0 || (_cnt.frz_guard_off & AC_AttitudeControl::CONTACT_AXIS_SPIN) != 0) {
+        return 0.0f;
+    }
+    const float dt = pos_control->get_dt_s();
+    if (!isfinite(dt) || !is_positive(dt) || dt >= 0.1f) {
+        return 0.0f;
+    }
+    const float psi_tgt = attitude_control->get_target_heading_312_rad();
+    const float psi_act = ahrs.get_heading_312_rad();
+    if (!isfinite(psi_tgt) || !isfinite(psi_act)) {
+        return 0.0f;
+    }
+    const float lim = radians(8.0f);
+    float rate = wrap_PI(psi_act - psi_tgt) / MAX(tau, 0.2f);
+    rate = constrain_float(rate, -radians(5.0f), radians(5.0f));
+    const float next_off = wrap_PI(psi_tgt + rate * dt - _cnt.yaw_entry_rad);
+    if (fabsf(next_off) > lim) {
+        // Stop at the +-8 deg band edge and stop following for the rest of this contact
+        const float cur_off = wrap_PI(psi_tgt - _cnt.yaw_entry_rad);
+        const float room = (next_off > 0.0f) ? (lim - cur_off) : (-lim - cur_off);
+        rate = ((rate > 0.0f) == (room > 0.0f)) ? constrain_float(room / dt, -fabsf(rate), fabsf(rate)) : 0.0f;
+        _cnt.yaw_fol_limited = true;
+        gcs().send_text(MAV_SEVERITY_NOTICE, "M22 Contact: yaw follow at 8deg limit");
+    }
+    return rate;
+}
+
+// Wall-stiffness guard for the contact freeze (T2-1) and the yaw follow (T2-3).
+// Both rely on the wall holding the airframe: pad friction gives a positive aligning stiffness. On a slippery
+// wall the axial push F acting at the 0.68 m probe arm is a NEGATIVE stiffness (about F * L = 4 N*m/rad at
+// 6 N, 8 N*m/rad at +90 deg / 12 N) that only the live rate observer / integrator can fight. With spin frozen or
+// the yaw target following the heading, SITL S0 (friction-less wall) diverged 18-30 deg in heading with 0.56 m
+// pad slip. Per axis the guard watches a deviation and hands that axis back to normal control for the rest of
+// the contact:
+//   spin:  312 heading minus (entry heading + integrated pilot share of the yaw command); follow excluded
+//   diff:  312 roll minus its target
+//   pitch: 312 pitch minus its target (REV-1 P1-1: +90 deg smooth ceiling with pitch frozen)
+// Trip: |dev| > 1.0 deg while still moving away at > 1.5 deg/s (0.2 s low-pass) for 150 ms, or |dev| beyond a
+// hard limit for 100 ms: spin 10 deg with yaw follow (8 deg follow band + 2), 4 deg without (REV-1 P1-2);
+// diff 5 deg; pitch 4 deg. The rate term is the discriminator: a wall that holds keeps the rate low
+// (S1, 4 deg board misalignment: dev <= 2.1 deg, rate <= 0.93 deg/s) while S0 passes 1.5 deg/s at 0.6 s on its
+// way to 7 deg/s. A false trip only hands that axis back to normal live control (the pre-freeze behaviour).
+// M22K.Frz bit5 pitch, bit6 spin, bit7 diff.
+void ModeTiltContact::update_contact_hold_guard(uint32_t now_ms, float dt)
+{
+    if (_cnt.state != ContactState::CONTACT || !isfinite(dt) || !is_positive(dt)) {
+        _cnt.guard_init = false;
+        return;
+    }
+    constexpr uint8_t SPIN = AC_AttitudeControl::CONTACT_AXIS_SPIN;
+    constexpr uint8_t DIFF = AC_AttitudeControl::CONTACT_AXIS_DIFF;
+    constexpr uint8_t PITCH = AC_AttitudeControl::CONTACT_AXIS_PITCH;
+    const bool yaw_fol_on = is_positive(_yaw_fol.get());
+    const uint8_t watched = uint8_t(((uint8_t(_att_frz.get()) & (SPIN | DIFF | PITCH)) |
+                                     (yaw_fol_on ? SPIN : 0U)) & uint8_t(~_cnt.frz_guard_off));
+    const Vector3f e_act = ahrs.get_rotation_body_to_ned().to_euler312();
+    const Vector3f e_tgt = attitude_control->get_att_target_euler312_rad();
+    const float dev[3] { wrap_PI(e_act.z - _cnt.guard_psi_ref_rad), wrap_PI(e_act.x - e_tgt.x),
+                         wrap_PI(e_act.y - e_tgt.y) };
+    if (!isfinite(dev[0]) || !isfinite(dev[1]) || !isfinite(dev[2])) {
+        _cnt.guard_init = false;
+        return;
+    }
+    static const uint8_t bit[3] { SPIN, DIFF, PITCH };
+    static const char *const axis_name[3] { "yaw", "roll", "pitch" };
+    const float hard_lim[3] { yaw_fol_on ? radians(10.0f) : radians(4.0f), radians(5.0f), radians(4.0f) };
+    const float a = dt / (0.2f + dt);
+    for (uint8_t i = 0; i < 3; i++) {
+        if (!_cnt.guard_init) {
+            _cnt.guard_dev_prev[i] = dev[i];
+            _cnt.guard_rate_f[i] = 0.0f;
+            _cnt.guard_ms[i] = 0;
+        }
+        const float rate_raw = wrap_PI(dev[i] - _cnt.guard_dev_prev[i]) / dt;
+        _cnt.guard_dev_prev[i] = dev[i];
+        _cnt.guard_rate_f[i] += (rate_raw - _cnt.guard_rate_f[i]) * a;
+        if ((watched & bit[i]) == 0) {
+            _cnt.guard_ms[i] = 0;
+            continue;
+        }
+        const bool diverging = fabsf(dev[i]) > radians(1.0f) && (dev[i] * _cnt.guard_rate_f[i]) > 0.0f &&
+                               fabsf(_cnt.guard_rate_f[i]) > radians(1.5f);
+        const bool far = fabsf(dev[i]) > hard_lim[i];
+        if (!diverging && !far) {
+            _cnt.guard_ms[i] = 0;
+            continue;
+        }
+        if (_cnt.guard_ms[i] == 0) {
+            _cnt.guard_ms[i] = MAX(now_ms, 1U);
+        }
+        if ((now_ms - _cnt.guard_ms[i]) >= (far ? 100U : 150U)) {
+            _cnt.frz_guard_off |= bit[i];
+            _cnt.guard_ms[i] = 0;
+            gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: wall not holding %s (%.1fdeg) - freeze off",
+                            axis_name[i], (double)degrees(dev[i]));
+        }
+    }
+    _cnt.guard_init = true;
 }
 
 bool ModeTiltContact::init(bool ignore_checks)
@@ -356,12 +609,32 @@ void ModeTiltContact::run()
 
     case AltHoldModeState::Flying:
         update_contact(target_climb_rate_ms);
-        if (tilt_locked() || _cnt.unload_ramping) {
-            // Limit yaw rate while pressing, unloading, or still bearing probe load so the 0.68 m boom is not pried sideways.
-            const float yaw_lim = radians(20.0f);
-            target_yaw_rate_rads = constrain_float(target_yaw_rate_rads, -yaw_lim, yaw_lim);
+        {
+            const float pilot_yaw_rads = target_yaw_rate_rads;
+            const float yaw_fol_rads = contact_yaw_follow_rate_rads(target_yaw_rate_rads);
+            target_yaw_rate_rads += yaw_fol_rads;
+            if (tilt_locked() || _cnt.unload_ramping) {
+                // Limit yaw rate while pressing, unloading, or still bearing probe load so the 0.68 m boom is not pried sideways.
+                const float yaw_lim = radians(20.0f);
+                target_yaw_rate_rads = constrain_float(target_yaw_rate_rads, -yaw_lim, yaw_lim);
+            }
+            target_yaw_rate_rads = copter.m22_safety_shield.clamp_yaw_rate_rads(target_yaw_rate_rads);
+            // Wall-stiffness guard reference: entry heading moved only by the pilot share of the yaw command.
+            // P2-5: the share is taken of the yaw rate actually commanded AFTER the 20 deg/s and shield clamps,
+            // so a clamped total never books the pre-clamp follow term as pilot heading change.
+            const float g_dt = pos_control->get_dt_s();
+            if (_cnt.state == ContactState::CONTACT && isfinite(g_dt) && is_positive(g_dt) && g_dt < 0.1f &&
+                isfinite(target_yaw_rate_rads)) {
+                const float total_req = pilot_yaw_rads + yaw_fol_rads;
+                float pilot_share = 1.0f;
+                if (fabsf(total_req) > 1.0e-6f) {
+                    pilot_share = constrain_float(pilot_yaw_rads / total_req, 0.0f, 1.0f);
+                } else {
+                    pilot_share = is_zero(pilot_yaw_rads) ? 0.0f : 1.0f;
+                }
+                _cnt.guard_psi_ref_rad = wrap_PI(_cnt.guard_psi_ref_rad + target_yaw_rate_rads * pilot_share * g_dt);
+            }
         }
-        target_yaw_rate_rads = copter.m22_safety_shield.clamp_yaw_rate_rads(target_yaw_rate_rads);
         break;
     }
 
@@ -406,6 +679,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         s_d_reset_cnt = ahrs.get_position_D_reset_count();
         _plan.accel_d_mss = (R * _plan.accel_t_mss).z;
         _plan.jerk_d_msss = 0.0f;
+        _plan.hmin_ff_k = 1.0f;
+        _plan.hmin_extra_m = 0.0f;
     }
 
     // Read sanitized parameters
@@ -471,8 +746,17 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     _plan.ne_reset_cnt = cur_ne_reset_cnt;
     s_d_reset_cnt = cur_d_reset_cnt;
 
-    auto start_ramped_unload = [&](bool allow_retract, bool to_lost_hold, const char *reason) {
+    // T2-1: freeze kill latch for this tick (first-tick unfreeze on any abnormal condition)
+    bool frz_kill = false;
+
+    auto start_ramped_unload = [&](bool allow_retract, bool to_lost_hold, const char *reason,
+                                   bool pilot_detach = false, bool two_stage = false) {
         _cnt.state = ContactState::DETACH;
+        _cnt.det_stage1_ms = 0;
+        _cnt.det_two_stage = two_stage;
+        if (!two_stage) {
+            frz_kill = true;
+        }
         _cnt.unload_ramping = true;
         _cnt.unload_retract_allow = allow_retract;
         _cnt.unload_to_lost_hold = to_lost_hold;
@@ -484,7 +768,9 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _plan.accel_t_mss.x = 0.0f;
         _cnt.detach_clear_ms = 0;
         _cnt.loss_ms = 0;
-        gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: %s - ramped unload", reason);
+        _cnt.floor_detach_ms = 0;
+        gcs().send_text(pilot_detach ? MAV_SEVERITY_INFO : MAV_SEVERITY_WARNING,
+                        "M22 Contact: %s - ramped unload", reason);
     };
 
     // Track-2 P1-A3 / AGY Redline #11: tightened 250 ms LIO2/I4 short timeout + DATA64 kFlagEstop/!kFlagImu2oo3Ok.
@@ -492,6 +778,9 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     const bool i4_estop = copter.m22_safety_shield.estop_or_i4_active(now_ms);
     const bool pos_lost = (!copter.ekf_has_relative_position() && !copter.ekf_has_absolute_position()) ||
                           copter.tritilt_lio2_active_lost(250U) || i4_estop;
+    if (ekf_reset_occurred || pos_lost) {
+        frz_kill = true;
+    }
     if (_cnt.state == ContactState::CONTACT && (ekf_reset_occurred || pos_lost)) {
         if (ekf_reset_occurred) {
             snap_axial_target();
@@ -502,6 +791,9 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
 
     // Guard 1: Force sensor fault / stale mid-flight -> FAULT_HOLD with smooth ramped unload (W1-D P1-3)
     if (!sensor_ok) {
+        frz_kill = true;
+        _cnt.det_stage1_ms = 0;
+        _cnt.det_two_stage = false;
         _cnt.sensor_ok_ms = 0;
         if (_cnt.state != ContactState::FAULT_HOLD) {
             const float cur_lead = (pos_ned_m - pos_act_m).tofloat() * xT;
@@ -556,6 +848,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.v_adm = 0.0f;
         _cnt.over_ms = 0;
         _cnt.floor_detach_ms = 0;
+        update_rate_snapshot_filter(dt);
         if (!pos_lost &&
             !copter.m22_safety_shield.guard_fault_active(now_ms) &&
             sensor_ok && f_raw_comp >= f_touch && pitch_fwd > 0.0f) {
@@ -581,6 +874,24 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
                 _cnt.floor_detach_ms = 0;
                 _cnt.touch_ms = 0;
                 _cnt.touch_samples = 0;
+                // T2-1: latch the >= 1 s approach snapshot (tau 0.5 s low-pass), never the impact instant
+                release_contact_freeze();
+                _cnt.snap_valid = (_snap_filt.time_s >= 1.0f);
+                _cnt.snap_z2 = _snap_filt.z2;
+                _cnt.snap_i = _snap_filt.i;
+                _cnt.det_stage1_ms = 0;
+                _cnt.det_two_stage = false;
+                _cnt.hr_since_ms = 0;
+                _cnt.hr_perp_ms = 0;
+                // T2-3: contact-entry heading reference for the +-8 deg yaw-follow band
+                _cnt.yaw_entry_rad = attitude_control->get_target_heading_312_rad();
+                _cnt.yaw_fol_limited = false;
+                _cnt.frz_guard_off = 0;
+                _cnt.frz_reset_ms = attitude_control->get_contact_reset_ms();
+                _cnt.frz_reset_killed = false;
+                _cnt.guard_init = false;
+                _cnt.guard_ms[0] = _cnt.guard_ms[1] = _cnt.guard_ms[2] = 0;
+                _cnt.guard_psi_ref_rad = ahrs.get_rotation_body_to_ned().to_euler312().z;
                 gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: engaged (%.1fN)", (double)f_raw_comp);
             }
         } else {
@@ -590,44 +901,33 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         break;
 
     case ContactState::CONTACT:
-        // Highest pilot priority: large backward pitch stick (>50% pull) immediately exits CONTACT and retreats
-        if (pitch_fwd < -0.50f) {
-            snap_axial_target();
-            _cnt.state = ContactState::DETACH;
-            _cnt.unload_ramping = false;
-            _cnt.unload_retract_allow = false;
-            _cnt.unload_to_lost_hold = false;
-            _cnt.f_des = 0.0f;
-            _cnt.f_ff = 0.0f;
-            _cnt.detach_clear_ms = 0;
-            _cnt.loss_ms = 0;
-            _cnt.floor_detach_ms = 0;
-            gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: detaching");
-            break;
-        }
-
-        // Gentle pull-back exit: once F_des has been dialed down to f_min, holding backward stick
-        // (< -0.05) for 350 ms smoothly exits CONTACT into DETACH without requiring a hard yank.
-        if (pitch_fwd < -0.05f && _cnt.f_des <= f_min + 0.05f) {
-            if (_cnt.floor_detach_ms == 0) {
-                _cnt.floor_detach_ms = MAX(now_ms, 1U);
-            }
-            if (int32_t(now_ms - _cnt.floor_detach_ms) >= 350) {
-                snap_axial_target();
-                _cnt.state = ContactState::DETACH;
-                _cnt.unload_ramping = false;
-                _cnt.unload_retract_allow = false;
-                _cnt.unload_to_lost_hold = false;
-                _cnt.f_des = 0.0f;
-                _cnt.f_ff = 0.0f;
-                _cnt.detach_clear_ms = 0;
-                _cnt.loss_ms = 0;
+        // T1-5 / T2-2: pilot detach (large pull > 50 %, or gentle pull held 350 ms at F_MIN) never steps
+        // the force to zero in one tick any more. Non-emergency detach is two-stage when a pre-contact
+        // rate snapshot exists: Stage 1 holds the contact force for <= 0.35 s while ONLY the pitch LESO/I
+        // relax back to the snapshot (spin/yaw untouched); Stage 2 ramps the force down at
+        // MAX(2 * F_SLEW, 30) N/s with -xT retract allowed. Without a snapshot Stage 2 starts directly.
+        // A real wall loss (f_raw < f_loss, below) keeps its immediate one-tick zero.
+        if (_cnt.det_stage1_ms == 0) {
+            bool pilot_detach = (pitch_fwd < -0.50f);
+            if (!pilot_detach && pitch_fwd < -0.05f && _cnt.f_des <= f_min + 0.05f) {
+                if (_cnt.floor_detach_ms == 0) {
+                    _cnt.floor_detach_ms = MAX(now_ms, 1U);
+                }
+                pilot_detach = int32_t(now_ms - _cnt.floor_detach_ms) >= 350;
+            } else if (!pilot_detach) {
                 _cnt.floor_detach_ms = 0;
-                gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: detaching");
-                break;
             }
-        } else {
-            _cnt.floor_detach_ms = 0;
+            if (pilot_detach) {
+                _cnt.floor_detach_ms = 0;
+                Vector3f z2_now, i_now;
+                if (_det_2st.get() != 0 && _cnt.snap_valid && attitude_control->get_rate_observer_snapshot(z2_now, i_now)) {
+                    _cnt.det_stage1_ms = MAX(now_ms, 1U);
+                    gcs().send_text(MAV_SEVERITY_INFO, "M22 Contact: detaching (pitch relax)");
+                } else {
+                    start_ramped_unload(true, false, "detaching", true, false);
+                    break;
+                }
+            }
         }
 
         // Loss-of-contact guard: surface slipped or vanished while actively commanding push force.
@@ -638,6 +938,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             const bool settling = (_cnt.engage_ms != 0 && int32_t(now_ms - _cnt.engage_ms) < 600);
             const uint32_t eff_loss_ms = settling ? MAX(loss_ms_cfg, 250U) : loss_ms_cfg;
             if (_cnt.f_des >= f_touch && f_raw_comp < f_loss) {
+                frz_kill = true;
+                _cnt.det_stage1_ms = 0;
                 _cnt.f_ff = 0.0f;
                 _cnt.v_adm = 0.0f;
                 _cnt.over_ms = 0;
@@ -684,6 +986,8 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         //   3. Brief (<200 ms) impact spikes yield smoothly and resume force control; sustained
         //      overload (>=200 ms above 0.90*f_over) or extreme impact (>1.5*f_over) latches LOST_HOLD.
         if ((f_raw_comp > f_over) || (_cnt.over_ms != 0 && f_raw_comp > 0.90f * f_over)) {
+            frz_kill = true;
+            _cnt.det_stage1_ms = 0;
             _cnt.overload = true;
             _cnt.f_ff = 0.0f;
             const float f_backoff = MAX(f_min, 0.5f * f_max);
@@ -724,10 +1028,83 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             //   -0.50 <= pitch_fwd < 0 (gentle back): smoothly decrease F_des down to f_min
             //   pitch_fwd < -0.50 (large pull back): handled above -> immediate DETACH & retreat
             const float f_cmd_rate = constrain_float(0.5f * f_slew, 1.0f, 4.0f);
-            if (fabsf(pitch_fwd) > 0.0f) {
+            const float f_des_prev = _cnt.f_des;
+            if (_cnt.det_stage1_ms != 0) {
+                // T2-2 Stage 1: hold the current contact force while pitch relaxes to the snapshot
+                _cnt.f_des = constrain_float(_cnt.f_des, f_min, f_max);
+            } else if (fabsf(pitch_fwd) > 0.0f) {
                 _cnt.f_des = constrain_float(_cnt.f_des + pitch_fwd * f_cmd_rate * dt, f_min, f_max);
             } else {
                 _cnt.f_des = constrain_float(_cnt.f_des, f_min, f_max);
+            }
+
+            // T1-2 allocator headroom interlock
+            _cnt.hr_flags = 0;
+            const AP_MotorsTri_M22 *m22 = AP_MotorsTri_M22::get_singleton();
+            const AP_MotorsTri_M22::ContactHeadroom hr = (m22 != nullptr) ? m22->get_contact_headroom()
+                                                                           : AP_MotorsTri_M22::ContactHeadroom{};
+            _cnt.front_max_T = hr.valid ? hr.front_max_T : 0.0f;
+            if (_hr_en.get() != 0 && hr.valid) {
+                _cnt.hr_flags |= (1U << 4);
+                // Front thresholds 0.90 / 0.87 (R3, SITL S6 +90 deg: 0.92 / 0.88 left 21 % of the push above 1890 us)
+                constexpr float HR_FRONT_TRIG = 0.90f;
+                constexpr float HR_FRONT_CLEAR = 0.87f;
+                constexpr uint32_t HR_HOLD_MS = 50U;
+                constexpr uint32_t HR_BACKOFF_MS = 200U;
+                const bool trig = (hr.front_max_T > HR_FRONT_TRIG) || (hr.s_par < 0.98f) || (hr.s_perp < 0.999f);
+                const bool clear = (hr.front_max_T < HR_FRONT_CLEAR) && (hr.s_par >= 0.99f) && (hr.s_perp >= 0.999f);
+                if (trig && _cnt.hr_since_ms == 0) {
+                    _cnt.hr_since_ms = MAX(now_ms, 1U);
+                } else if (clear) {
+                    _cnt.hr_since_ms = 0;
+                }
+                if (_cnt.hr_since_ms != 0) {
+                    _cnt.hr_flags |= (1U << 0);
+                    const uint32_t hr_age = now_ms - _cnt.hr_since_ms;
+                    if (hr_age >= HR_HOLD_MS) {
+                        _cnt.hr_flags |= (1U << 1);
+                        _cnt.f_des = MIN(_cnt.f_des, MAX(f_des_prev, f_min));
+                        if (now_ms - _cnt.hr_warn_ms >= 1000U) {
+                            _cnt.hr_warn_ms = now_ms;
+                            gcs().send_text(MAV_SEVERITY_WARNING, "M22 Contact: motor headroom %.2f/%.2f/%.3f - hold force",
+                                            (double)hr.front_max_T, (double)hr.s_par, (double)hr.s_perp);
+                        }
+                    }
+                    if (hr_age >= HR_BACKOFF_MS) {
+                        _cnt.hr_flags |= (1U << 2);
+                        _cnt.f_des = MAX(f_min, MIN(_cnt.f_des, f_des_prev - 2.0f * dt));
+                    }
+                }
+                if (hr.s_perp < 0.95f) {
+                    if (_cnt.hr_perp_ms == 0) {
+                        _cnt.hr_perp_ms = MAX(now_ms, 1U);
+                    }
+                    if (now_ms - _cnt.hr_perp_ms >= 100U) {
+                        _cnt.hr_flags |= (1U << 3);
+                        _cnt.hr_perp_ms = 0;
+                        start_ramped_unload(false, true, "headroom");
+                        break;
+                    }
+                } else {
+                    _cnt.hr_perp_ms = 0;
+                }
+            } else {
+                _cnt.hr_since_ms = 0;
+                _cnt.hr_perp_ms = 0;
+            }
+
+            // T2-2 Stage 1 completion: 0.35 s, or earlier once pitch z2/I are already back at the snapshot
+            if (_cnt.det_stage1_ms != 0) {
+                const uint32_t st1_age = now_ms - _cnt.det_stage1_ms;
+                Vector3f z2_now, i_now;
+                const bool obs_ok = attitude_control->get_rate_observer_snapshot(z2_now, i_now);
+                const bool settled = obs_ok && st1_age >= 40U &&
+                                     fabsf(z2_now.y - _cnt.snap_z2.y) < 0.10f &&
+                                     fabsf(i_now.y - _cnt.snap_i.y) < 0.005f;
+                if (!obs_ok || settled || st1_age >= 350U) {
+                    start_ramped_unload(true, false, "detaching", true, obs_ok);
+                    break;
+                }
             }
             // Smooth bumpless feedforward ramp (2*f_slew) so recovery from impact yield/loss-debounce/engage never kicks the probe.
             const float f_ff_tgt = ff_gain * _cnt.f_des;
@@ -754,6 +1131,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
 
     case ContactState::DETACH:
         _cnt.v_adm = 0.0f;
+        _snap_filt.time_s = 0.0f;
         if (ekf_reset_occurred) {
             _cnt.unload_retract_allow = false;
         }
@@ -765,15 +1143,23 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             // Decay axial lead_m proportionally with f_des so stored position spring unwinds smoothly without jump
             const float frac = constrain_float(_cnt.f_des / MAX(_cnt.unload_start_f, 0.1f), 0.0f, 1.0f);
             const float target_lead = _cnt.unload_start_lead * frac;
-            // Symmetric axial lead decay for both positive and negative unload_start_lead (Final-D P2-03)
             const float cur_lead = (pos_ned_m - pos_act_m).tofloat() * xT;
-            if (fabsf(cur_lead) > fabsf(target_lead)) {
+            if (_cnt.unload_retract_allow && !_cnt.unload_to_lost_hold) {
+                // Pilot detach: only bleed stored positive lead; never pull the target forward against a pilot retreat
+                const float lead_cap = MAX(target_lead, 0.0f);
+                if (cur_lead > lead_cap) {
+                    pos_ned_m -= (xT * (cur_lead - lead_cap)).topostype();
+                }
+            } else if (fabsf(cur_lead) > fabsf(target_lead)) {
+                // Symmetric axial lead decay for both positive and negative unload_start_lead (Final-D P2-03)
                 pos_ned_m -= (xT * (cur_lead - target_lead)).topostype();
             }
             if (_cnt.f_des <= 0.05f) {
                 _cnt.f_des = 0.0f;
                 _cnt.f_ff = 0.0f;
                 _cnt.unload_ramping = false;
+                // T2-2: unload finished -> release every frozen axis on this tick
+                _cnt.det_two_stage = false;
                 _cnt.unload_retract_origin_ned = pos_act_m;
                 _cnt.unload_retract_start_ms = MAX(now_ms, 1U);
                 if ((!_cnt.unload_retract_allow || pos_lost || ekf_reset_occurred) && _cnt.unload_to_lost_hold) {
@@ -832,6 +1218,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         _cnt.f_ff = 0.0f;
         _cnt.v_adm = 0.0f;
         _cnt.over_ms = 0;
+        _snap_filt.time_s = 0.0f;
         // REAUDIT-2 P0-1 & P1-3: Block re-arming APPROACH while pos_lost, shield fault,
         // probe still loaded, or forward stick (> 0). Never perform blind autonomous -xT retract in
         // LOST_HOLD without rear obstacle clearance; pilot pull-back is always permitted and prompts
@@ -867,6 +1254,7 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
 
     case ContactState::FAULT_HOLD:
         _cnt.v_adm = 0.0f;
+        _snap_filt.time_s = 0.0f;
         if (_cnt.unload_ramping) {
             const float unload_rate = MAX(2.0f * f_slew, 30.0f);
             _cnt.f_des = MAX(0.0f, _cnt.f_des - unload_rate * dt);
@@ -973,21 +1361,28 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
 
     // Minimum height floor when tilted (same safety envelope as ModeTiltPos),
     // while allowing bounded +90 deg DETACH peel-off along -xT so overhead contact never pins at HMIN.
+    // T1-4: HMIN is checked against the airframe lowest point, not the CG. h_low = h_cg - extra_drop where
+    // extra_drop = max(0, z_low - 0.22 m) from the rear rotor disc, front rotors and landing gear (probe tip
+    // excluded: it is the element meant to touch the surface at -90 deg). At 0 deg extra_drop = 0, so the
+    // existing TTLT_BF_HMIN = 0.60 semantics are unchanged; at +90 deg the tail-rotor disc adds ~0.44 m.
     const float hmin = copter._tritilt.bf_hmin;
     const bool hmin_active = is_positive(hmin) && fabsf(th) > radians(5.0f);
+    _plan.hmin_extra_m = M22Route2::hmin_extra_drop_m(ahrs.get_rotation_body_to_ned());
     float h_target = 0.0f;
+    float h_low = 0.0f;
     if (hmin_active) {
         float est_d_home;
         ahrs.get_relative_position_D_home(est_d_home);
         const float origin_to_home_d = pos_act_m.z - est_d_home;
         h_target = -(float)(pos_ned_m.z - origin_to_home_d);
+        h_low = h_target - _plan.hmin_extra_m;
         const Vector3f down_t = Rt * down;
         const float v_down = _plan.vel_t_ms * down_t;
         const float kp = 2.0f;
-        float v_down_max = sqrt_controller(MAX(h_target - hmin, 0.0f), kp, acc, 0.0f);
+        float v_down_max = sqrt_controller(MAX(h_low - hmin, 0.0f), kp, acc, 0.0f);
         const bool detach_peel_allow = (_cnt.state == ContactState::DETACH) &&
                                        (detach_retract_cmd || (sensor_ok && f_raw_comp >= f_loss)) &&
-                                       (sth > 0.0f) && (h_target > 0.20f);
+                                       (sth > 0.0f) && (h_low > 0.20f);
         if (detach_peel_allow) {
             v_down_max = MAX(v_down_max, 0.20f * sth);
         }
@@ -1001,11 +1396,12 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
             if (a_down > a_down_max) {
                 _plan.accel_t_mss -= down_t * (a_down - a_down_max);
             }
-            if (!_plan.clamp_reported && h_target < hmin + 0.1f) {
+            if (!_plan.clamp_reported && h_low < hmin + 0.1f) {
                 _plan.clamp_reported = true;
-                gcs().send_text(MAV_SEVERITY_WARNING, "M22: TiltContact at TTLT_BF_HMIN %.2fm", (double)hmin);
+                gcs().send_text(MAV_SEVERITY_WARNING, "M22: TiltContact at TTLT_BF_HMIN %.2fm (+%.2fm low point)",
+                                (double)hmin, (double)_plan.hmin_extra_m);
             }
-        } else if (h_target > hmin + 0.3f) {
+        } else if (h_low > hmin + 0.3f) {
             _plan.clamp_reported = false;
         }
     }
@@ -1062,11 +1458,6 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     //   - Vertical D enters _planned_accel_ff_d_mss with exact 1.0x gain (NOT scaled by zff,
     //     and NOT fed into _accel_desired_ned_mss.z so PIDA sees zero spurious accel error!)
     Vector3f accel_cnt_ned = xT * (_cnt.f_ff / mass);
-    if (hmin_active && (h_target <= hmin + 0.05f) && accel_cnt_ned.z > 0.0f) {
-        // Protect TTLT_BF_HMIN against downward contact feedforward (negative tilt)
-        accel_cnt_ned.zero();
-        _cnt.f_ff = 0.0f;
-    }
     // Cap downward thrust-reduction feedforward at 0.35 g so negative-pitch contact
     // (-5..-90 deg) always preserves >=65% hover lift margin and cannot approach spin-min.
     constexpr float max_down_ff_mss = 0.35f * GRAVITY_MSS;
@@ -1075,10 +1466,27 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         accel_cnt_ned *= scale;
         _cnt.f_ff *= scale;
     }
+    // T1-3: protect TTLT_BF_HMIN against downward contact feedforward with hysteresis + slew instead of a
+    // one-tick zero: scale k = 0 at h_low <= HMIN+0.05, 1 at h_low >= HMIN+0.15, linear in between, slewed
+    // at -4/s (fast cut) and +1/s (gentle restore). _cnt.f_ff (admittance/unload state) is NOT modified.
+    {
+        float k_tgt = 1.0f;
+        if (hmin_active && accel_cnt_ned.z > 0.0f) {
+            k_tgt = constrain_float((h_low - (hmin + 0.05f)) / 0.10f, 0.0f, 1.0f);
+        }
+        if (!isfinite(_plan.hmin_ff_k)) {
+            _plan.hmin_ff_k = k_tgt;
+        }
+        _plan.hmin_ff_k += constrain_float(k_tgt - _plan.hmin_ff_k, -4.0f * dt, 1.0f * dt);
+        _plan.hmin_ff_k = constrain_float(_plan.hmin_ff_k, 0.0f, 1.0f);
+        if (accel_cnt_ned.z > 0.0f) {
+            accel_cnt_ned *= _plan.hmin_ff_k;
+        }
+    }
     accel_ned.xy() += accel_cnt_ned.xy();
     ff_d_mss += accel_cnt_ned.z;
     const bool is_unloading_final = (_cnt.state == ContactState::DETACH || _cnt.state == ContactState::FAULT_HOLD) && _cnt.unload_ramping;
-    copter.m22_safety_shield.clamp_final_accel_ned(accel_ned, ff_d_mss, is_unloading_final, _cnt.f_ff / mass);
+    copter.m22_safety_shield.clamp_final_accel_ned(accel_ned, ff_d_mss, is_unloading_final, accel_cnt_ned.length());
     pos_control->set_planned_accel_ff_D_mss(ff_d_mss);
 
     // Advance virtual position target and apply hard axial lead clamp during CONTACT
@@ -1114,6 +1522,11 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     }
 
     _cnt.lead_m = lead_m;
+
+    // T2-1 / T2-2: refresh (or release) the rate LESO / I freeze every tick, after the wall-stiffness guard
+    update_contact_hold_guard(now_ms, dt);
+    apply_contact_freeze(now_ms, dt, frz_kill);
+
     copter.m22_safety_shield.note_contact_live_state(
         tilt_locked(), is_unloading_final, (_cnt.state == ContactState::FAULT_HOLD), _cnt.f_des, lead_m);
 
@@ -1143,14 +1556,24 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
     }
 
 #if HAL_LOGGING_ENABLED
-    if (int32_t(now_ms - _plan.log_ms) >= 40) {
+    // T2-6: M22K at a fixed 50 Hz (19 ms gate on the 400 Hz loop) so the 32.8 Hz force sensor no longer beats
+    // against a 25 Hz log into an 8.3 Hz artefact. Existing fields keep their order; new fields are appended.
+    if (int32_t(now_ms - _plan.log_ms) >= 19) {
         _plan.log_ms = now_ms;
         const uint8_t flags = (in_contact ? (1U << 0) : 0U) |
                               (_cnt.lead_clamped ? (1U << 1) : 0U) |
                               (_cnt.overload ? (1U << 2) : 0U) |
                               (freeze_ne_i ? (1U << 3) : 0U) |
                               (freeze_d_i ? (1U << 4) : 0U) |
-                              (!sensor_ok ? (1U << 5) : 0U);
+                              (!sensor_ok ? (1U << 5) : 0U) |
+                              ((_cnt.det_stage1_ms != 0) ? (1U << 6) : 0U) |
+                              (_cnt.det_two_stage ? (1U << 7) : 0U);
+        const uint8_t frz_mask = attitude_control->get_contact_rate_hold_mask() |
+                                 (_cnt.frz_slow_released ? (1U << 3) : 0U) |
+                                 (_cnt.snap_valid ? (1U << 4) : 0U) |
+                                 ((_cnt.frz_guard_off & AC_AttitudeControl::CONTACT_AXIS_PITCH) ? (1U << 5) : 0U) |
+                                 ((_cnt.frz_guard_off & AC_AttitudeControl::CONTACT_AXIS_SPIN) ? (1U << 6) : 0U) |
+                                 ((_cnt.frz_guard_off & AC_AttitudeControl::CONTACT_AXIS_DIFF) ? (1U << 7) : 0U);
         // @LoggerMessage: M22K
         // @Description: M22 TiltContact force and axial admittance controller
         // @Field: TimeUS: Time since system startup
@@ -1162,13 +1585,26 @@ void ModeTiltContact::update_contact(float climb_rate_ms)
         // @Field: Vadm: axial admittance velocity along tilted nose xT (m/s)
         // @Field: Lead: axial position target lead ahead of vehicle along xT (m)
         // @Field: Th: pitch offset angle (deg)
-        // @Field: Flgs: bit0=contact, bit1=lead_clamp, bit2=overload, bit3=ne_ifrz, bit4=d_ifrz, bit5=sensor_bad
-        AP::logger().WriteStreaming("M22K", "TimeUS,St,Fdes,Fm,Ff,Fff,Vadm,Lead,Th,Flgs", "QBfffffffB",
+        // @Field: Flgs: bit0=contact, bit1=lead_clamp, bit2=overload, bit3=ne_ifrz, bit4=d_ifrz, bit5=sensor_bad, bit6=detach stage1, bit7=two-stage ramp
+        // @Field: Frz: bit0 pitch, bit1 spin, bit2 diff held/relaxed by the rate loop; bit3 slow release; bit4 snapshot valid; bit5/bit6/bit7 wall-stiffness guard dropped pitch/spin/diff freeze
+        // @Field: ZsP: pitch LESO z2 snapshot (rad/s/s)
+        // @Field: ZsY: spin LESO z2 snapshot (rad/s/s)
+        // @Field: Hr: headroom interlock bit0 trig, bit1 hold growth, bit2 back-off, bit3 s_perp unload, bit4 data valid; bit7 yaw follow at the 8 deg limit
+        // @Field: Fx: max raw front motor thrust (normalized)
+        // @Field: Hk: HMIN downward feedforward scale (0..1)
+        AP::logger().WriteStreaming("M22K", "TimeUS,St,Fdes,Fm,Ff,Fff,Vadm,Lead,Th,Flgs,Frz,ZsP,ZsY,Hr,Fx,Hk",
+                                    "QBfffffffBBffBff",
                                     AP_HAL::micros64(), (uint8_t)_cnt.state,
                                     _cnt.f_des, sensor_ok ? f_raw_comp : 0.0f, _cnt.f_filt,
                                     _cnt.f_ff, _cnt.v_adm, _cnt.lead_m,
-                                    copter._tritilt.pitch_off_deg, flags);
-
+                                    copter._tritilt.pitch_off_deg, flags,
+                                    frz_mask, _cnt.snap_valid ? _cnt.snap_z2.y : 0.0f,
+                                    _cnt.snap_valid ? _cnt.snap_z2.z : 0.0f,
+                                    uint8_t(_cnt.hr_flags | (_cnt.yaw_fol_limited ? (1U << 7) : 0U)),
+                                    _cnt.front_max_T, _plan.hmin_ff_k);
+    }
+    if (int32_t(now_ms - _plan.log_d_ms) >= 40) {
+        _plan.log_d_ms = now_ms;
         const Vector2f &dist = pos_control->NE_get_disturbance_mss();
         const Vector2f &comp = pos_control->NE_get_disturbance_comp_mss();
         AP::logger().WriteStreaming("M22D", "TimeUS,DN,DE,CN,CE,Fz", "QffffB",

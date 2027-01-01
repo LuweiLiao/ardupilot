@@ -207,6 +207,14 @@ const AP_Param::GroupInfo AP_MotorsTri_M22::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("REAR_EXPO", 44, AP_MotorsTri_M22, _rear_expo, -1.0f),
 
+    // @Param: ALC_QSPLIT
+    // @DisplayName: 左右臂共轴自旋分摊上限
+    // @Description: 固定机体系分配器中左右臂共轴差速（自旋）的分摊系数上限 beta_max。q_r = q(1+beta)、q_l = q(1-beta)，q_r + q_l 恒等于 2q，总自旋力矩不变。每拍在 [-beta_max, beta_max] 内精确求解使四个前桨最大推力最小的 beta。两侧横滚关节差大于 3 度、横滚锥被夹、或侧向推力分量 |d_hat_B.y| 大于 0.20 时自动归零。0 关闭（与旧分配完全一致），推荐 0.5。
+    // @Range: 0.0 0.5
+    // @Increment: 0.05
+    // @User: Advanced
+    AP_GROUPINFO("ALC_QSPLIT", 45, AP_MotorsTri_M22, _alloc_qsplit, 0.0f),
+
     AP_GROUPEND
 };
 
@@ -364,9 +372,11 @@ void AP_MotorsTri_M22::Log_Write()
     // @Field: SRP: Roll/pitch allocator scaling factor (0..1)
     // @Field: SY: Yaw allocator scaling factor (0..1)
     // @Field: Lim: Bitmask: bit0=wrench_active, bit1=any_limited, bit2=thr_lim, bit3=rp_scaled, bit4=yaw_scaled, bit5=rear_clip, bit6=joint_clip
-    AP::logger().WriteStreaming("M22A", "TimeUS,ThR,ThA,CGn,PIn,JFF,VFF,RrR,RrF,SRP,SY,Lim", "QffffffffffB",
+    // @Field: Beta: Applied left/right coax spin split beta (MOT_ALC_QSPLIT)
+    // @Field: FMx: Max raw front motor thrust (normalized, >1 = clipped)
+    AP::logger().WriteStreaming("M22A", "TimeUS,ThR,ThA,CGn,PIn,JFF,VFF,RrR,RrF,SRP,SY,Lim,Beta,FMx", "QffffffffffBff",
                                 now_us, d.tho_req, d.tho_alloc, d.comp_gain, d.pitch_in, d.pitch_jff, d.pitch_vff,
-                                d.rear_req, _rear_filt_last, d.s_rp, d.s_y, d.lim_mask);
+                                d.rear_req, _rear_filt_last, d.s_rp, d.s_y, d.lim_mask, d.beta_qsplit, d.front_max_T);
 }
 #endif
 
@@ -379,14 +389,30 @@ void AP_MotorsTri_M22::set_body_frame_active(bool active)
         _body_alloc_failsafe_cycle = false;
         _t2_prev_valid = false;
         _arm_pitch_prev_valid = false;
+        _qsplit_prev_valid = false;
+        _qsplit_beta_prev = 0.0f;
+        _qsplit_gate_off_prev = true;
         _xz_c_state = 1.0f;
         _xz_s_state = 0.0f;
         _xz_frozen = false;
         _xz_recovering = false;
         _body_ctx = {};
         _body_diag = {};
+        _headroom = {};
+        _headroom_ms = 0;
         _achieved_rpy_valid = false;
     }
+}
+
+AP_MotorsTri_M22::ContactHeadroom AP_MotorsTri_M22::get_contact_headroom() const
+{
+    WITH_SEMAPHORE(_achieved_sem);
+    ContactHeadroom hr = _headroom;
+    const uint32_t now_ms = AP_HAL::millis();
+    hr.valid = hr.valid && _body_frame_active.load(std::memory_order_acquire) &&
+               !_body_alloc_failsafe_cycle && (_headroom_ms != 0U) && (now_ms - _headroom_ms) <= 100U &&
+               isfinite(hr.front_max_T) && isfinite(hr.s_par) && isfinite(hr.s_perp) && isfinite(hr.beta_qsplit);
+    return hr;
 }
 
 bool AP_MotorsTri_M22::get_achieved_rpy_output(Vector3f &rpy_out, uint8_t &sat_mask) const
@@ -829,6 +855,7 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
                 WITH_SEMAPHORE(_achieved_sem);
                 _body_alloc_failsafe_cycle = false;
                 _body_ctx.valid = false;
+                _headroom.valid = false;
                 _xz_c_state = 1.0f;
                 _xz_s_state = 0.0f;
                 _xz_frozen = false;
@@ -837,6 +864,9 @@ void AP_MotorsTri_M22::output_armed_stabilizing()
             _body_diag = {};
             _t2_prev_valid = false;
             _arm_pitch_prev_valid = false;
+            _qsplit_prev_valid = false;
+            _qsplit_beta_prev = 0.0f;
+            _qsplit_gate_off_prev = true;
             for (uint8_t i = 0; i < MotorIndex_COUNT; i++) {
                 _thrust[i] = 0.0f;
             }
@@ -1471,6 +1501,8 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc()
     _alloc_diag.s_rp = s_rp;
     _alloc_diag.s_y = s_y;
     _alloc_diag.lim_mask = lim_mask;
+    _alloc_diag.beta_qsplit = 0.0f;
+    _alloc_diag.front_max_T = MAX(MAX(_thrust[R_UP], _thrust[R_DOWN]), MAX(_thrust[L_UP], _thrust[L_DOWN]));
     _alloc_diag.wrench_active = true;
     _alloc_diag.any_limited = any_lim;
     return true;
@@ -1618,6 +1650,24 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()
     g.coax_dw = coax_downwash();
     g.roll_joint_max_deg = constrain_float(_tp->jnt_rol_max.get(), 0.0f, AP_MotorsTri_M22_TiltParams::ROLL_JOINT_LIMIT_DEG);
     g.pitch_joint_max_deg = constrain_float(_tp->jnt_pit_max.get(), 0.0f, float(AP_MOTORS_TRI_M22_PITCH_ANGLE_MAX));
+    // Pre-arm body_envelope_check() keeps qsplit_max = 0 (conservative); only the live allocator splits.
+    g.qsplit_max = isfinite(_alloc_qsplit.get()) ? constrain_float(_alloc_qsplit.get(), 0.0f, 0.5f) : 0.0f;
+    // P2-7: gate hysteresis and beta slew (<= 2.0 /s at the 400 Hz motor rate, measured dt if available).
+    // The window is passed into the solver so every bisection feasibility test sees the same beta limits.
+    if (_qsplit_prev_valid && isfinite(_qsplit_beta_prev)) {
+        const float dt_q = (isfinite(_dt_s) && _dt_s > 0.0f && _dt_s < 0.05f) ? _dt_s : (1.0f / 400.0f);
+        const float dbeta = 2.0f * dt_q;
+        g.qsplit_gate_hyst = _qsplit_gate_off_prev;
+        g.qsplit_win = true;
+        g.qsplit_win_lo = _qsplit_beta_prev - dbeta;
+        g.qsplit_win_hi = _qsplit_beta_prev + dbeta;
+    } else {
+        // first cycle after (re)activation: start from 0, closed gate -> tight re-open thresholds
+        g.qsplit_gate_hyst = true;
+        g.qsplit_win = true;
+        g.qsplit_win_lo = -2.0f / 400.0f;
+        g.qsplit_win_hi = 2.0f / 400.0f;
+    }
 
     // Physical thrust-direction torque authority scales (closes R1-B P0 & R1-E P0-1):
     // 0 deg: k_x=2*arm_y, k_z=2*km*yaw_fac (matches legacy 1:1); 90 deg: k_x=2*km*yaw_fac, k_z=2*arm_y.
@@ -1638,8 +1688,14 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()
         _t2_prev, _t2_prev_valid,
         _arm_pitch_prev_rad, _arm_pitch_prev_valid);
     if (!res.ok) {
+        _qsplit_prev_valid = false;
+        _qsplit_beta_prev = 0.0f;
+        _qsplit_gate_off_prev = true;
         return false;
     }
+    _qsplit_beta_prev = isfinite(res.beta_qsplit) ? res.beta_qsplit : 0.0f;
+    _qsplit_gate_off_prev = res.qsplit_gate_off;
+    _qsplit_prev_valid = true;
 
     _body_alloc_failsafe_cycle = false;
     for (uint8_t i = 0; i < MotorIndex_COUNT; i++) {
@@ -1703,6 +1759,14 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()
         _xz_recovering = xz_st.recovering;
         _body_ctx.c_xz = xz_st.c;
         _body_ctx.s_xz = xz_st.s;
+
+        _headroom.front_max_T = res.front_max_T;
+        _headroom.s_par = res.s_par;
+        _headroom.s_perp = res.s_perp;
+        _headroom.beta_qsplit = res.beta_qsplit;
+        _headroom.rear_sat = rear_curve_sat;
+        _headroom.valid = true;
+        _headroom_ms = MAX(AP_HAL::millis(), 1U);
     }
 
     // Populate M22A AllocDiag snapshot
@@ -1730,6 +1794,8 @@ bool AP_MotorsTri_M22::output_armed_wrench_alloc_body()
     _alloc_diag.s_rp = res.s_perp;
     _alloc_diag.s_y = res.s_par;
     _alloc_diag.lim_mask = lim_mask;
+    _alloc_diag.beta_qsplit = res.beta_qsplit;
+    _alloc_diag.front_max_T = res.front_max_T;
     _alloc_diag.wrench_active = true;
     _alloc_diag.any_limited = any_lim;
     return true;
@@ -1740,6 +1806,10 @@ void AP_MotorsTri_M22::output_body_frame_alloc_failsafe()
     _body_alloc_fault_latched = true;
     _body_alloc_failsafe_cycle = true;
     _body_ctx.valid = false;
+    {
+        WITH_SEMAPHORE(_achieved_sem);
+        _headroom.valid = false;
+    }
 
     _achieved_rpy.zero();
     _achieved_rpy_sat_mask = 0x07;

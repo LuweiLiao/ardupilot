@@ -3,8 +3,11 @@
 #include <AP_Math/m22_route2_math.h>
 #include <AP_Math/m22_safety_shield_math.h>
 #include <AP_HAL/AP_HAL.h>
+#include <AC_AttitudeControl/AC_RateLESO.h>
+#include <cstddef>
 #include <cmath>
 #include <cstdio>
+#include <chrono>
 
 const AP_HAL::HAL& hal = AP_HAL::get_HAL();
 
@@ -1255,6 +1258,935 @@ TEST(M22Route2, T34_VescInnerRpmLoop)
     EXPECT_GT(tau_ol, 100.0f);
     EXPECT_LT(tau_cl, 62.0f);
     EXPECT_LT(tau_cl, 0.55f * tau_ol);
+}
+
+
+// =====================================================================================
+// Wave-1 ENG-1 tests (T34..T38)
+// =====================================================================================
+
+static BodyAllocGeom make_real_geom_w1(float qsplit)
+{
+    BodyAllocGeom g {};
+    g.r_right_b = Vector3f(0.054f - 0.028f,  0.360f - 0.003f, 0.002f - 0.015f);
+    g.r_left_b  = Vector3f(0.054f - 0.028f, -0.360f - 0.003f, 0.002f - 0.015f);
+    g.r_rear_b  = Vector3f(-0.536f - 0.028f, -0.003f, -0.049f - 0.015f);
+    g.nom_arm_y = 0.360f; g.nom_rear_x = -0.536f;
+    g.km = 0.035f; g.rear_tr = 0.454f; g.tangential_weight = 20.0f;
+    g.coax_dw = 0.26f; g.roll_joint_max_deg = 12.0f; g.pitch_joint_max_deg = 150.0f;
+    g.qsplit_max = qsplit;
+    return g;
+}
+
+static Vector3f body_dir_for(float theta_deg, float lean_deg, float az_deg)
+{
+    Matrix3f R_wb;
+    R_wb.from_euler312(0.0f, radians(theta_deg), 0.0f);
+    const float t = tanf(radians(lean_deg));
+    const Vector3f d_W(t * cosf(radians(az_deg)), t * sinf(radians(az_deg)), -1.0f);
+    return R_wb.mul_transpose(d_W);
+}
+
+// Physical body torque of a set of front thrusts for the arm directions implied by u (rear unchanged)
+static Vector3f phys_torque_w1(const BodyAllocGeom &g, const float u[BODY_NU], const float m[4])
+{
+    const Vector3f f_r(u[0], u[1], u[2]);
+    const Vector3f f_l(u[3], u[4], u[5]);
+    const Vector3f e_r = f_r.normalized();
+    const Vector3f e_l = f_l.normalized();
+    return reconstruct_body_torque(g.r_right_b, g.r_left_b, g.r_rear_b, e_r, e_l,
+                                   m[0], m[1], m[2], m[3], u[6], g.rear_tr, g.km, g.coax_dw);
+}
+
+static void raw_split_w1(const BodyAllocGeom &g, const float u[BODY_NU], float beta, float m[4])
+{
+    const Vector3f f_r(u[0], u[1], u[2]);
+    const Vector3f f_l(u[3], u[4], u[5]);
+    const float q = u[7] / (4.0f * g.km);
+    coax_split_thrusts(0.5f * f_r.length(), 0.5f * f_l.length(), q, beta, 1.0f + g.coax_dw, 1.0f - g.coax_dw, m);
+}
+
+// T34: MOT_ALC_QSPLIT left/right spin split: zero wrench leakage, max(T_i) never increases,
+// real C2-type peak reduction, and hard gating (lateral |d_hat_B.y| > 0.2, |droll| > 3 deg, cone clamp).
+TEST(M22Route2, T34_QSplitZeroLeakMaxTNonIncreasingAndGates)
+{
+    const BodyAllocGeom g0 = make_real_geom_w1(0.0f);
+    const BodyAllocGeom g5 = make_real_geom_w1(0.5f);
+    static const float thetas[7] = { -120.0f, -90.0f, -45.0f, 0.0f, 45.0f, 90.0f, 120.0f };
+    static const float leans[3]  = { 0.0f, 8.0f, 8.0f };
+    static const float azs[3]    = { 0.0f, 0.0f, 90.0f };
+    uint8_t points = 0;
+    uint8_t split_points = 0;
+    for (uint8_t ti = 0; ti < 7; ti++) {
+        for (uint8_t li = 0; li < 3; li++) {
+            const Vector3f d_B = body_dir_for(thetas[ti], leans[li], azs[li]);
+            const Vector3f dh = d_B.normalized();
+            const Vector3f e_diff(-dh.z, 0.0f, dh.x);
+            const Vector3f tau = e_diff * 0.03f + Vector3f(0.0f, 0.01f, 0.0f) + dh * (-0.012f);
+            Vector3f t2a(0.0f, 1.0f, 0.0f), t2b(0.0f, 1.0f, 0.0f); bool t2va = false, t2vb = false;
+            float apa[2] {}, apb[2] {}; bool ava = false, avb = false;
+            const BodyAllocResult r0 = solve_body_wrench(g0, d_B, 0.55f, 1.05f, 1.0f, 0.85f, tau, 0.2f, t2a, t2va, apa, ava);
+            const BodyAllocResult r5 = solve_body_wrench(g5, d_B, 0.55f, 1.05f, 1.0f, 0.85f, tau, 0.2f, t2b, t2vb, apb, avb);
+            ASSERT_TRUE(r0.ok) << thetas[ti] << "/" << li;
+            ASSERT_TRUE(r5.ok) << thetas[ti] << "/" << li;
+            points++;
+            EXPECT_FLOAT_EQ(r0.beta_qsplit, 0.0f);
+            EXPECT_LE(fabsf(r5.beta_qsplit), 0.5f + 1.0e-6f);
+            if (fabsf(r5.beta_qsplit) > 1.0e-4f) {
+                split_points++;
+            }
+
+            // 1) Same allocation u: split changes only the per-motor distribution. Physical wrench
+            //    (per-arm lift and reaction torque with exact arm directions) must be identical.
+            float m_eq[4], m_sp[4];
+            raw_split_w1(g5, r5.u, 0.0f, m_eq);
+            raw_split_w1(g5, r5.u, r5.beta_qsplit, m_sp);
+            const Vector3f dtau = phys_torque_w1(g5, r5.u, m_sp) - phys_torque_w1(g5, r5.u, m_eq);
+            EXPECT_LT(dtau.length(), 1.0e-4f) << "theta=" << thetas[ti] << " li=" << int(li);
+            const float cu = 1.0f + g5.coax_dw, cd = 1.0f - g5.coax_dw;
+            EXPECT_NEAR(cd * m_sp[0] + cu * m_sp[1], cd * m_eq[0] + cu * m_eq[1], 1.0e-5f);
+            EXPECT_NEAR(cd * m_sp[2] + cu * m_sp[3], cd * m_eq[2] + cu * m_eq[3], 1.0e-5f);
+            // q_r + q_l == 2 q exactly (total spin conserved)
+            const float q = r5.u[7] / (4.0f * g5.km);
+            EXPECT_NEAR(q * (1.0f + r5.beta_qsplit) + q * (1.0f - r5.beta_qsplit), 2.0f * q, 1.0e-7f);
+            // B * delta_u == 0: the allocation vector itself is not perturbed by the split when unsaturated
+            if (r0.s_par > 0.9999f && r5.s_par > 0.9999f && r0.s_perp > 0.9999f && r5.s_perp > 0.9999f) {
+                float B[BODY_NW][BODY_NU];
+                build_body_matrix(g5, r5.d_hat_B, B);
+                for (uint8_t i = 0; i < BODY_NW; i++) {
+                    float bdu = 0.0f;
+                    for (uint8_t j = 0; j < BODY_NU; j++) {
+                        bdu += B[i][j] * (r5.u[j] - r0.u[j]);
+                    }
+                    EXPECT_LT(fabsf(bdu), 1.0e-4f) << "row " << int(i) << " theta=" << thetas[ti];
+                }
+                // 2) max(T_i) strictly non-increasing for the full solve
+                EXPECT_LE(r5.front_max_T, r0.front_max_T + 1.0e-6f) << "theta=" << thetas[ti];
+            }
+            // 2b) same-u comparison: optimizer never raises the peak
+            EXPECT_LE(MAX(MAX(m_sp[0], m_sp[1]), MAX(m_sp[2], m_sp[3])),
+                      MAX(MAX(m_eq[0], m_eq[1]), MAX(m_eq[2], m_eq[3])) + 1.0e-6f);
+            for (uint8_t m = 0; m < 4; m++) {
+                EXPECT_GE(r5.thrust[m], 0.0f);
+                EXPECT_LE(r5.thrust[m], 1.0f);
+            }
+        }
+    }
+    EXPECT_EQ(points, 21);
+    EXPECT_GE(split_points, 10);
+
+    // 3) C2-type -47.8 deg contact: left arm loaded (diff torque), negative spin from LESO -> L_UP peak.
+    {
+        const Vector3f d_B = body_dir_for(-47.8f, 0.0f, 0.0f);
+        const Vector3f dh = d_B.normalized();
+        const Vector3f e_diff(-dh.z, 0.0f, dh.x);
+        const Vector3f tau = e_diff * (-0.02f) + dh * (0.020f);
+        Vector3f t2a(0.0f, 1.0f, 0.0f), t2b(0.0f, 1.0f, 0.0f); bool t2va = false, t2vb = false;
+        float apa[2] {}, apb[2] {}; bool ava = false, avb = false;
+        const BodyAllocResult r0 = solve_body_wrench(g0, d_B, 0.62f, 1.05f, 1.0f, 0.85f, tau, 0.2f, t2a, t2va, apa, ava);
+        const BodyAllocResult r5 = solve_body_wrench(g5, d_B, 0.62f, 1.05f, 1.0f, 0.85f, tau, 0.2f, t2b, t2vb, apb, avb);
+        ASSERT_TRUE(r0.ok);
+        ASSERT_TRUE(r5.ok);
+        ::printf("T34 C2: maxT %.4f -> %.4f beta=%.3f s_par %.3f/%.3f\n", double(r0.front_max_T),
+                 double(r5.front_max_T), double(r5.beta_qsplit), double(r0.s_par), double(r5.s_par));
+        EXPECT_GT(fabsf(r5.beta_qsplit), 0.05f);
+        EXPECT_LT(r5.front_max_T, r0.front_max_T - 0.01f);
+    }
+
+    // 4) Gates: lateral thrust |d_hat_B.y| > 0.2 forces beta == 0
+    {
+        const Vector3f d_B = body_dir_for(0.0f, 15.0f, 90.0f);
+        ASSERT_GT(fabsf(d_B.normalized().y), 0.2f);
+        const Vector3f dh = d_B.normalized();
+        const Vector3f tau = Vector3f(-dh.z, 0.0f, dh.x) * 0.03f + dh * 0.02f;
+        Vector3f t2(0.0f, 1.0f, 0.0f); bool t2v = false; float ap[2] {}; bool av = false;
+        const BodyAllocResult r5 = solve_body_wrench(g5, d_B, 0.55f, 1.05f, 1.0f, 0.85f, tau, 0.2f, t2, t2v, ap, av);
+        ASSERT_TRUE(r5.ok);
+        EXPECT_FLOAT_EQ(r5.beta_qsplit, 0.0f);
+    }
+    // ... arm roll difference > 3 deg, arm direction mismatch, cone clamp, beta_max = 0
+    {
+        const Vector3f e(0.0f, 0.0f, -1.0f);
+        // arm roll difference 3.5 deg > 3 deg gate (vector form: |e_R.y - e_L.y| > sin 3 deg)
+        const Vector3f e_rl(0.0f, sinf(radians(3.5f)), -cosf(radians(3.5f)));
+        EXPECT_FLOAT_EQ(optimal_qsplit_beta(0.4f, 0.5f, -0.1f, 1.26f, 0.74f, 0.5f, 0.035f, e, e_rl,
+                                            0.0f, false), 0.0f);
+        EXPECT_FLOAT_EQ(optimal_qsplit_beta(0.4f, 0.5f, -0.1f, 1.26f, 0.74f, 0.5f, 0.035f, e, e,
+                                            0.21f, false), 0.0f);
+        EXPECT_FLOAT_EQ(optimal_qsplit_beta(0.4f, 0.5f, -0.1f, 1.26f, 0.74f, 0.5f, 0.035f, e, e,
+                                            0.0f, true), 0.0f);
+        EXPECT_FLOAT_EQ(optimal_qsplit_beta(0.4f, 0.5f, -0.1f, 1.26f, 0.74f, 0.0f, 0.035f, e, e,
+                                            0.0f, false), 0.0f);
+        const Vector3f e_tilt(-sinf(radians(4.0f)), 0.0f, -cosf(radians(4.0f)));
+        EXPECT_FLOAT_EQ(optimal_qsplit_beta(0.4f, 0.5f, -0.1f, 1.26f, 0.74f, 0.5f, 0.035f, e, e_tilt,
+                                            0.0f, false), 0.0f);
+        // Aligned arms: exact minimax, left arm higher and q < 0 -> spin shifted to the right arm (beta > 0)
+        const float b = optimal_qsplit_beta(0.40f, 0.50f, -0.10f, 1.26f, 0.74f, 0.5f, 0.035f, e, e,
+                                            0.0f, false);
+        EXPECT_GT(b, 0.0f);
+        float m0[4], mb[4];
+        coax_split_thrusts(0.40f, 0.50f, -0.10f, 0.0f, 1.26f, 0.74f, m0);
+        coax_split_thrusts(0.40f, 0.50f, -0.10f, b, 1.26f, 0.74f, mb);
+        const float pk0 = MAX(MAX(m0[0], m0[1]), MAX(m0[2], m0[3]));
+        const float pkb = MAX(MAX(mb[0], mb[1]), MAX(mb[2], mb[3]));
+        EXPECT_LT(pkb, pk0 - 0.03f);
+        // brute-force minimax check over the feasible beta range
+        float best = 1.0e9f;
+        for (int i = -500; i <= 500; i++) {
+            const float bb = 0.5f * float(i) / 500.0f;
+            float mm[4];
+            coax_split_thrusts(0.40f, 0.50f, -0.10f, bb, 1.26f, 0.74f, mm);
+            if (MIN(MIN(mm[0], mm[1]), MIN(mm[2], mm[3])) < 0.0f) {
+                continue;
+            }
+            best = MIN(best, MAX(MAX(mm[0], mm[1]), MAX(mm[2], mm[3])));
+        }
+        EXPECT_NEAR(pkb, best, 2.0e-4f);
+    }
+}
+
+// T35: DATA64 type 223 ProbeTargetWire locked 64-byte layout, round trip, and framing rejection.
+TEST(M22Route2, T35_ProbeTargetWirePackUnpackAndReject)
+{
+    using namespace M22ShieldMath;
+    static_assert(sizeof(ProbeTargetWire) == 64, "size");
+    EXPECT_EQ(DATA64_TYPE_PROBE_TARGET, 223U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, obs_stamp_ms), 0U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, seq), 4U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, shield_seq), 6U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, ver), 8U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, cls), 9U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, flags), 10U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, n_frd_q14), 12U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, n_ned_q14), 18U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, dth_cdeg), 24U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, dpsi_cdeg), 26U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, sigma_cdeg), 28U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, d_plane_cm), 30U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, d_core_cm), 32U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, aim_u_mm), 34U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, aim_v_mm), 36U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, r_patch_mm), 38U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, inliers), 40U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, rms_halfmm), 42U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, max_prot_mm), 43U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, inlier_pct), 44U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, conf), 45U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, age_ms), 46U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, omega_n_cdegs), 48U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, old_ring_dbg), 50U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, rsv), 54U);
+    EXPECT_EQ(offsetof(ProbeTargetWire, magic), 63U);
+
+    // Byte-exact little-endian golden frame (independent of the struct definition)
+    uint8_t raw[64] {};
+    auto put16 = [&](uint8_t off, uint16_t v) { raw[off] = uint8_t(v & 0xFF); raw[off + 1] = uint8_t(v >> 8); };
+    raw[0] = 0x78; raw[1] = 0x56; raw[2] = 0x34; raw[3] = 0x12;   // obs_stamp_ms = 0x12345678
+    put16(4, 4321); put16(6, 777);
+    raw[8] = 1; raw[9] = uint8_t(ProbeTargetClass::PLANE_SMALL);
+    put16(10, PT_FLAG_VALID | PT_FLAG_STABLE | PT_FLAG_OLD_NON_PLANAR);
+    const Vector3f n(0.9973f, 0.0378f, -0.0614f);
+    const Vector3f nn = n.normalized();
+    put16(12, uint16_t(int16_t(lrintf(nn.x * 16384.0f))));
+    put16(14, uint16_t(int16_t(lrintf(nn.y * 16384.0f))));
+    put16(16, uint16_t(int16_t(lrintf(nn.z * 16384.0f))));
+    put16(18, uint16_t(int16_t(0))); put16(20, uint16_t(int16_t(16384))); put16(22, uint16_t(int16_t(0)));
+    put16(24, uint16_t(int16_t(-352))); put16(26, uint16_t(int16_t(378)));
+    put16(28, 45); put16(30, uint16_t(int16_t(-123))); put16(32, uint16_t(int16_t(456)));
+    put16(34, uint16_t(int16_t(-12))); put16(36, uint16_t(int16_t(34)));
+    put16(38, 155); put16(40, 812);
+    raw[42] = 7; raw[43] = 3; raw[44] = 91; raw[45] = 88;
+    put16(46, 37); put16(48, uint16_t(int16_t(-150)));
+    raw[50] = 11; raw[51] = 22; raw[52] = 33; raw[53] = 0x05;
+    raw[63] = PROBE_TARGET_WIRE_MAGIC;
+
+    ProbeTargetWire w;
+    memcpy(&w, raw, 64);
+    EXPECT_EQ(w.obs_stamp_ms, 0x12345678U);
+    EXPECT_EQ(w.dth_cdeg, -352);
+
+    UnpackedProbeTarget u {};
+    ASSERT_TRUE(unpack_probe_target_wire(raw, u));
+    EXPECT_EQ(u.obs_stamp_ms, 0x12345678U);
+    EXPECT_EQ(u.seq, 4321U);
+    EXPECT_EQ(u.shield_seq, 777U);
+    EXPECT_EQ(u.cls, uint8_t(ProbeTargetClass::PLANE_SMALL));
+    EXPECT_EQ(u.flags, uint16_t(PT_FLAG_VALID | PT_FLAG_STABLE | PT_FLAG_OLD_NON_PLANAR));
+    EXPECT_TRUE(u.normal_ok);
+    EXPECT_TRUE(u.ned_ok);
+    EXPECT_NEAR((u.n_frd - nn).length(), 0.0f, 2.0e-4f);
+    EXPECT_NEAR(u.n_frd.length(), 1.0f, 1.0e-6f);
+    EXPECT_NEAR(degrees(u.rk_dth_rad), -3.52f, 1.0e-4f);
+    EXPECT_NEAR(degrees(u.rk_dpsi_rad), 3.78f, 1.0e-4f);
+    EXPECT_NEAR(degrees(u.sigma_rad), 0.45f, 1.0e-5f);
+    EXPECT_NEAR(u.d_plane_m, -1.23f, 1.0e-6f);
+    EXPECT_NEAR(u.d_core_m, 4.56f, 1.0e-6f);
+    EXPECT_NEAR(u.aim_u_m, -0.012f, 1.0e-7f);
+    EXPECT_NEAR(u.aim_v_m, 0.034f, 1.0e-7f);
+    EXPECT_NEAR(u.r_patch_m, 0.155f, 1.0e-7f);
+    EXPECT_EQ(u.inliers, 812U);
+    EXPECT_NEAR(u.rms_m, 0.0035f, 1.0e-7f);
+    EXPECT_NEAR(u.max_prot_m, 0.003f, 1.0e-7f);
+    EXPECT_EQ(u.inlier_pct, 91U);
+    EXPECT_EQ(u.conf, 88U);
+    EXPECT_EQ(u.age_ms, 37U);
+    EXPECT_NEAR(degrees(u.omega_n_rads), -1.5f, 1.0e-5f);
+    EXPECT_EQ(u.old_ring_dbg[3], 0x05U);
+
+    // Struct-side packing round trip reproduces the golden bytes
+    uint8_t raw2[64] {};
+    memcpy(raw2, &w, 64);
+    EXPECT_EQ(memcmp(raw, raw2, 64), 0);
+
+    // Rejections: magic (MAVLink2 trailing-zero truncation), version, class range
+    uint8_t bad[64];
+    memcpy(bad, raw, 64); bad[63] = 0x00;
+    EXPECT_FALSE(unpack_probe_target_wire(bad, u));
+    memcpy(bad, raw, 64); bad[63] = 0xA4;
+    EXPECT_FALSE(unpack_probe_target_wire(bad, u));
+    memcpy(bad, raw, 64); bad[8] = 2;
+    EXPECT_FALSE(unpack_probe_target_wire(bad, u));
+    memcpy(bad, raw, 64); bad[8] = 0;
+    EXPECT_FALSE(unpack_probe_target_wire(bad, u));
+    memcpy(bad, raw, 64); bad[9] = 6;
+    EXPECT_FALSE(unpack_probe_target_wire(bad, u));
+    // Non-unit / backward-pointing normal: frame accepted, normal flagged unusable
+    memcpy(bad, raw, 64);
+    bad[12] = 0; bad[13] = 0; bad[14] = 0; bad[15] = 0; bad[16] = 0; bad[17] = 0;
+    ASSERT_TRUE(unpack_probe_target_wire(bad, u));
+    EXPECT_FALSE(u.normal_ok);
+    memcpy(bad, raw, 64);
+    {
+        const uint16_t neg = uint16_t(int16_t(-16000));
+        bad[12] = uint8_t(neg & 0xFF); bad[13] = uint8_t(neg >> 8);   // backward-pointing normal (n.x < 0)
+    }
+    ASSERT_TRUE(unpack_probe_target_wire(bad, u));
+    EXPECT_FALSE(u.normal_ok);
+    EXPECT_TRUE(u.ned_ok);
+}
+
+// T36: compute_probe_align_delta exact 3D round trip with real rotation matrices.
+TEST(M22Route2, T36_ProbeAlignClosedFormRoundTrip)
+{
+    using namespace M22ShieldMath;
+    static const float thetas[] = { 0.0f, -51.0f, 45.0f, 80.0f, -80.0f, 88.0f, -88.0f, 90.0f, -90.0f, -51.34f };
+    static const float dths[] = { 3.0f, -4.0f, 0.0f };
+    static const float dpsis[] = { 5.0f, -6.0f, 0.0f };
+    static const float axs[] = { 0.0f, 0.5f, -0.5f };
+    float worst_th = 0.0f, worst_ps = 0.0f;
+    int n_cases = 0;
+    for (float th : thetas) {
+        for (float dth : dths) {
+            for (float dps : dpsis) {
+                for (float adp : axs) {
+                    for (float ady : axs) {
+                        const float ts = th + dth;
+                        const float psi = 0.7f;
+                        const Vector3f p(cosf(radians(adp)) * cosf(radians(ady)),
+                                         cosf(radians(adp)) * sinf(radians(ady)),
+                                         -sinf(radians(adp)));
+                        Matrix3f R_true, R_cur;
+                        R_true.from_euler(0.0f, radians(ts), psi + radians(dps));
+                        R_cur.from_euler(0.0f, radians(th), psi);
+                        const Vector3f n_ned = R_true * p;
+                        const Vector3f n_frd = R_cur.mul_transpose(n_ned);
+                        const ProbeAlignDelta d = compute_probe_align_delta(n_frd, radians(th), radians(adp), radians(ady),
+                                                                            uint8_t(ProbeTargetClass::PLANE_LARGE));
+                        ASSERT_TRUE(d.valid) << th << " " << dth << " " << dps;
+                        const float e_th = fabsf(degrees(d.dth_rad) - dth);
+                        EXPECT_LT(e_th, 1.0e-3f) << "th=" << th << " dth=" << dth << " dps=" << dps << " ax=" << adp << "," << ady;
+                        worst_th = MAX(worst_th, e_th);
+                        if (fabsf(ts) <= 88.0f) {
+                            const float e_ps = fabsf(degrees(wrap_PI(d.dpsi_raw_rad - radians(dps))));
+                            EXPECT_LT(e_ps, 1.0e-3f) << "th=" << th << " dth=" << dth << " dps=" << dps << " ax=" << adp << "," << ady;
+                            worst_ps = MAX(worst_ps, e_ps);
+                            // forward check: applying the increment reproduces n exactly
+                            Matrix3f R_new;
+                            R_new.from_euler(0.0f, d.theta_star_rad, psi + d.dpsi_raw_rad);
+                            EXPECT_LT(((R_new * p) - n_ned).length(), 2.0e-5f);
+                        }
+                        n_cases++;
+                    }
+                }
+            }
+        }
+    }
+    ::printf("T36: %d cases, worst dth err %.2e deg, worst dpsi err %.2e deg\n", n_cases, double(worst_th), double(worst_ps));
+
+    // Contract closed form (no probe-axis offset): sin(th*) = a sin(th) - c cos(th), dpsi = atan2(b, a cos(th) + c sin(th))
+    for (float th : { 0.0f, -51.34f, 45.0f, 80.0f }) {
+        const Vector3f n = Vector3f(0.9973f, 0.0378f, 0.0614f).normalized();
+        const float t = radians(th);
+        const ProbeAlignDelta d = compute_probe_align_delta(n, t, 0.0f, 0.0f, uint8_t(ProbeTargetClass::PLANE_SMALL));
+        ASSERT_TRUE(d.valid);
+        const float ts_c = asinf(n.x * sinf(t) - n.z * cosf(t));
+        const float dp_c = atan2f(n.y, n.x * cosf(t) + n.z * sinf(t));
+        EXPECT_NEAR(d.theta_star_rad, ts_c, 2.0e-5f);
+        EXPECT_NEAR(d.dpsi_raw_rad, dp_c, 2.0e-5f);
+        // c > 0 (normal below the probe axis in FRD) -> nose down; b > 0 -> CW yaw
+        EXPECT_LT(d.dth_rad, 0.0f);
+        EXPECT_GT(d.dpsi_raw_rad, 0.0f);
+    }
+    // theta = 0, normal pointing up (c < 0) -> nose up; normal to the right (b > 0) -> CW
+    {
+        const ProbeAlignDelta d = compute_probe_align_delta(Vector3f(cosf(0.1f), 0.0f, -sinf(0.1f)), 0.0f, 0.0f, 0.0f, 1);
+        EXPECT_NEAR(d.dth_rad, 0.1f, 1.0e-6f);
+        EXPECT_NEAR(d.dpsi_raw_rad, 0.0f, 1.0e-6f);
+        const ProbeAlignDelta e = compute_probe_align_delta(Vector3f(cosf(0.1f), sinf(0.1f), 0.0f), 0.0f, 0.0f, 0.0f, 1);
+        EXPECT_NEAR(e.dpsi_raw_rad, 0.1f, 1.0e-6f);
+        EXPECT_NEAR(e.dth_rad, 0.0f, 1.0e-6f);
+    }
+    // Yaw fade 75 -> 85 deg and CYLINDER yaw lock
+    EXPECT_NEAR(probe_align_yaw_weight(radians(70.0f)), 1.0f, 1.0e-6f);
+    EXPECT_NEAR(probe_align_yaw_weight(radians(75.0f)), 1.0f, 1.0e-5f);
+    EXPECT_NEAR(probe_align_yaw_weight(radians(85.0f)), 0.0f, 1.0e-5f);
+    EXPECT_NEAR(probe_align_yaw_weight(radians(-90.0f)), 0.0f, 1.0e-6f);
+    EXPECT_NEAR(probe_align_yaw_weight(radians(100.0f)), 0.0f, 1.0e-6f);
+    const float w80 = probe_align_yaw_weight(radians(80.0f));
+    EXPECT_GT(w80, 0.3f);
+    EXPECT_LT(w80, 0.7f);
+    {
+        Matrix3f R_true, R_cur;
+        R_true.from_euler(0.0f, radians(-30.0f), radians(4.0f));
+        R_cur.from_euler(0.0f, radians(-32.0f), 0.0f);
+        const Vector3f n_frd = R_cur.mul_transpose(R_true * Vector3f(1.0f, 0.0f, 0.0f));
+        const ProbeAlignDelta dp = compute_probe_align_delta(n_frd, radians(-32.0f), 0.0f, 0.0f, uint8_t(ProbeTargetClass::PLANE_LARGE));
+        const ProbeAlignDelta dc = compute_probe_align_delta(n_frd, radians(-32.0f), 0.0f, 0.0f, uint8_t(ProbeTargetClass::CYLINDER));
+        EXPECT_NEAR(degrees(dp.dpsi_rad), 4.0f, 1.0e-3f);
+        EXPECT_FLOAT_EQ(dc.dpsi_rad, 0.0f);
+        EXPECT_NEAR(degrees(dc.dth_rad), 2.0f, 1.0e-3f);
+        EXPECT_NEAR(degrees(dc.dpsi_raw_rad), 4.0f, 1.0e-3f);
+    }
+    // Display cone 60 deg, control flag 35 deg: 38 deg (S9 +-50 -> +-88) and 40 deg are shown exactly,
+    // within_35deg only below 35 deg; >= 60 deg and non-finite input are rejected.
+    for (float mis : { 20.0f, 34.0f, 38.0f, 40.0f, 55.0f }) {
+        const ProbeAlignDelta d = compute_probe_align_delta(Vector3f(cosf(radians(mis)), 0.0f, -sinf(radians(mis))),
+                                                            0.0f, 0.0f, 0.0f, 1);
+        EXPECT_TRUE(d.valid) << mis;
+        EXPECT_EQ(d.within_35deg, mis < 35.0f) << mis;
+        EXPECT_NEAR(degrees(d.dth_rad), mis, 1.0e-3f) << mis;
+    }
+    {
+        // S9 geometry: body at -50 deg looking at a -88 deg target -> -38 deg (and the mirrored +50 / +88 case)
+        for (float sg : { -1.0f, 1.0f }) {
+            Matrix3f R_true, R_cur;
+            R_true.from_euler(0.0f, radians(88.0f * sg), 0.3f);
+            R_cur.from_euler(0.0f, radians(50.0f * sg), 0.3f);
+            const Vector3f n_frd = R_cur.mul_transpose(R_true * Vector3f(1.0f, 0.0f, 0.0f));
+            const ProbeAlignDelta d = compute_probe_align_delta(n_frd, radians(50.0f * sg), 0.0f, 0.0f,
+                                                                uint8_t(ProbeTargetClass::PLANE_LARGE));
+            EXPECT_TRUE(d.valid);
+            EXPECT_FALSE(d.within_35deg);
+            EXPECT_NEAR(degrees(d.dth_rad), 38.0f * sg, 1.0e-3f);
+        }
+    }
+    EXPECT_FALSE(compute_probe_align_delta(Vector3f(cosf(radians(61.0f)), sinf(radians(61.0f)), 0.0f), 0.0f, 0.0f, 0.0f, 1).valid);
+    EXPECT_FALSE(compute_probe_align_delta(Vector3f(cosf(radians(61.0f)), sinf(radians(61.0f)), 0.0f), 0.0f, 0.0f, 0.0f, 1).within_35deg);
+    EXPECT_FALSE(compute_probe_align_delta(Vector3f(cosf(radians(40.0f)), sinf(radians(40.0f)), 0.0f), 0.0f, 0.0f, 0.0f, 1).within_35deg);
+    EXPECT_FALSE(compute_probe_align_delta(Vector3f(NAN, 0.0f, 0.0f), 0.0f, 0.0f, 0.0f, 1).valid);
+    EXPECT_FALSE(compute_probe_align_delta(Vector3f(1.0f, 0.0f, 0.0f), NAN, 0.0f, 0.0f, 1).valid);
+}
+
+// T37: AC_RateLESO hold_at_snapshot() / relax_toward() convergence, clamps and non-finite guards.
+TEST(M22Route2, T37_RateLesoHoldAndRelax)
+{
+    AC_RateLESO leso;
+    ASSERT_TRUE(AP_Param::set_object_value(&leso, AC_RateLESO::var_info, "WO", 7.0f));
+    ASSERT_TRUE(AP_Param::set_object_value(&leso, AC_RateLESO::var_info, "B0", 28.0f));
+    ASSERT_TRUE(AP_Param::set_object_value(&leso, AC_RateLESO::var_info, "TAU", 0.13f));
+    ASSERT_TRUE(AP_Param::set_object_value(&leso, AC_RateLESO::var_info, "LAM", 0.5f));
+    ASSERT_TRUE(leso.enabled());
+    const float dt = 0.0025f;
+    const float b0 = 28.0f, lam = 0.5f;
+
+    // Converge on a constant disturbance (pinned airframe: gyro 0, constant control u)
+    leso.reset();
+    for (int i = 0; i < 4000; i++) {
+        leso.update(0.0f, 0.1f, dt, true, false);
+    }
+    EXPECT_NEAR(leso.f_hat(), -b0 * 0.1f, 0.05f);   // observer explains the pinned input as disturbance
+
+    // HOLD: z2 pinned exactly, z1 keeps tracking the gyro, output = -lam * z2 / b0
+    const float z2_snap = 1.2f;
+    float out = 0.0f;
+    for (int i = 0; i < 800; i++) {
+        const float gyro = 0.3f * sinf(float(i) * dt * 2.0f * M_PI * 2.0f);
+        out = leso.hold_at_snapshot(gyro, 0.05f, dt, z2_snap);
+        ASSERT_FLOAT_EQ(leso.f_hat(), z2_snap);
+    }
+    EXPECT_NEAR(out, lam * (-z2_snap / b0), 1.0e-6f);
+    const float gyro_end = 0.3f * sinf(799.0f * dt * 2.0f * M_PI * 2.0f);
+    EXPECT_LT(fabsf(leso.omega_hat() - gyro_end), 0.05f);
+    // z2 snapshot beyond f_limit (0.5 b0) is clamped; output never exceeds MAX_COMP_OUT
+    out = leso.hold_at_snapshot(0.0f, 0.0f, dt, 1.0e4f);
+    EXPECT_FLOAT_EQ(leso.f_hat(), AC_RateLESO::MAX_STATE_RATIO * b0);
+    EXPECT_LE(fabsf(out), lam * AC_RateLESO::MAX_COMP_OUT + 1.0e-6f);
+    out = leso.hold_at_snapshot(0.0f, 0.0f, dt, -1.0e4f);
+    EXPECT_LE(fabsf(out), lam * AC_RateLESO::MAX_COMP_OUT + 1.0e-6f);
+    // non-finite snapshot keeps the current z2
+    leso.hold_at_snapshot(0.0f, 0.0f, dt, 0.8f);
+    leso.hold_at_snapshot(0.0f, 0.0f, dt, NAN);
+    EXPECT_FLOAT_EQ(leso.f_hat(), 0.8f);
+    // non-finite gyro / control / dt -> reset and zero output
+    EXPECT_FLOAT_EQ(leso.hold_at_snapshot(NAN, 0.0f, dt, 0.8f), 0.0f);
+    EXPECT_FLOAT_EQ(leso.f_hat(), 0.0f);
+    leso.hold_at_snapshot(0.0f, 0.0f, dt, 0.8f);
+    EXPECT_FLOAT_EQ(leso.hold_at_snapshot(0.0f, INFINITY, dt, 0.8f), 0.0f);
+    leso.hold_at_snapshot(0.0f, 0.0f, dt, 0.8f);
+    EXPECT_FLOAT_EQ(leso.hold_at_snapshot(0.0f, 0.0f, 0.2f, 0.8f), 0.0f);
+
+    // RELAX: exponential with tc; e^-1 remaining after tc, converged after 10 tc, monotonic, no overshoot
+    leso.reset();
+    for (int i = 0; i < 400; i++) {
+        leso.hold_at_snapshot(0.0f, 0.0f, dt, 2.0f);
+    }
+    const float tc = 0.15f;
+    float prev = leso.f_hat();
+    const int n_tc = int(lrintf(tc / dt));
+    for (int i = 1; i <= 10 * n_tc; i++) {
+        leso.relax_toward(0.0f, 0.0f, dt, 0.5f, tc);
+        ASSERT_LE(leso.f_hat(), prev + 1.0e-7f);
+        ASSERT_GE(leso.f_hat(), 0.5f - 1.0e-6f);
+        prev = leso.f_hat();
+        if (i == n_tc) {
+            EXPECT_NEAR(leso.f_hat(), 0.5f + 1.5f * expf(-1.0f), 1.0e-3f);
+        }
+    }
+    EXPECT_NEAR(leso.f_hat(), 0.5f, 1.0e-3f);
+    // tc <= 0 snaps in one step; non-finite target keeps state
+    leso.relax_toward(0.0f, 0.0f, dt, -0.7f, 0.0f);
+    EXPECT_FLOAT_EQ(leso.f_hat(), -0.7f);
+    leso.relax_toward(0.0f, 0.0f, dt, NAN, 0.15f);
+    EXPECT_FLOAT_EQ(leso.f_hat(), -0.7f);
+    EXPECT_FLOAT_EQ(leso.relax_toward(0.0f, 0.0f, NAN, 0.5f, 0.15f), 0.0f);
+
+    // update(l2_scale = 0): disturbance state frozen even with innovation; l2_scale = 1 is the nominal observer
+    leso.reset();
+    for (int i = 0; i < 400; i++) {
+        leso.hold_at_snapshot(0.0f, 0.0f, dt, 0.3f);
+    }
+    for (int i = 0; i < 400; i++) {
+        leso.update(0.0f, 0.2f, dt, true, false, 1.0f, 0.0f);
+    }
+    EXPECT_FLOAT_EQ(leso.f_hat(), 0.3f);
+    AC_RateLESO a, b;
+    for (AC_RateLESO *l : { &a, &b }) {
+        AP_Param::set_object_value(l, AC_RateLESO::var_info, "WO", 7.0f);
+        AP_Param::set_object_value(l, AC_RateLESO::var_info, "B0", 28.0f);
+        AP_Param::set_object_value(l, AC_RateLESO::var_info, "TAU", 0.13f);
+        AP_Param::set_object_value(l, AC_RateLESO::var_info, "LAM", 0.5f);
+        l->reset();
+    }
+    for (int i = 0; i < 500; i++) {
+        const float g = 0.1f * sinf(float(i) * 0.01f);
+        EXPECT_FLOAT_EQ(a.update(g, 0.03f, dt, true, false), b.update(g, 0.03f, dt, true, false, 1.0f, 1.0f));
+    }
+    // Disabled observer (WO = 0) never produces output from hold/relax
+    AP_Param::set_object_value(&a, AC_RateLESO::var_info, "WO", 0.0f);
+    EXPECT_FLOAT_EQ(a.hold_at_snapshot(0.0f, 0.0f, dt, 1.0f), 0.0f);
+    EXPECT_FLOAT_EQ(a.relax_toward(0.0f, 0.0f, dt, 1.0f, 0.1f), 0.0f);
+}
+
+// T38: HMIN airframe lowest-point envelope (probe tip excluded) at 0 / -50 / -90 / +90 / +110 deg.
+TEST(M22Route2, T38_HminLowestPointGeometry)
+{
+    auto extra_at = [](float th_deg) {
+        Matrix3f R;
+        R.from_euler(0.0f, radians(th_deg), 0.3f);
+        return hmin_extra_drop_m(R);
+    };
+    auto low_at = [](float th_deg) {
+        Matrix3f R;
+        R.from_euler(0.0f, radians(th_deg), -1.1f);
+        return body_lowest_down_m(R);
+    };
+    // 0 deg: gear feet define the existing HMIN reference -> no extra clearance (HMIN = 0.60 unchanged)
+    EXPECT_NEAR(extra_at(0.0f), 0.0f, 1.0e-6f);
+    EXPECT_NEAR(low_at(0.0f), HMIN_GEAR_REF_DOWN_M, 1.0e-6f);
+    // -90 deg downward work: probe tip excluded, front rotors/gear stay above the reference -> not raised
+    EXPECT_NEAR(extra_at(-90.0f), 0.0f, 1.0e-6f);
+    // -50 deg: only the forward gear foot drops a little
+    EXPECT_GE(extra_at(-50.0f), 0.0f);
+    EXPECT_LT(extra_at(-50.0f), 0.10f);
+    // +90 deg: tail rotor disc lower rim = 0.536 + 0.12 below CG -> +0.436 m over the 0 deg reference
+    EXPECT_NEAR(low_at(90.0f), 0.536f + 0.12f, 1.0e-4f);
+    EXPECT_NEAR(extra_at(90.0f), 0.536f + 0.12f - 0.22f, 1.0e-4f);
+    EXPECT_GE(extra_at(90.0f), 0.43f);
+    EXPECT_LE(extra_at(90.0f), 0.54f);
+    // +110 deg: tail swings back up but remains well below the CG
+    EXPECT_GT(extra_at(110.0f), 0.30f);
+    EXPECT_LT(extra_at(110.0f), extra_at(90.0f));
+    // Pitch-only tail-rim drop below the CG: (0.536 + 0.12) sin(theta) + 0.086 cos(theta) for theta > 0
+    // (hub term 0.536 sin + 0.086 cos, rim term R |sin| because the disc normal is body z).
+    // Peak at theta_pk = atan2(0.656, 0.086) ~ 82.5 deg, value sqrt(0.656^2 + 0.086^2).
+    // Non-decreasing 0 -> theta_pk, non-increasing theta_pk -> 120 deg.
+    for (int d = 30; d <= 120; d += 5) {
+        const float t = radians(float(d));
+        EXPECT_NEAR(extra_at(float(d)), MAX(0.0f, 0.656f * sinf(t) + 0.086f * cosf(t) - HMIN_GEAR_REF_DOWN_M), 1.0e-4f)
+            << "deg=" << d;
+    }
+    const float th_pk = degrees(atan2f(0.656f, 0.086f));
+    const float pk_expect = norm(0.656f, 0.086f) - HMIN_GEAR_REF_DOWN_M;
+    EXPECT_NEAR(extra_at(th_pk), pk_expect, 1.0e-4f);
+    float prev = -1.0f;
+    for (int d = 0; d <= int(th_pk); d++) {
+        const float e = extra_at(float(d));
+        EXPECT_GE(e, prev - 1.0e-6f) << "deg=" << d;
+        prev = e;
+    }
+    prev = 1.0e9f;
+    for (int d = int(th_pk) + 1; d <= 120; d++) {
+        const float e = extra_at(float(d));
+        EXPECT_LE(e, prev + 1.0e-6f) << "deg=" << d;
+        EXPECT_LE(e, pk_expect + 1.0e-5f);
+        prev = e;
+    }
+    for (int d = -120; d <= 120; d++) {
+        const float e = extra_at(float(d));
+        EXPECT_TRUE(isfinite(e));
+        EXPECT_GE(e, 0.0f);
+        EXPECT_LE(e, 0.70f);
+    }
+    // closed-form disc lowest point equals brute-force rim sampling (tilted + yawed + rolled attitudes)
+    const BodyLowPointCfg cfg;
+    for (float th : { -110.0f, -50.0f, 0.0f, 37.0f, 90.0f, 110.0f }) {
+        for (float rl : { 0.0f, 8.0f, -12.0f }) {
+            Matrix3f R;
+            R.from_euler(radians(rl), radians(th), 0.4f);
+            float brute = -1.0e9f;
+            for (int k = 0; k < 3600; k++) {
+                const float a = radians(float(k) * 0.1f);
+                const Vector3f rim = cfg.rear_hub_b + Vector3f(cosf(a), sinf(a), 0.0f) * cfg.rear_radius_m;
+                brute = MAX(brute, (R * rim).z);
+            }
+            const float closed = disc_lowest_down(R, cfg.rear_hub_b, Vector3f(0.0f, 0.0f, 1.0f), cfg.rear_radius_m);
+            EXPECT_NEAR(closed, brute, 2.0e-5f) << "th=" << th << " roll=" << rl;
+            EXPECT_GE(body_lowest_down_m(R, cfg), closed - 1.0e-6f);
+        }
+    }
+    // h_low = h_cg - extra protects the tail disc: at h_cg = HMIN + 0.22 + extra the rim clears HMIN exactly
+    for (float th : { 60.0f, 90.0f, 110.0f }) {
+        Matrix3f R;
+        R.from_euler(0.0f, radians(th), 0.0f);
+        const float hmin = 0.60f;
+        const float h_cg = hmin + HMIN_GEAR_REF_DOWN_M + hmin_extra_drop_m(R);
+        const float rim_low = disc_lowest_down(R, cfg.rear_hub_b, Vector3f(0.0f, 0.0f, 1.0f), cfg.rear_radius_m);
+        EXPECT_GE(h_cg - rim_low, hmin - 1.0e-5f) << "th=" << th;
+    }
+}
+
+// =====================================================================================
+// Wave-2.5 FIX-FW tests (T39..T41)
+// =====================================================================================
+
+static constexpr uint32_t T39_T0 = 100000U;
+
+// T39: loaded Mode 30 exit tilt lock release decision (REV-1 P0-1), all six paths + negative checks.
+TEST(M22Route2, T39_ContactExitProtectDecision)
+{
+    using namespace M22ShieldMath;
+    auto base_in = [](uint32_t t) {
+        ExitProtectInput in {};
+        in.now_ms = t;
+        in.force_n = 0.0f;
+        in.force_healthy = true;
+        in.rtz_valid = true;
+        in.rtz_high = false;
+        in.sticks_centred = true;
+        in.lever_valid = true;
+        in.lever_norm = 0.0f;
+        in.retreat_valid = true;
+        in.retreat_m = 0.0f;
+        in.land_path = false;
+        in.pitch_off_deg = -50.0f;
+        in.land_max_ms = 3000U;
+        return in;
+    };
+    // Run 5 ms steps from t0 to t1, input modifier f(in, t); returns the decision and the release time
+    typedef void (*Mod)(ExitProtectInput &, uint32_t);
+    auto run = [&](ExitProtectTimers &st, uint32_t t0, uint32_t t1, Mod f, uint32_t &t_rel) {
+        ExitProtectDecision d = ExitProtectDecision::HOLD;
+        t_rel = 0;
+        for (uint32_t t = t0; t <= t1; t += 5) {   // 200 Hz grid, ms resolution
+            ExitProtectInput in = base_in(t);
+            f(in, t);
+            d = eval_contact_exit_protect(st, in);
+            if (d != ExitProtectDecision::HOLD) {
+                t_rel = t;
+                return d;
+            }
+        }
+        return d;
+    };
+    uint32_t tr = 0;
+
+    // inactive
+    {
+        ExitProtectTimers st {};
+        EXPECT_EQ(eval_contact_exit_protect(st, base_in(T39_T0)), ExitProtectDecision::INACTIVE);
+    }
+    // 1) normal unload: F < 0.5 N -> released after 60 ms
+    {
+        ExitProtectTimers st {}; st.start_ms = T39_T0;
+        const ExitProtectDecision d = run(st, T39_T0, T39_T0 + 1000, [](ExitProtectInput &in, uint32_t) { in.force_n = 0.2f; }, tr);
+        EXPECT_EQ(d, ExitProtectDecision::RELEASE_UNLOADED);
+        EXPECT_GE(tr - T39_T0, 60U);
+        EXPECT_LE(tr - T39_T0, 70U);
+    }
+    // 2) real wall push >= 0.5 N: held for 60 s (no pilot input, no retreat, not landing)
+    {
+        ExitProtectTimers st {}; st.start_ms = T39_T0;
+        const ExitProtectDecision d = run(st, T39_T0, T39_T0 + 60000, [](ExitProtectInput &in, uint32_t t) {
+            in.force_n = 0.8f + 0.2f * sinf(0.01f * float(t));
+            in.retreat_m = 0.003f;       // pad compression only
+        }, tr);
+        EXPECT_EQ(d, ExitProtectDecision::HOLD);
+        // RTZ already high at exit and never seen low: the 2 s hold alone must NOT override
+        ExitProtectTimers st2 {}; st2.start_ms = T39_T0;
+        const ExitProtectDecision d2 = run(st2, T39_T0, T39_T0 + 10000, [](ExitProtectInput &in, uint32_t) {
+            in.force_n = 0.9f; in.rtz_high = true;
+        }, tr);
+        EXPECT_EQ(d2, ExitProtectDecision::HOLD);
+        // sticks not centred: RTZ hold does not count
+        ExitProtectTimers st3 {}; st3.start_ms = T39_T0;
+        const ExitProtectDecision d3 = run(st3, T39_T0, T39_T0 + 10000, [](ExitProtectInput &in, uint32_t t) {
+            in.force_n = 0.9f; in.rtz_high = (t > T39_T0 + 500); in.sticks_centred = false;
+        }, tr);
+        EXPECT_EQ(d3, ExitProtectDecision::HOLD);
+        // 10 cm retreat is not enough
+        ExitProtectTimers st4 {}; st4.start_ms = T39_T0;
+        EXPECT_EQ(run(st4, T39_T0, T39_T0 + 5000, [](ExitProtectInput &in, uint32_t) { in.force_n = 0.9f; in.retreat_m = 0.10f; }, tr),
+                  ExitProtectDecision::HOLD);
+        // retreat invalid (EKF reset): never a plausibility release
+        ExitProtectTimers st5 {}; st5.start_ms = T39_T0;
+        EXPECT_EQ(run(st5, T39_T0, T39_T0 + 5000, [](ExitProtectInput &in, uint32_t) { in.force_n = 0.9f; in.retreat_m = 0.5f; in.retreat_valid = false; }, tr),
+                  ExitProtectDecision::HOLD);
+    }
+    // 3) sensor unhealthy -> released after 350 ms
+    {
+        ExitProtectTimers st {}; st.start_ms = T39_T0;
+        const ExitProtectDecision d = run(st, T39_T0, T39_T0 + 2000, [](ExitProtectInput &in, uint32_t) {
+            in.force_healthy = false; in.force_n = 3.0f;
+        }, tr);
+        EXPECT_EQ(d, ExitProtectDecision::RELEASE_SENSOR);
+        EXPECT_GE(tr - T39_T0, 350U);
+        EXPECT_LE(tr - T39_T0, 360U);
+        // NaN reading counts as unhealthy
+        ExitProtectTimers st2 {}; st2.start_ms = T39_T0;
+        EXPECT_EQ(run(st2, T39_T0, T39_T0 + 2000, [](ExitProtectInput &in, uint32_t) { in.force_n = NAN; }, tr),
+                  ExitProtectDecision::RELEASE_SENSOR);
+    }
+    // 4) stuck +0.8 N offset, airframe backs off 0.15 m along -xT -> plausibility release (not before 350 ms)
+    {
+        ExitProtectTimers st {}; st.start_ms = T39_T0;
+        const ExitProtectDecision d = run(st, T39_T0, T39_T0 + 5000, [](ExitProtectInput &in, uint32_t t) {
+            in.force_n = 0.8f;
+            in.retreat_m = 0.10f * float(t - T39_T0) / 1000.0f;      // 0.10 m/s
+        }, tr);
+        EXPECT_EQ(d, ExitProtectDecision::RELEASE_RETREAT);
+        EXPECT_NEAR(float(tr - T39_T0), 1500.0f, 10.0f);
+        // fast jump: 0.2 m at 100 ms still waits for the 350 ms floor
+        ExitProtectTimers st2 {}; st2.start_ms = T39_T0;
+        EXPECT_EQ(run(st2, T39_T0, T39_T0 + 2000, [](ExitProtectInput &in, uint32_t t) {
+            in.force_n = 0.8f; in.retreat_m = (t >= T39_T0 + 100) ? 0.2f : 0.0f;
+        }, tr), ExitProtectDecision::RELEASE_RETREAT);
+        EXPECT_GE(tr - T39_T0, 350U);
+        EXPECT_LE(tr - T39_T0, 355U);
+        // moving TOWARD the surface (negative retreat) never releases
+        ExitProtectTimers st3 {}; st3.start_ms = T39_T0;
+        EXPECT_EQ(run(st3, T39_T0, T39_T0 + 5000, [](ExitProtectInput &in, uint32_t) { in.force_n = 0.8f; in.retreat_m = -0.3f; }, tr),
+                  ExitProtectDecision::HOLD);
+    }
+    // 5) pilot: RTZ low -> high held 2.0 s with sticks centred
+    {
+        ExitProtectTimers st {}; st.start_ms = T39_T0;
+        const ExitProtectDecision d = run(st, T39_T0, T39_T0 + 10000, [](ExitProtectInput &in, uint32_t t) {
+            in.force_n = 0.9f; in.rtz_high = (t >= T39_T0 + 1000);
+        }, tr);
+        EXPECT_EQ(d, ExitProtectDecision::RELEASE_PILOT);
+        EXPECT_GE(tr - (T39_T0 + 1000), 2000U);
+        EXPECT_LE(tr - (T39_T0 + 1000), 2010U);
+        // double flick within 2 s (from low): released on the second rising edge
+        ExitProtectTimers st2 {}; st2.start_ms = T39_T0;
+        EXPECT_EQ(run(st2, T39_T0, T39_T0 + 10000, [](ExitProtectInput &in, uint32_t t) {
+            in.force_n = 0.9f;
+            const uint32_t k = t - T39_T0;
+            in.rtz_high = (k >= 500 && k < 800) || (k >= 1300 && k < 1600);
+        }, tr), ExitProtectDecision::RELEASE_PILOT);
+        EXPECT_EQ(tr - T39_T0, 1300U);
+        // two flicks 3 s apart: not a double flick (and each high lasts only 0.3 s)
+        ExitProtectTimers st3 {}; st3.start_ms = T39_T0;
+        EXPECT_EQ(run(st3, T39_T0, T39_T0 + 6000, [](ExitProtectInput &in, uint32_t t) {
+            in.force_n = 0.9f;
+            const uint32_t k = t - T39_T0;
+            in.rtz_high = (k >= 500 && k < 800) || (k >= 3800 && k < 4100);
+        }, tr), ExitProtectDecision::HOLD);
+        // tilt lever > 30 % for 1.5 s
+        ExitProtectTimers st4 {}; st4.start_ms = T39_T0;
+        EXPECT_EQ(run(st4, T39_T0, T39_T0 + 5000, [](ExitProtectInput &in, uint32_t t) {
+            in.force_n = 0.9f; in.lever_norm = (t >= T39_T0 + 200) ? -0.45f : 0.0f;
+        }, tr), ExitProtectDecision::RELEASE_PILOT);
+        EXPECT_GE(tr - (T39_T0 + 200), 1500U);
+        EXPECT_LE(tr - (T39_T0 + 200), 1510U);
+        // lever 25 % never overrides
+        ExitProtectTimers st5 {}; st5.start_ms = T39_T0;
+        EXPECT_EQ(run(st5, T39_T0, T39_T0 + 5000, [](ExitProtectInput &in, uint32_t) { in.force_n = 0.9f; in.lever_norm = 0.25f; }, tr),
+                  ExitProtectDecision::HOLD);
+    }
+    // 6) LAND with |pitch| > 10 deg: forced level after MAX(EXIT_MAX_MS, 5 s), never waits 40 s
+    {
+        ExitProtectTimers st {}; st.start_ms = T39_T0;
+        const ExitProtectDecision d = run(st, T39_T0, T39_T0 + 60000, [](ExitProtectInput &in, uint32_t t) {
+            in.force_n = 0.8f; in.land_path = (t >= T39_T0 + 1000); in.pitch_off_deg = 90.0f;
+        }, tr);
+        EXPECT_EQ(d, ExitProtectDecision::RELEASE_LAND);
+        EXPECT_GE(tr - T39_T0, 5000U);
+        EXPECT_LE(tr - T39_T0, 5005U);
+        // EXIT_MAX_MS = 8000 -> 8 s
+        ExitProtectTimers st2 {}; st2.start_ms = T39_T0;
+        EXPECT_EQ(run(st2, T39_T0, T39_T0 + 60000, [](ExitProtectInput &in, uint32_t) {
+            in.force_n = 0.8f; in.land_path = true; in.pitch_off_deg = -50.0f; in.land_max_ms = 8000U;
+        }, tr), ExitProtectDecision::RELEASE_LAND);
+        EXPECT_GE(tr - T39_T0, 8000U);
+        EXPECT_LE(tr - T39_T0, 8005U);
+        // small tilt (8 deg) on a landing: no forced release (the landing path handles it)
+        ExitProtectTimers st3 {}; st3.start_ms = T39_T0;
+        EXPECT_EQ(run(st3, T39_T0, T39_T0 + 30000, [](ExitProtectInput &in, uint32_t) {
+            in.force_n = 0.8f; in.land_path = true; in.pitch_off_deg = 8.0f;
+        }, tr), ExitProtectDecision::HOLD);
+        // not on a landing path: no forced release
+        ExitProtectTimers st4 {}; st4.start_ms = T39_T0;
+        EXPECT_EQ(run(st4, T39_T0, T39_T0 + 30000, [](ExitProtectInput &in, uint32_t) {
+            in.force_n = 0.8f; in.pitch_off_deg = 90.0f;
+        }, tr), ExitProtectDecision::HOLD);
+    }
+    // millis() wrap across the lock: unloaded release still after 60 ms
+    {
+        const uint32_t Tw = 0xFFFFFFFFU - 30U;
+        ExitProtectTimers st {}; st.start_ms = Tw;
+        ExitProtectDecision d = ExitProtectDecision::HOLD;
+        uint32_t k = 0;
+        for (; k < 1000 && d == ExitProtectDecision::HOLD; k += 5) {
+            ExitProtectInput in = base_in(Tw + k);
+            in.force_n = 0.1f;
+            d = eval_contact_exit_protect(st, in);
+        }
+        EXPECT_EQ(d, ExitProtectDecision::RELEASE_UNLOADED);
+        EXPECT_GE(k - 5, 60U);
+        EXPECT_LE(k - 5, 70U);
+    }
+}
+
+// T40: MOT_ALC_QSPLIT hot path cost (REV-1 P1-5): 10,000 full solve_body_wrench() calls, qsplit 0 vs 0.5.
+// Printed for the report; the hard limit is loose (host timing noise) and only catches a gross regression.
+TEST(M22Route2, T40_QSplitHotPathCost)
+{
+    const BodyAllocGeom g0 = make_real_geom_w1(0.0f);
+    const BodyAllocGeom g5 = make_real_geom_w1(0.5f);
+    const int N = 10000;
+    auto bench = [&](const BodyAllocGeom &g, float &checksum) {
+        Vector3f t2(0.0f, 1.0f, 0.0f); bool t2v = false; float ap[2] {}; bool av = false;
+        checksum = 0.0f;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < N; i++) {
+            const float th = -60.0f + 0.012f * float(i % 10000);
+            const Vector3f d_B = body_dir_for(th, 4.0f * sinf(0.01f * float(i)), 0.0f);
+            const Vector3f dh = d_B.normalized();
+            const Vector3f e_diff(-dh.z, 0.0f, dh.x);
+            const Vector3f tau = e_diff * (-0.02f) + dh * (0.020f + 0.004f * sinf(0.03f * float(i)));
+            const BodyAllocResult r = solve_body_wrench(g, d_B, 0.62f, 1.05f, 1.0f, 0.85f, tau, 0.2f, t2, t2v, ap, av);
+            checksum += r.front_max_T;
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        return std::chrono::duration<double, std::micro>(t1 - t0).count() / double(N);
+    };
+    float c0 = 0.0f, c5 = 0.0f;
+    // warm-up, then best of 5 rounds each to suppress scheduler noise
+    bench(g0, c0); bench(g5, c5);
+    double us0 = 1.0e9, us5 = 1.0e9;
+    for (int k = 0; k < 5; k++) {
+        us0 = std::min(us0, bench(g0, c0));
+        us5 = std::min(us5, bench(g5, c5));
+    }
+    const double inc = (us5 - us0) / us0 * 100.0;
+    ::printf("T40 QSPLIT cost: qsplit=0 %.3f us/solve, qsplit=0.5 %.3f us/solve, delta %+.3f us (%+.1f %%), "
+             "checksum %.3f/%.3f\n", us0, us5, us5 - us0, inc, double(c0), double(c5));
+    EXPECT_TRUE(std::isfinite(c0));
+    EXPECT_TRUE(std::isfinite(c5));
+    EXPECT_LT(c5, c0);                 // the split actually lowered the front peak over the sweep
+    EXPECT_LT(inc, 60.0);              // gross regression only
+}
+
+// T41: QSPLIT output-stage hysteresis and slew window (P2-7)
+TEST(M22Route2, T41_QSplitGateHysteresisAndSlew)
+{
+    const Vector3f e(0.0f, 0.0f, -1.0f);
+    // gate: 0.19 open without hysteresis, closed with hysteresis (re-open below 0.17)
+    EXPECT_TRUE(qsplit_gate_open(e, e, 0.19f, false, false));
+    EXPECT_FALSE(qsplit_gate_open(e, e, 0.19f, false, true));
+    EXPECT_TRUE(qsplit_gate_open(e, e, 0.16f, false, true));
+    EXPECT_FALSE(qsplit_gate_open(e, e, 0.21f, false, false));
+    // roll difference 2.8 deg: open without, closed with hysteresis; 2.3 deg open with hysteresis
+    auto er = [](float deg) { return Vector3f(0.0f, sinf(radians(deg)), -cosf(radians(deg))); };
+    EXPECT_TRUE(qsplit_gate_open(er(2.8f), e, 0.0f, false, false));
+    EXPECT_FALSE(qsplit_gate_open(er(2.8f), e, 0.0f, false, true));
+    EXPECT_TRUE(qsplit_gate_open(er(2.3f), e, 0.0f, false, true));
+    EXPECT_FALSE(qsplit_gate_open(er(3.2f), e, 0.0f, false, false));
+    // non-finite inputs always close the gate
+    EXPECT_FALSE(qsplit_gate_open(Vector3f(NAN, 0.0f, -1.0f), e, 0.0f, false, false));
+    EXPECT_FALSE(qsplit_gate_open(e, e, NAN, false, false));
+
+    // slew: optimum b* > 0.3; with a window around 0 the result moves <= 2/s * 2.5 ms per cycle
+    const float bfree = optimal_qsplit_beta(0.40f, 0.50f, -0.10f, 1.26f, 0.74f, 0.5f, 0.035f, e, e, 0.0f, false);
+    ASSERT_GT(bfree, 0.05f);
+    float b = 0.0f;
+    const float db = 2.0f / 400.0f;
+    int steps = 0;
+    while (fabsf(b - bfree) > 1.0e-6f && steps < 2000) {
+        const QSplitCtl ctl { false, true, b - db, b + db };
+        const float bn = optimal_qsplit_beta(0.40f, 0.50f, -0.10f, 1.26f, 0.74f, 0.5f, 0.035f, e, e, 0.0f, false, ctl);
+        EXPECT_LE(fabsf(bn - b), db + 1.0e-7f);
+        b = bn;
+        steps++;
+    }
+    EXPECT_NEAR(b, bfree, 1.0e-6f);
+    EXPECT_NEAR(float(steps), ceilf(bfree / db), 1.0f);
+    // gate closes (lateral 0.25): beta decays to 0 at the slew rate, no step
+    int dsteps = 0;
+    while (fabsf(b) > 1.0e-7f && dsteps < 2000) {
+        const QSplitCtl ctl { true, true, b - db, b + db };
+        const float bn = optimal_qsplit_beta(0.40f, 0.50f, -0.10f, 1.26f, 0.74f, 0.5f, 0.035f, e, e, 0.25f, false, ctl);
+        EXPECT_LE(fabsf(bn - b), db + 1.0e-7f);
+        EXPECT_LE(fabsf(bn), fabsf(b) + 1.0e-7f);
+        b = bn;
+        dsteps++;
+    }
+    EXPECT_NEAR(b, 0.0f, 1.0e-7f);
+    EXPECT_LE(dsteps, int(ceilf(bfree / db)) + 1);
+    // the non-negativity interval beats the window: half_r = 0.15 keeps R_DOWN >= 0 only for beta <= 0.19
+    {
+        const QSplitCtl ctl { false, true, 0.45f, 0.5f };
+        const float bl = optimal_qsplit_beta(0.15f, 0.50f, -0.10f, 1.26f, 0.74f, 0.5f, 0.035f, e, e, 0.0f, false, ctl);
+        EXPECT_NEAR(bl, 0.15f / (0.10f * 1.26f) - 1.0f, 1.0e-5f);
+        float m[4];
+        coax_split_thrusts(0.15f, 0.50f, -0.10f, bl, 1.26f, 0.74f, m);
+        for (float v : m) {
+            EXPECT_GE(v, -1.0e-6f);
+        }
+    }
+    // full solver: with a [0, 0] window the result is exactly the legacy split
+    {
+        BodyAllocGeom g5 = make_real_geom_w1(0.5f);
+        g5.qsplit_win = true; g5.qsplit_win_lo = 0.0f; g5.qsplit_win_hi = 0.0f;
+        const Vector3f d_B = body_dir_for(-47.8f, 0.0f, 0.0f);
+        const Vector3f dh = d_B.normalized();
+        const Vector3f tau = Vector3f(-dh.z, 0.0f, dh.x) * (-0.02f) + dh * 0.020f;
+        Vector3f t2(0.0f, 1.0f, 0.0f); bool t2v = false; float ap[2] {}; bool av = false;
+        const BodyAllocResult r = solve_body_wrench(g5, d_B, 0.62f, 1.05f, 1.0f, 0.85f, tau, 0.2f, t2, t2v, ap, av);
+        ASSERT_TRUE(r.ok);
+        EXPECT_FLOAT_EQ(r.beta_qsplit, 0.0f);
+        EXPECT_FALSE(r.qsplit_gate_off);
+    }
 }
 
 AP_GTEST_MAIN()

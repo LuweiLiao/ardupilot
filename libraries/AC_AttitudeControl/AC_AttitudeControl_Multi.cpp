@@ -534,16 +534,122 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
     // into the exact same (c_xz, s_xz) eigenbasis as (gyr_r, gyro_rads.y, gyr_y) above.
     // Pass raw achieved control + physical b0_sc directly into AC_RateLESO so internal states (_z1,_z2,_u_lag)
     // remain strictly in physical rad/s & rad/s^2 units with zero clipping or scale-jump discontinuity (Final-A P1-N2).
+    // M22 contact freeze: snapshot the request (written by Mode 30 on the main thread) once per run.
+    // Axis index order: 0 = diff/roll, 1 = pitch, 2 = spin/yaw.
+    ContactAxisMode c_mode[3] { ContactAxisMode::NORMAL, ContactAxisMode::NORMAL, ContactAxisMode::NORMAL };
+    float c_z2[3] {}, c_i[3] {}, c_tc[3] {};
+    {
+        WITH_SEMAPHORE(_contact_sem);
+        if (reset_req) {
+            // A deliberate I/observer reset always cancels any contact freeze request. P2-1: the refresh stamp
+            // is cleared too, and requests refreshed within CONTACT_HOLD_EXPIRE_MS after the reset are ignored,
+            // so the next main-loop HOLD cannot pin the integrators straight back to the pre-reset snapshot.
+            const uint32_t reset_ms = MAX(AP_HAL::millis(), 1U);
+            for (uint8_t ax = 0; ax < 3; ax++) {
+                _contact_req.mode[ax] = ContactAxisMode::NORMAL;
+                _contact_req.refresh_ms[ax] = 0U;
+            }
+            _contact_req.reset_ms = reset_ms;
+        }
+        const uint32_t now_ms = AP_HAL::millis();
+        for (uint8_t ax = 0; ax < 3; ax++) {
+            const bool fresh = (_contact_req.refresh_ms[ax] != 0U) &&
+                               ((now_ms - _contact_req.refresh_ms[ax]) <= CONTACT_HOLD_EXPIRE_MS);
+            c_mode[ax] = fresh ? _contact_req.mode[ax] : ContactAxisMode::NORMAL;
+            c_z2[ax] = _contact_req.z2_tgt[ax];
+            c_i[ax] = _contact_req.i_tgt[ax];
+            c_tc[ax] = _contact_req.tc[ax];
+        }
+    }
+    const bool contact_allowed = leso_active && !_rate_modifiers.leso_relax && _motors.armed();
+    uint8_t applied_mask = 0;
+    float l2_sc[3] { 1.0f, 1.0f, 1.0f };
+    for (uint8_t ax = 0; ax < 3; ax++) {
+        if (!contact_allowed) {
+            c_mode[ax] = ContactAxisMode::NORMAL;
+        }
+        if (c_mode[ax] == ContactAxisMode::RAMP && _contact_ramp_done[ax]) {
+            // slow release already completed for this request: fully normal
+            c_mode[ax] = ContactAxisMode::NORMAL;
+        } else if (c_mode[ax] == ContactAxisMode::RAMP) {
+            if (_contact_mode_prev[ax] != ContactAxisMode::RAMP) {
+                _contact_ramp_g[ax] = 0.01f;
+            }
+            const float tc = (isfinite(c_tc[ax]) && is_positive(c_tc[ax])) ? c_tc[ax] : 5.0f;
+            _contact_ramp_g[ax] = 1.0f - (1.0f - _contact_ramp_g[ax]) * expf(-dt / tc);
+            if (_contact_ramp_g[ax] >= 0.99f) {
+                _contact_ramp_g[ax] = 1.0f;
+                _contact_ramp_done[ax] = true;
+                c_mode[ax] = ContactAxisMode::NORMAL;
+            } else {
+                l2_sc[ax] = _contact_ramp_g[ax];
+            }
+        } else {
+            _contact_ramp_g[ax] = 1.0f;
+            _contact_ramp_done[ax] = false;
+        }
+        _contact_mode_prev[ax] = c_mode[ax];
+        if (c_mode[ax] != ContactAxisMode::NORMAL) {
+            static const uint8_t contract_bit[3] { CONTACT_AXIS_DIFF, CONTACT_AXIS_PITCH, CONTACT_AXIS_SPIN };
+            applied_mask |= contract_bit[ax];
+        }
+    }
+    _contact_applied_mask.store(applied_mask, std::memory_order_relaxed);
+
+    auto leso_step = [&](AC_RateLESO &leso, uint8_t ax, float gyr, float u_prev, bool sat, float b0) -> float {
+        switch (c_mode[ax]) {
+        case ContactAxisMode::HOLD:
+            return leso.hold_at_snapshot(gyr, u_prev, dt, c_z2[ax], b0);
+        case ContactAxisMode::RELAX:
+            return leso.relax_toward(gyr, u_prev, dt, c_z2[ax], c_tc[ax], b0);
+        case ContactAxisMode::RAMP:
+        case ContactAxisMode::NORMAL:
+            break;
+        }
+        return leso.update(gyr, u_prev, dt, leso_active, sat, b0, l2_sc[ax]);
+    };
+
     if (leso_active && _rate_modifiers.leso_relax) {
         const float tc = _rate_modifiers.leso_relax_tc;
         u_eso_r = _leso_roll.relax(gyr_r, u_eff_prev.x, dt, tc, b0_sc.x);
         u_eso_p = _leso_pitch.relax(gyro_rads.y, u_eff_prev.y, dt, tc, b0_sc.y);
         u_eso_y = _leso_yaw.relax(gyr_y, u_eff_prev.z, dt, tc, b0_sc.z);
     } else {
-        u_eso_r = _leso_roll.update(gyr_r, u_eff_prev.x, dt, leso_active, (sat_mask & (1U << 0)) != 0, b0_sc.x);
-        u_eso_p = _leso_pitch.update(gyro_rads.y, u_eff_prev.y, dt, leso_active, (sat_mask & (1U << 1)) != 0, b0_sc.y);
-        u_eso_y = _leso_yaw.update(gyr_y, u_eff_prev.z, dt, leso_active, (sat_mask & (1U << 2)) != 0, b0_sc.z);
+        u_eso_r = leso_step(_leso_roll, 0, gyr_r, u_eff_prev.x, (sat_mask & (1U << 0)) != 0, b0_sc.x);
+        u_eso_p = leso_step(_leso_pitch, 1, gyro_rads.y, u_eff_prev.y, (sat_mask & (1U << 1)) != 0, b0_sc.y);
+        u_eso_y = leso_step(_leso_yaw, 2, gyr_y, u_eff_prev.z, (sat_mask & (1U << 2)) != 0, b0_sc.z);
     }
+
+    // Rate-PID wrapper honouring the contact freeze. HOLD/RELAX never let the integrator integrate:
+    // the integrator is pre-set to its target, update_all() runs with limit=true (P, D, FF and filters
+    // unchanged), and any one-tick shrink is removed again so the I contribution equals the target exactly.
+    // i_scale is never forced to 0 (see AC_PID::update_i note); RAMP scales it by the 0.01..1 ramp gain.
+    auto pid_step = [&](AC_PID &pid, uint8_t ax, float tgt, float meas, bool lim, float pd_sc, float i_sc) -> float {
+        if (c_mode[ax] == ContactAxisMode::HOLD || c_mode[ax] == ContactAxisMode::RELAX) {
+            float i_goal = isfinite(c_i[ax]) ? c_i[ax] : pid.get_i();
+            if (c_mode[ax] == ContactAxisMode::RELAX) {
+                const float tc = c_tc[ax];
+                const float a = (isfinite(tc) && is_positive(tc)) ? (1.0f - expf(-dt / tc)) : 1.0f;
+                i_goal = pid.get_i() + constrain_float(a, 0.0f, 1.0f) * (i_goal - pid.get_i());
+            }
+            // P2-3: only touch the integrator (and the PID log I-set flag) when it really differs
+            if (fabsf(pid.get_i() - i_goal) > 1.0e-6f) {
+                pid.set_integrator(i_goal);
+            }
+            i_goal = pid.get_i();  // after imax clamp
+            float out = pid.update_all(tgt, meas, dt, true, pd_sc, i_sc);
+            const float drift = pid.get_i() - i_goal;
+            if (fabsf(drift) > 1.0e-6f) {
+                pid.set_integrator(i_goal);
+                out -= drift;
+            }
+            return out;
+        }
+        if (c_mode[ax] == ContactAxisMode::RAMP) {
+            i_sc *= _contact_ramp_g[ax];
+        }
+        return pid.update_all(tgt, meas, dt, lim, pd_sc, i_sc);
+    };
 
     Vector3f i_scale = _rate_modifiers.i_scale;
     float inv_x = 1.0f;
@@ -555,8 +661,8 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
 
     if (has_xz_basis) {
         _prev_b0_sc = Vector3f(1.0f, 1.0f, 1.0f);
-        const float u_diff = get_rate_roll_pid().update_all(tgt_r, gyr_r, dt, lim_diff, pd_scale.x, i_scale.x) + u_eso_r;
-        const float u_spin = get_rate_yaw_pid().update_all(tgt_y, gyr_y, dt, lim_spin, pd_scale.z, i_scale.z) + u_eso_y;
+        const float u_diff = pid_step(get_rate_roll_pid(), 0, tgt_r, gyr_r, lim_diff, pd_scale.x, i_scale.x) + u_eso_r;
+        const float u_spin = pid_step(get_rate_yaw_pid(), 2, tgt_y, gyr_y, lim_spin, pd_scale.z, i_scale.z) + u_eso_y;
         float tau_x = 0.0f, tau_z = 0.0f;
         M22Route2::diff_spin_to_xz(c_xz, s_xz, k_diff_ref * u_diff, k_spin_ref * u_spin, tau_x, tau_z);
         const float kx_safe = MAX(k_x_axis, 1.0e-4f);
@@ -572,7 +678,7 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
         _motors.set_roll_ff(ff_tau_x / kx_safe);
         _motors.set_yaw_ff(ff_tau_z / kz_safe);
 
-        const float u_pid_p = get_rate_pitch_pid().update_all(ang_vel_body.y, gyro_rads.y, dt, _motors.limit.pitch, pd_scale.y, i_scale.y) + _rate_modifiers.actuator_sysid.y;
+        const float u_pid_p = pid_step(get_rate_pitch_pid(), 1, ang_vel_body.y, gyro_rads.y, _motors.limit.pitch, pd_scale.y, i_scale.y) + _rate_modifiers.actuator_sysid.y;
         _motors.set_pitch(u_pid_p + u_eso_p);
         _motors.set_pitch_ff(get_rate_pitch_pid().get_ff());
     } else {
@@ -600,15 +706,15 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
             i_scale.z  *= constrain_float(1.0f / b0_sc.z, 0.05f, 3.0f);
         }
 
-        const float u_pid_r = get_rate_roll_pid().update_all(ang_vel_body.x, gyro_rads.x,  dt, _motors.limit.roll, pd_scale.x, i_scale.x) + _rate_modifiers.actuator_sysid.x;
+        const float u_pid_r = pid_step(get_rate_roll_pid(), 0, ang_vel_body.x, gyro_rads.x, _motors.limit.roll, pd_scale.x, i_scale.x) + _rate_modifiers.actuator_sysid.x;
         _motors.set_roll(u_pid_r + u_eso_r);
         _motors.set_roll_ff(get_rate_roll_pid().get_ff() * inv_x);
 
-        const float u_pid_p = get_rate_pitch_pid().update_all(ang_vel_body.y, gyro_rads.y,  dt, _motors.limit.pitch, pd_scale.y, i_scale.y) + _rate_modifiers.actuator_sysid.y;
+        const float u_pid_p = pid_step(get_rate_pitch_pid(), 1, ang_vel_body.y, gyro_rads.y, _motors.limit.pitch, pd_scale.y, i_scale.y) + _rate_modifiers.actuator_sysid.y;
         _motors.set_pitch(u_pid_p + u_eso_p);
         _motors.set_pitch_ff(get_rate_pitch_pid().get_ff());
 
-        const float u_pid_y = get_rate_yaw_pid().update_all(ang_vel_body.z, gyro_rads.z,  dt, _motors.limit.yaw, pd_scale.z, i_scale.z) + _rate_modifiers.actuator_sysid.z;
+        const float u_pid_y = pid_step(get_rate_yaw_pid(), 2, ang_vel_body.z, gyro_rads.z, _motors.limit.yaw, pd_scale.z, i_scale.z) + _rate_modifiers.actuator_sysid.z;
         _motors.set_yaw(u_pid_y + u_eso_y);
         _motors.set_yaw_ff(get_rate_yaw_pid().get_ff() * _feedforward_scalar * inv_z);
     }
@@ -616,6 +722,16 @@ void AC_AttitudeControl_Multi::rate_controller_run_dt(const Vector3f& gyro_rads,
     _leso_u_out[0].store(u_eso_r, std::memory_order_relaxed);
     _leso_u_out[1].store(u_eso_p, std::memory_order_relaxed);
     _leso_u_out[2].store(u_eso_y, std::memory_order_relaxed);
+
+    {
+        WITH_SEMAPHORE(_contact_sem);
+        _obs_pub_z2 = Vector3f(_leso_roll.f_hat(), _leso_pitch.f_hat(), _leso_yaw.f_hat());
+        _obs_pub_i = Vector3f(get_rate_roll_pid().get_i(), get_rate_pitch_pid().get_i(), get_rate_yaw_pid().get_i());
+        _obs_pub_leso_valid = leso_active;
+        if (!leso_active) {
+            _obs_pub_z2.zero();
+        }
+    }
 
 #if HAL_LOGGING_ENABLED
     uint8_t en_mask = 0;
@@ -662,6 +778,82 @@ void AC_AttitudeControl_Multi::relax_rate_observers(float dt, float tc)
 {
     _leso_relax_tc_next = tc;
     _leso_relax_next = true;
+}
+
+// Contract axis bits (bit0 pitch, bit1 spin/yaw, bit2 diff/roll) -> internal axis bits (bit0 diff, bit1 pitch, bit2 spin)
+uint8_t AC_AttitudeControl_Multi::contact_mask_to_axes(uint8_t contract_mask)
+{
+    uint8_t axes = 0;
+    if (contract_mask & CONTACT_AXIS_DIFF)  { axes |= (1U << 0); }
+    if (contract_mask & CONTACT_AXIS_PITCH) { axes |= (1U << 1); }
+    if (contract_mask & CONTACT_AXIS_SPIN)  { axes |= (1U << 2); }
+    return axes;
+}
+
+void AC_AttitudeControl_Multi::contact_req_set(uint8_t axis_mask, ContactAxisMode mode, float tc,
+                                               const Vector3f &z2_tgt, const Vector3f &i_tgt)
+{
+    const uint8_t axes = contact_mask_to_axes(axis_mask);
+    if (axes == 0) {
+        return;
+    }
+    const uint32_t now_ms = MAX(AP_HAL::millis(), 1U);
+    WITH_SEMAPHORE(_contact_sem);
+    for (uint8_t ax = 0; ax < 3; ax++) {
+        if ((axes & (1U << ax)) == 0) {
+            continue;
+        }
+        if (mode != ContactAxisMode::NORMAL && _contact_req.reset_ms != 0U &&
+            (now_ms - _contact_req.reset_ms) <= CONTACT_HOLD_EXPIRE_MS) {
+            // P2-1: a deliberate observer / integrator reset just happened; do not re-freeze for one expiry period
+            _contact_req.mode[ax] = ContactAxisMode::NORMAL;
+            _contact_req.refresh_ms[ax] = 0U;
+            continue;
+        }
+        _contact_req.mode[ax] = mode;
+        if (mode == ContactAxisMode::NORMAL) {
+            _contact_req.refresh_ms[ax] = 0U;
+            continue;
+        }
+        // Non-finite targets keep the previous target (HOLD then pins the current state).
+        if (isfinite(z2_tgt[ax])) { _contact_req.z2_tgt[ax] = z2_tgt[ax]; }
+        if (isfinite(i_tgt[ax]))  { _contact_req.i_tgt[ax] = i_tgt[ax]; }
+        _contact_req.tc[ax] = (isfinite(tc) && is_positive(tc)) ? tc : 0.0f;
+        _contact_req.refresh_ms[ax] = now_ms;
+    }
+}
+
+void AC_AttitudeControl_Multi::set_contact_rate_hold(uint8_t axis_mask, bool hold, const Vector3f &leso_z2_snap, const Vector3f &pid_i_snap)
+{
+    contact_req_set(axis_mask, hold ? ContactAxisMode::HOLD : ContactAxisMode::NORMAL, 0.0f, leso_z2_snap, pid_i_snap);
+}
+
+void AC_AttitudeControl_Multi::relax_contact_rate_toward(uint8_t axis_mask, float dt, float tc, const Vector3f &leso_z2_tgt, const Vector3f &pid_i_tgt)
+{
+    if (!isfinite(dt) || !is_positive(dt) || dt > 0.1f) {
+        return;
+    }
+    contact_req_set(axis_mask, ContactAxisMode::RELAX, MAX(tc, 1.0e-3f), leso_z2_tgt, pid_i_tgt);
+}
+
+void AC_AttitudeControl_Multi::release_contact_rate_hold_slowly(uint8_t axis_mask, float tc)
+{
+    contact_req_set(axis_mask, ContactAxisMode::RAMP, (isfinite(tc) && is_positive(tc)) ? tc : 5.0f,
+                    Vector3f(NAN, NAN, NAN), Vector3f(NAN, NAN, NAN));
+}
+
+uint32_t AC_AttitudeControl_Multi::get_contact_reset_ms() const
+{
+    WITH_SEMAPHORE(_contact_sem);
+    return _contact_req.reset_ms;
+}
+
+bool AC_AttitudeControl_Multi::get_rate_observer_snapshot(Vector3f &leso_z2_out, Vector3f &pid_i_out) const
+{
+    WITH_SEMAPHORE(_contact_sem);
+    leso_z2_out = _obs_pub_z2;
+    pid_i_out = _obs_pub_i;
+    return _obs_pub_leso_valid;
 }
 
 #if HAL_LOGGING_ENABLED

@@ -22,6 +22,7 @@ static constexpr uint16_t FLAG_PROBE_NO_RING     = (1U << 11);
 
 static constexpr uint8_t DATA64_TYPE_SHIELD       = 221U;
 static constexpr uint8_t DATA64_TYPE_PHYS_WITNESS = 222U;
+static constexpr uint8_t DATA64_TYPE_PROBE_TARGET = 223U;
 
 struct PACKED HalfSpaceSlotWire {
     int16_t nx_q14;
@@ -526,6 +527,411 @@ inline bool project_accel_only_dykstra(Vector3f &a_ned,
                                        const float a_lim[4])
 {
     return project_accel_dykstra_core(a_ned, planes, num_planes, active_mask, a_lim);
+}
+
+// ==============================================================================
+// DATA64 type = 223 ProbeTargetWire (Supervisor locked contract, Wave 1, Phase A: HUD/log only)
+// Byte layout, offsets, flags and class codes are locked and MUST match RK3588S 1:1.
+// ==============================================================================
+static constexpr uint8_t PROBE_TARGET_WIRE_VER   = 1U;
+static constexpr uint8_t PROBE_TARGET_WIRE_MAGIC = 0xA5U;
+
+enum class ProbeTargetClass : uint8_t {
+    NONE        = 0U,
+    PLANE_LARGE = 1U,
+    PLANE_SMALL = 2U,
+    EDGE        = 3U,
+    CYLINDER    = 4U,
+    CLUTTER     = 5U,
+};
+
+static constexpr uint16_t PT_FLAG_VALID           = (1U << 0); // Valid PLANE_LARGE/PLANE_SMALL/CYLINDER meeting thresholds
+static constexpr uint16_t PT_FLAG_STABLE          = (1U << 1); // sigma_hat <= 0.5 deg && |omega_n| <= 3.0 deg/s
+static constexpr uint16_t PT_FLAG_YAW_DEGEN       = (1U << 2); // |theta*| >= 85 deg or CYLINDER
+static constexpr uint16_t PT_FLAG_EDGE_NEAR       = (1U << 3); // r_patch < 0.15 m
+static constexpr uint16_t PT_FLAG_FILTER_RESET    = (1U << 4); // Temporal filter reset on this frame
+static constexpr uint16_t PT_FLAG_OLD_NON_PLANAR  = (1U << 5); // Mirror of legacy 221 FLAG_PROBE_NON_PLANAR
+static constexpr uint16_t PT_FLAG_OLD_PLANE_VALID = (1U << 6); // Mirror of legacy 221 FLAG_PROBE_PLANE_VALID
+
+struct PACKED ProbeTargetWire {
+    uint32_t obs_stamp_ms;     //  0.. 3  Same FCU-domain timestamp as paired 221 ShieldWire
+    uint16_t seq;              //  4.. 5  Strictly increasing 16-bit sequence
+    uint16_t shield_seq;       //  6.. 7  Paired 221 ShieldWire.seq
+    uint8_t  ver;              //  8      = 1
+    uint8_t  cls;              //  9      ProbeTargetClass (0..5)
+    uint16_t flags;            // 10..11  PT_FLAG_*
+    int16_t  n_frd_q14[3];     // 12..17  Filtered inward surface unit normal in LiDAR/base_link FRD (n.x > 0), q14 (16384 = 1.0)
+    int16_t  n_ned_q14[3];     // 18..23  Same filtered normal in NED, q14 (diagnostic/HUD)
+    int16_t  dth_cdeg;         // 24..25  RK-computed delta pitch_off (0.01 deg, signed, positive = nose up)
+    int16_t  dpsi_cdeg;        // 26..27  RK-computed delta yaw (0.01 deg, signed, CW positive, already multiplied by w_psi)
+    uint16_t sigma_cdeg;       // 28..29  Filtered angular uncertainty sigma_hat (0.01 deg)
+    int16_t  d_plane_cm;       // 30..31  Signed axial distance from probe tip to plane (cm)
+    int16_t  d_core_cm;        // 32..33  Nearest axial core distance from probe tip (cm)
+    int16_t  aim_u_mm;         // 34..35  Aim-point u offset from patch centroid (mm)
+    int16_t  aim_v_mm;         // 36..37  Aim-point v offset from patch centroid (mm)
+    uint16_t r_patch_mm;       // 38..39  16-ray 2nd-smallest clearance radius from aim-point to patch edge (mm)
+    uint16_t inliers;          // 40..41  Connected-component planar inlier count
+    uint8_t  rms_halfmm;       // 42      Planar fit RMS in 0.5 mm units (0..255)
+    uint8_t  max_prot_mm;      // 43      Max core protrusion above fitted plane (mm, 0..255)
+    uint8_t  inlier_pct;       // 44      Inlier ratio (0..100 %)
+    uint8_t  conf;             // 45      Overall confidence (0..100)
+    uint16_t age_ms;           // 46..47  Cloud age (ms)
+    int16_t  omega_n_cdegs;    // 48..49  Normal angular rate (0.01 deg/s)
+    uint8_t  old_ring_dbg[4];  // 50..53  Legacy ring debug: [0]=rmse_mm, [1]=prot_mm, [2]=az_span_2deg, [3]=fail_bits
+    uint8_t  rsv[9];           // 54..62  Zero-filled reserved bytes
+    uint8_t  magic;            // 63      = 0xA5 (guards MAVLink2 trailing zero-truncation)
+};
+static_assert(sizeof(ProbeTargetWire) == 64, "ProbeTargetWire must be 64 bytes");
+
+struct UnpackedProbeTarget {
+    uint32_t obs_stamp_ms;
+    uint16_t seq;
+    uint16_t shield_seq;
+    uint8_t  ver;
+    uint8_t  cls;
+    uint16_t flags;
+    Vector3f n_frd;            // unit inward normal, LiDAR/base_link FRD (zero if !normal_ok)
+    Vector3f n_ned;            // unit inward normal, NED (zero if !ned_ok)
+    bool     normal_ok;        // n_frd decoded to a unit vector with n.x > 0
+    bool     ned_ok;           // n_ned decoded to a unit vector
+    float    rk_dth_rad;
+    float    rk_dpsi_rad;
+    float    sigma_rad;
+    float    d_plane_m;
+    float    d_core_m;
+    float    aim_u_m;
+    float    aim_v_m;
+    float    r_patch_m;
+    uint16_t inliers;
+    float    rms_m;
+    float    max_prot_m;
+    uint8_t  inlier_pct;
+    uint8_t  conf;
+    uint16_t age_ms;
+    float    omega_n_rads;
+    uint8_t  old_ring_dbg[4];
+};
+
+// Decode a q14 unit vector; returns false (and zero vector) unless |v| is within q14 quantization tolerance of 1.
+inline bool decode_q14_unit(int16_t qx, int16_t qy, int16_t qz, Vector3f &out)
+{
+    const Vector3f v(qx / 16384.0f, qy / 16384.0f, qz / 16384.0f);
+    const float len = v.length();
+    if (!isfinite(len) || len < 0.90f || len > 1.10f) {
+        out.zero();
+        return false;
+    }
+    out = v / len;
+    return true;
+}
+
+// Framing check + unpack. Rejects wrong magic / version / class range. A packet with an unusable normal
+// is still accepted (normal_ok = false) so the HUD can show "no target" instead of stale data.
+inline bool unpack_probe_target_wire(const uint8_t raw[64], UnpackedProbeTarget &out)
+{
+    ProbeTargetWire w;
+    memcpy(&w, raw, sizeof(w));
+    out = {};
+    if (w.magic != PROBE_TARGET_WIRE_MAGIC || w.ver != PROBE_TARGET_WIRE_VER ||
+        w.cls > uint8_t(ProbeTargetClass::CLUTTER)) {
+        return false;
+    }
+    out.obs_stamp_ms = w.obs_stamp_ms;
+    out.seq = w.seq;
+    out.shield_seq = w.shield_seq;
+    out.ver = w.ver;
+    out.cls = w.cls;
+    out.flags = w.flags;
+    out.normal_ok = decode_q14_unit(w.n_frd_q14[0], w.n_frd_q14[1], w.n_frd_q14[2], out.n_frd) && (out.n_frd.x > 0.0f);
+    if (!out.normal_ok) {
+        out.n_frd.zero();
+    }
+    out.ned_ok = decode_q14_unit(w.n_ned_q14[0], w.n_ned_q14[1], w.n_ned_q14[2], out.n_ned);
+    out.rk_dth_rad = radians(w.dth_cdeg * 0.01f);
+    out.rk_dpsi_rad = radians(w.dpsi_cdeg * 0.01f);
+    out.sigma_rad = radians(w.sigma_cdeg * 0.01f);
+    out.d_plane_m = w.d_plane_cm * 0.01f;
+    out.d_core_m = w.d_core_cm * 0.01f;
+    out.aim_u_m = w.aim_u_mm * 0.001f;
+    out.aim_v_m = w.aim_v_mm * 0.001f;
+    out.r_patch_m = w.r_patch_mm * 0.001f;
+    out.inliers = w.inliers;
+    out.rms_m = w.rms_halfmm * 0.0005f;
+    out.max_prot_m = w.max_prot_mm * 0.001f;
+    out.inlier_pct = w.inlier_pct;
+    out.conf = w.conf;
+    out.age_ms = w.age_ms;
+    out.omega_n_rads = radians(w.omega_n_cdegs * 0.01f);
+    for (uint8_t i = 0; i < 4; i++) {
+        out.old_ring_dbg[i] = w.old_ring_dbg[i];
+    }
+    return true;
+}
+
+// ------------------------------------------------------------------------------
+// Exact FRD closed-form probe alignment increment (locked contract geometry).
+//
+// Frames: body/LiDAR FRD at tilt theta (nose-up positive, rotation about +Y right) and heading psi:
+//   R_ned_from_frd(0, theta, psi) = Rz(psi) * Ry(theta), Ry(t) maps (1,0,0) -> (cos t, 0, -sin t).
+// Probe axis in LiDAR FRD (calibration M22O_AX_DP nose-up / M22O_AX_DY CW):
+//   p_B = Rz(dy) * Ry(dp) * (1,0,0) = (cos dp cos dy, cos dp sin dy, -sin dp).
+// Wanted: (theta*, psi + dpsi) with Rz(psi + dpsi) Ry(theta*) p_B = n (inward normal).
+// With m = Ry(theta) n_B (components along fwd, right, down of the current heading frame):
+//   down:  -px sin(theta*) + pz cos(theta*) = m_z   ->  sin(theta* + phi) = -m_z / A,
+//          A = sqrt(px^2 + pz^2), phi = atan2(-pz, px)
+//   horiz: dpsi = atan2(m_y, m_x) - atan2(p_y, px cos(theta*) + pz sin(theta*))
+// For dp = dy = 0 this is exactly the contract form:
+//   sin(theta*) = a sin(theta) - c cos(theta),  dpsi = atan2(b, a cos(theta) + c sin(theta)).
+// atan2 with cos part sqrt(m_x^2 + m_y^2 - p_y^2) (no cancellation) keeps < 1e-4 deg accuracy at +-90 deg.
+// Of the two exact branches the one with the smaller |dtheta| + |dpsi| is chosen, so +90..+120 deg tilt stays continuous.
+// Yaw fade: w_psi = clamp((cos theta* - cos 85) / (cos 75 - cos 85), 0, 1); CYLINDER forces dpsi_out = 0.
+// ------------------------------------------------------------------------------
+struct ProbeAlignDelta {
+    bool  valid;             // finite and total misalignment < 60 deg (n . p_B > 0.5): HUD / log display cone
+    bool  within_35deg;      // valid and total misalignment < 35 deg: reserved gate for any future control use
+    float dth_rad;           // theta* - theta (nose-up positive)
+    float dpsi_raw_rad;      // exact yaw increment before fade (CW positive)
+    float dpsi_rad;          // w_psi * dpsi_raw (0 for CYLINDER)
+    float theta_star_rad;
+    float w_psi;
+    float beta_rad;          // side misalignment asin(n . y_probe)
+    float phi_rad;           // total misalignment acos(n . p_B)
+};
+
+// Display cone (phase A HUD / M22N): a pilot 38 deg off a 88 deg target must still see the true +-38 deg.
+static constexpr float PROBE_ALIGN_MAX_MISALIGN_RAD = radians(60.0f);
+// Control cone kept separately (within_35deg) for a later phase that may act on the increment.
+static constexpr float PROBE_ALIGN_CTRL_MISALIGN_RAD = radians(35.0f);
+
+inline float probe_align_yaw_weight(float theta_star_rad)
+{
+    const float c85 = cosf(radians(85.0f));
+    const float c75 = cosf(radians(75.0f));
+    // Contract form (no fabsf): |theta*| >= 85 deg, including the +90..+120 deg range, gives w_psi = 0.
+    return constrain_float((cosf(theta_star_rad) - c85) / (c75 - c85), 0.0f, 1.0f);
+}
+
+inline ProbeAlignDelta compute_probe_align_delta(const Vector3f &n_frd_in, float theta_rad,
+                                                 float ax_dp_rad, float ax_dy_rad, uint8_t cls)
+{
+    ProbeAlignDelta out {};
+    const float nlen = n_frd_in.length();
+    if (!isfinite(nlen) || nlen < 0.5f || !isfinite(theta_rad) || !isfinite(ax_dp_rad) || !isfinite(ax_dy_rad)) {
+        return out;
+    }
+    const Vector3f n = n_frd_in / nlen;
+
+    const float cdp = cosf(ax_dp_rad), sdp = sinf(ax_dp_rad);
+    const float cdy = cosf(ax_dy_rad), sdy = sinf(ax_dy_rad);
+    const Vector3f p(cdp * cdy, cdp * sdy, -sdp);
+    const Vector3f y_probe(-sdy, cdy, 0.0f);
+
+    // m = Ry(theta) * n
+    const float ct = cosf(theta_rad), st = sinf(theta_rad);
+    const float mx = ct * n.x + st * n.z;
+    const float my = n.y;
+    const float mz = -st * n.x + ct * n.z;
+
+    const float A = norm(p.x, p.z);
+    if (A < 1.0e-3f) {
+        return out;
+    }
+    const float phi0 = atan2f(-p.z, p.x);
+    const float cos_part = safe_sqrt(MAX(0.0f, mx * mx + my * my - p.y * p.y));
+    // Two exact branches (theta* and its mirror through +-90 deg with a ~180 deg heading flip).
+    // Pick the one with the smaller total rotation |dtheta| + |dpsi| so tilts through +-90 deg
+    // (0..+120 deg envelope) keep the heading instead of flipping it.
+    float theta_star = theta_rad;
+    float dpsi_raw = 0.0f;
+    float best_cost = 1.0e9f;
+    for (const float cp : { cos_part, -cos_part }) {
+        const float xb = atan2f(-mz, cp);
+        // keep theta* on the same unwrapped branch as theta
+        const float ts = theta_rad + wrap_PI((xb - phi0) - theta_rad);
+        const float vx = p.x * cosf(ts) + p.z * sinf(ts);
+        const float vy = p.y;
+        const float dp = wrap_PI(atan2f(my, mx) - atan2f(vy, vx));
+        const float cost = fabsf(ts - theta_rad) + fabsf(dp);
+        if (cost < best_cost) {
+            best_cost = cost;
+            theta_star = ts;
+            dpsi_raw = dp;
+        }
+    }
+
+    out.theta_star_rad = theta_star;
+    out.dth_rad = theta_star - theta_rad;
+    out.dpsi_raw_rad = dpsi_raw;
+    out.w_psi = probe_align_yaw_weight(theta_star);
+    out.dpsi_rad = (cls == uint8_t(ProbeTargetClass::CYLINDER)) ? 0.0f : out.w_psi * dpsi_raw;
+    out.beta_rad = asinf(constrain_float(n * y_probe, -1.0f, 1.0f));
+    out.phi_rad = acosf(constrain_float(n * p, -1.0f, 1.0f));
+    out.valid = isfinite(out.dth_rad) && isfinite(out.dpsi_rad) && isfinite(out.beta_rad) &&
+                isfinite(out.phi_rad) && (out.phi_rad < PROBE_ALIGN_MAX_MISALIGN_RAD);
+    out.within_35deg = out.valid && (out.phi_rad < PROBE_ALIGN_CTRL_MISALIGN_RAD);
+    return out;
+}
+
+// ------------------------------------------------------------------------------
+// T1-1 loaded Mode 30 exit tilt lock: release decision (pure, unit tested in T39)
+// The lock holds the tilt after leaving Mode 30 while the probe may still bear load, so the 0.68 m boom never
+// pries. It is released by the first of:
+//   UNLOADED  healthy force < 0.5 N for 60 ms (and >= 60 ms after exit)
+//   SENSOR    force sensor unhealthy / non-finite for 350 ms
+//   RETREAT   airframe moved >= 0.15 m along -xT(exit) from the exit point (>= 350 ms after exit). Probe/pad
+//             compression is millimetres, so a real surface cannot still push 0.5 N: the reading is a stuck
+//             zero offset (e.g. +-90 deg probe-mass compensation error).
+//   PILOT     RTZ switch held high for 2.0 s with the main sticks centred, or two low->high RTZ edges within
+//             2.0 s with the sticks centred, or the tilt lever held > 30 % for 1.5 s. The 2 s hold only counts
+//             after the switch has been seen low during the lock, so a switch that was already high at the exit
+//             (the normal "return to zero on exit" habit) can never override a still-loaded probe by itself.
+//   LAND      landing path (LAND/RTL/...) with |pitch offset| > 10 deg once the lock is older than land_max_ms:
+//             levelling first is always safer than touching down with the tail rotor (+90) or probe (-50) first.
+// ------------------------------------------------------------------------------
+enum class ExitProtectDecision : uint8_t {
+    INACTIVE = 0,
+    HOLD = 1,
+    RELEASE_UNLOADED = 2,
+    RELEASE_SENSOR = 3,
+    RELEASE_RETREAT = 4,
+    RELEASE_PILOT = 5,
+    RELEASE_LAND = 6,
+};
+
+static constexpr float    EXIT_F_UNLOADED_N     = 0.5f;
+static constexpr uint32_t EXIT_UNLOADED_MS      = 60U;
+static constexpr uint32_t EXIT_UNHEALTHY_MS     = 350U;
+static constexpr uint32_t EXIT_RTZ_HOLD_MS      = 2000U;
+static constexpr uint32_t EXIT_RTZ_TOGGLE_MS    = 2000U;
+static constexpr float    EXIT_LEVER_NORM       = 0.30f;
+static constexpr uint32_t EXIT_LEVER_MS         = 1500U;
+static constexpr float    EXIT_RETREAT_M        = 0.15f;
+static constexpr uint32_t EXIT_RETREAT_MIN_MS   = 350U;
+static constexpr float    EXIT_LAND_PITCH_DEG   = 10.0f;
+static constexpr uint32_t EXIT_LAND_MIN_MS      = 5000U;
+static constexpr float    EXIT_SLOW_LEVEL_DPS   = 10.0f;   // max tilt rate after a PILOT / LAND release
+
+// Debounce state, owned by the caller (zero-initialise, then set start_ms at the loaded exit)
+struct ExitProtectTimers {
+    uint32_t start_ms;            // 0 = lock inactive
+    uint32_t below_since_ms;      // healthy && F < 0.5 N continuously since
+    uint32_t unhealthy_since_ms;  // sensor unhealthy continuously since
+    uint32_t rtz_hold_since_ms;   // RTZ high + sticks centred continuously since
+    uint32_t rtz_edge_ms;         // first low->high edge of a toggle pair
+    uint32_t lever_since_ms;      // |tilt lever| > 30 % continuously since
+    uint8_t  rtz_edges;
+    bool     rtz_prev_valid;
+    bool     rtz_prev_high;
+    bool     rtz_armed;           // RTZ seen low (valid) during this lock: a later high hold is deliberate
+};
+
+struct ExitProtectInput {
+    uint32_t now_ms;
+    float    force_n;
+    bool     force_healthy;
+    bool     rtz_valid;           // RTZ switch channel present with a valid PWM
+    bool     rtz_high;            // RTZ switch in the return-to-zero (high) position
+    bool     sticks_centred;      // roll, pitch and yaw sticks centred
+    bool     lever_valid;         // tilt pitch lever channel present with a valid PWM
+    float    lever_norm;          // tilt pitch lever, -1..1 after dead zone
+    bool     retreat_valid;       // EKF position and exit point consistent (no reset since exit)
+    float    retreat_m;           // displacement since exit along -xT(exit)
+    bool     land_path;           // LAND / RTL / SmartRTL / landing phase
+    float    pitch_off_deg;
+    uint32_t land_max_ms;         // lock age before a landing forces levelling (>= 5000 ms)
+};
+
+inline bool exit_protect_elapsed(uint32_t now_ms, uint32_t since_ms, uint32_t dur_ms)
+{
+    return since_ms != 0U && int32_t(now_ms - since_ms) >= int32_t(dur_ms);
+}
+
+inline ExitProtectDecision eval_contact_exit_protect(ExitProtectTimers &st, const ExitProtectInput &in)
+{
+    if (st.start_ms == 0U) {
+        return ExitProtectDecision::INACTIVE;
+    }
+    const uint32_t t = MAX(in.now_ms, 1U);
+    const uint32_t age = t - st.start_ms;
+
+    // 1) force reading
+    const bool healthy = in.force_healthy && isfinite(in.force_n);
+    if (healthy) {
+        st.unhealthy_since_ms = 0U;
+        if (in.force_n < EXIT_F_UNLOADED_N) {
+            if (st.below_since_ms == 0U) {
+                st.below_since_ms = t;
+            }
+            if (exit_protect_elapsed(t, st.below_since_ms, EXIT_UNLOADED_MS) && age >= EXIT_UNLOADED_MS) {
+                return ExitProtectDecision::RELEASE_UNLOADED;
+            }
+        } else {
+            st.below_since_ms = 0U;
+        }
+    } else {
+        st.below_since_ms = 0U;
+        if (st.unhealthy_since_ms == 0U) {
+            st.unhealthy_since_ms = t;
+        }
+        if (exit_protect_elapsed(t, st.unhealthy_since_ms, EXIT_UNHEALTHY_MS)) {
+            return ExitProtectDecision::RELEASE_SENSOR;
+        }
+    }
+
+    // 2) explicit pilot override
+    bool pilot = false;
+    const bool rtz_high = in.rtz_valid && in.rtz_high;
+    if (in.rtz_valid && !in.rtz_high) {
+        st.rtz_armed = true;
+    }
+    if (rtz_high && in.sticks_centred && st.rtz_armed) {
+        if (st.rtz_hold_since_ms == 0U) {
+            st.rtz_hold_since_ms = t;
+        }
+        pilot = exit_protect_elapsed(t, st.rtz_hold_since_ms, EXIT_RTZ_HOLD_MS);
+    } else {
+        st.rtz_hold_since_ms = 0U;
+    }
+    if (in.rtz_valid) {
+        if (st.rtz_prev_valid && !st.rtz_prev_high && in.rtz_high && in.sticks_centred) {
+            if (st.rtz_edges == 0U || int32_t(t - st.rtz_edge_ms) > int32_t(EXIT_RTZ_TOGGLE_MS)) {
+                st.rtz_edges = 1U;
+                st.rtz_edge_ms = t;
+            } else {
+                st.rtz_edges = 2U;
+                pilot = true;
+            }
+        }
+        st.rtz_prev_valid = true;
+        st.rtz_prev_high = in.rtz_high;
+    } else {
+        st.rtz_prev_valid = false;
+        st.rtz_edges = 0U;
+    }
+    if (in.lever_valid && isfinite(in.lever_norm) && fabsf(in.lever_norm) > EXIT_LEVER_NORM) {
+        if (st.lever_since_ms == 0U) {
+            st.lever_since_ms = t;
+        }
+        pilot = pilot || exit_protect_elapsed(t, st.lever_since_ms, EXIT_LEVER_MS);
+    } else {
+        st.lever_since_ms = 0U;
+    }
+    if (pilot) {
+        return ExitProtectDecision::RELEASE_PILOT;
+    }
+
+    // 3) physical plausibility: a retreat the probe could not follow
+    if (in.retreat_valid && isfinite(in.retreat_m) && in.retreat_m >= EXIT_RETREAT_M && age >= EXIT_RETREAT_MIN_MS) {
+        return ExitProtectDecision::RELEASE_RETREAT;
+    }
+
+    // 4) landing path never descends tilted behind a stuck lock
+    const uint32_t land_ms = MAX(in.land_max_ms, EXIT_LAND_MIN_MS);
+    if (in.land_path && isfinite(in.pitch_off_deg) && fabsf(in.pitch_off_deg) > EXIT_LAND_PITCH_DEG &&
+        age >= land_ms) {
+        return ExitProtectDecision::RELEASE_LAND;
+    }
+    return ExitProtectDecision::HOLD;
 }
 
 }  // namespace M22ShieldMath

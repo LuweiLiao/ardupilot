@@ -107,6 +107,13 @@ struct TriTiltState {
     int8_t   fstrate_latched{};
     uint32_t frame_float_send_ms{};
     int8_t   last_frame_sent{-1};
+    // P0-1: after a pilot override or a landing-forced release of the loaded-exit tilt lock the airframe
+    // returns to 0 deg at <= 10 deg/s (no descent meanwhile on a landing path)
+    bool     exit_slow_level{};
+    uint32_t exit_slow_level_ms{};
+    // P1-3: low-altitude HMIN tilt gate (Mode 29/30)
+    uint32_t warn_hmin_tilt_ms{};
+    bool     hmin_tilt_limited{};
 
     // Boundary notification flags (fire once on entry)
     bool upper_limit_reported;

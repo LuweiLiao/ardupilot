@@ -1,4 +1,5 @@
 #include "Copter.h"
+#include <AP_Math/m22_route2_math.h>
 
 /*
  * High level calls to set and update flight modes logic for individual
@@ -561,7 +562,20 @@ void Copter::exit_mode(Mode *&old_flightmode,
         }
 #endif
         if (was_loaded && motors->armed() && !ap.land_complete) {
-            m22_safety_shield.note_contact_exit_loaded(AP_HAL::millis());
+            // P0-1: remember where and along which probe axis we left, so a >= 0.15 m retreat along -xT can
+            // prove a stuck force reading (the probe cannot still be pressed after backing off that far).
+            Vector3p exit_pos_m;
+            bool exit_pos_ok = ahrs.get_relative_position_NED_origin(exit_pos_m);
+            if (!exit_pos_ok && pos_control->NE_is_active()) {
+                exit_pos_m = pos_control->get_pos_estimate_NED_m();
+                exit_pos_ok = true;
+            }
+            const float exit_th = radians(_tritilt.pitch_off_deg);
+            const float exit_psi = attitude_control->is_body_frame_tilt_active()
+                ? attitude_control->get_target_heading_312_rad()
+                : attitude_control->get_att_target_euler_rad().z;
+            const Vector3f exit_xT_ned = M22Route2::ned_from_tfru(exit_th, exit_psi).colx();
+            m22_safety_shield.note_contact_exit_loaded(AP_HAL::millis(), exit_pos_m, exit_xT_ned, exit_pos_ok);
         }
         if (pos_control->D_is_active()) {
             pos_control->handle_ekf_resets();
